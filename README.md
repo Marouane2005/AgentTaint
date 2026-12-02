@@ -4,6 +4,7 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/marouane2005-agenttaint-n3z737?v=844c1cc5e72c2b8e4909e772b1ff5add)](https://m8ven.ai/mcp/marouane2005-agenttaint-n3z737?s=readme)
+[![AgentTaint · Provenance firewall for MCP tool calls on LaunchNest](https://launchnest.io/badge/agenttaint-provenance-firewall-for-mcp-tool-calls.svg?variant=listed)](https://launchnest.io/p/agenttaint-provenance-firewall-for-mcp-tool-calls)
 
 **A provenance-aware firewall for MCP tool calls.** AgentTaint sits between an
 agent and its MCP servers and decides **ALLOW / CONFIRM / BLOCK** for each tool
