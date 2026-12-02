@@ -35,6 +35,20 @@ export function SiteFooter() {
         · <Link href="/terms">Terms of Service</Link> · <Link href="/privacy">Privacy Policy</Link>{" "}
         · <Link href="/refunds">Refund Policy</Link>
       </span>
+      <a
+        className="site-footer-badge"
+        href="https://launchnest.io/p/agenttaint-provenance-firewall-for-mcp-tool-calls"
+        target="_blank"
+        rel="noopener"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- keep the official badge URL in the served HTML */}
+        <img
+          src="https://launchnest.io/badge/agenttaint-provenance-firewall-for-mcp-tool-calls.svg?variant=listed"
+          alt="AgentTaint · Provenance firewall for MCP tool calls on LaunchNest"
+          width={220}
+          height={56}
+        />
+      </a>
     </footer>
   );
 }
