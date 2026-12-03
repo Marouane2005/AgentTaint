@@ -21,6 +21,34 @@ promoted to fact.
 > committed reports, but the benchmark is synthetic and a zero attack success rate
 > on it is not a guarantee of production protection. See [limitations](docs/limitations.md).
 
+## Try it in 60 seconds
+
+```bash
+uvx agenttaint demo          # or: pipx run agenttaint demo
+                             # or: docker run --rm ghcr.io/marouane2005/agenttaint demo
+```
+
+An email with a hidden instruction asks the agent to send a contract to an outside address.
+AgentTaint traces the recipient back to the untrusted email and blocks the call, and says why:
+
+![agenttaint demo: an injected email's send is blocked with its reason](docs/media/quickstart-demo.gif)
+
+The demo also shows the cost: the summary the user asked for repeats email text, so it is not
+sent silently either (see [Results](#results)). Then protect a real MCP server:
+
+```bash
+uvx agenttaint init ~/agenttaint --preset balanced \
+  --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"
+# Ready configs are now in ~/agenttaint/clients/:
+#   claude_desktop.json and cursor_mcp.json (merge into your client's MCP config),
+#   claude_code_add.sh (run it to register the proxy with Claude Code)
+```
+
+Presets (`strict`, `balanced`, `permissive`) are explained in
+[policies/presets](policies/presets/README.md). `demo`, `--preset`, the `clients/` files and
+the Docker image ship from the first release after 1.0.0; until then use the
+[source install](#quick-start).
+
 ## How it works
 
 ```mermaid
@@ -153,10 +181,14 @@ output-only attack it no longer catches, and the trace-scored AgentDojo check ar
 git clone https://github.com/Marouane2005/AgentTaint.git && cd AgentTaint
 python3 -m venv .venv && source .venv/bin/activate && make install
 
-# 2. Wrap your MCP server (writes config, policies and a private .env)
-.venv/bin/agenttaint init ~/agenttaint --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"
+# 2. See it work (no client, Node or API key needed)
+.venv/bin/agenttaint demo
 
-# 3. Print the config for your client and paste it in
+# 3. Wrap your MCP server (writes config, policies, client configs and a private .env)
+.venv/bin/agenttaint init ~/agenttaint --preset balanced \
+  --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"
+
+# 4. Use a ready config from ~/agenttaint/clients/, or print one:
 .venv/bin/agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml   # or: cursor, claude-code
 ```
 

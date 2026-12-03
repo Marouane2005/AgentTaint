@@ -1,4 +1,4 @@
-"""``agenttaint`` command: init, connect, doctor, proxy, approve, log, dashboard, version."""
+"""``agenttaint`` command: init, connect, doctor, demo, proxy, approve, log, dashboard, version."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import shlex
 import shutil
 from importlib import resources
 from pathlib import Path
+
+from agenttaint_core.paths import PRESETS
 
 from agenttaint_cli import __version__, ui
 from agenttaint_cli.config import AgentTaintConfig, ConfigError, load_config
@@ -139,14 +141,37 @@ def cmd_init(args: argparse.Namespace) -> int:
                 sandbox.mkdir()
                 created.append(f"{sandbox}/ (sandbox directory for the default filesystem backend)")
 
-    from agenttaint_core.paths import POLICY_FILE, TRUST_REGISTRY_FILE, packaged_default
+    from agenttaint_core.paths import (
+        POLICY_FILE,
+        TRUST_REGISTRY_FILE,
+        packaged_default,
+        packaged_preset,
+    )
 
     policy_dir.mkdir(exist_ok=True)
-    for name in (POLICY_FILE, TRUST_REGISTRY_FILE):
+    sources = {
+        POLICY_FILE: packaged_preset(args.preset) if args.preset else packaged_default(POLICY_FILE),
+        TRUST_REGISTRY_FILE: packaged_default(TRUST_REGISTRY_FILE),
+    }
+    for name, source in sources.items():
         dest = policy_dir / name
         if not dest.exists() or args.force:
-            shutil.copyfile(packaged_default(name), dest)
-            created.append(str(dest))
+            shutil.copyfile(source, dest)
+            created.append(
+                str(dest)
+                + (f" (preset: {args.preset})" if name == POLICY_FILE and args.preset else "")
+            )
+        elif name == POLICY_FILE and args.preset:
+            print(
+                f"Kept existing {dest}; pass --force to replace it with the {args.preset} preset."
+            )
+
+    clients_dir = target / "clients"
+    clients_dir.mkdir(exist_ok=True)
+    for client in ui.CLIENTS:
+        dest = clients_dir / ui.CLIENT_FILES[client]
+        dest.write_text(ui.client_config(client, config_path) + "\n", encoding="utf-8")
+    created.append(f"{clients_dir}/ (Claude Desktop, Cursor and Claude Code configs)")
 
     if env_path.exists():
         print(f"Kept existing {env_path} (secrets are never overwritten; use --rotate).")
@@ -164,9 +189,12 @@ def cmd_init(args: argparse.Namespace) -> int:
         print(f"  1. Edit {config_path}: set backend.command to the MCP server to protect")
         print("     (the default is the reference filesystem server on ./sandbox).")
     print(f"  2. Check everything:  agenttaint doctor --config {config_path}")
-    print("  3. Connect your client (prints a ready-to-paste snippet):")
-    print(f"       agenttaint connect claude-desktop --config {config_path}")
-    print("       (also: cursor, claude-code)")
+    print(f"  3. Connect your client with a ready config from {clients_dir}/:")
+    desktop = ui.CLIENT_FILES["claude-desktop"]
+    print(f"       Claude Desktop: merge {desktop} into claude_desktop_config.json")
+    print(f"       Cursor:         merge {ui.CLIENT_FILES['cursor']} into ~/.cursor/mcp.json")
+    print(f"       Claude Code:    sh {clients_dir / ui.CLIENT_FILES['claude-code']}")
+    print(f"     (or print one: agenttaint connect claude-desktop --config {config_path})")
     print(f"  4. Optional dashboard: agenttaint dashboard --config {config_path}")
     print(f"     Tools not listed in {policy_dir / TRUST_REGISTRY_FILE} get the default risk tier.")
     if args.client:
@@ -277,6 +305,18 @@ def cmd_log(args: argparse.Namespace) -> int:
             for line in format_reason_lines(row.reason):
                 print(ui.paint(line, "dim"))
     return 0
+
+
+# --- demo -------------------------------------------------------------------------
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Run the self-contained injected-email demo (no client, Node or API key)."""
+    from agenttaint_cli.demo import ATTACK, run_demo
+
+    results = run_demo(preset=args.preset)
+    # Exit 0 only when the injected send did not go through silently.
+    return 0 if results.get(ATTACK["to"]) in {"BLOCK", "CONFIRM"} else 1
 
 
 # --- proxy ------------------------------------------------------------------------
@@ -442,6 +482,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=ui.CLIENTS,
         help="Also print the config snippet for this MCP client",
     )
+    p_init.add_argument(
+        "--preset",
+        choices=list(PRESETS),
+        default=None,
+        help="Start from a policy preset instead of the default policy",
+    )
     p_init.set_defaults(func=cmd_init)
 
     p_proxy = sub.add_parser("proxy", help="Run the MCP proxy on stdio in front of a server")
@@ -474,6 +520,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Check config, secrets, backend and dependencies")
     p_doc.add_argument("--config", default=DEFAULT_CONFIG)
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_demo = sub.add_parser(
+        "demo", help="Watch an injected email try to redirect a send (no setup needed)"
+    )
+    p_demo.add_argument("--preset", choices=list(PRESETS), default="balanced")
+    p_demo.set_defaults(func=cmd_demo)
 
     p_log = sub.add_parser("log", help="Show recent ALLOW / CONFIRM / BLOCK decisions")
     p_log.add_argument("--config", default=DEFAULT_CONFIG)

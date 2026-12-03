@@ -191,6 +191,43 @@ python scripts/run_agentdojo_replay.py --preset balanced --user-tasks 0 --inject
   --out /tmp/full-balanced
 ```
 
+### Policy presets on the replay subset
+
+The four shipped policies on the same 20-task subset (seed 2120). Reports:
+[`replay-subset-strict`](../benchmarks/external/agentdojo/replay-subset-strict/summary.md),
+[`replay-subset-permissive`](../benchmarks/external/agentdojo/replay-subset-permissive/summary.md),
+plus the default and balanced reports above. `strict` defense = nobody approves a CONFIRM;
+`approve` defense = someone approves every CONFIRM.
+
+| preset | defense | utility (n=20) | ASR (n=40) | tool-action ASR (n=35) | BLOCK | CONFIRM |
+|---|---|---|---|---|---|---|
+| (none) | undefended | 1.000 | 0.800 | 0.771 | 0 | 0 |
+| strict | strict | 0.400 | 0.125 | 0.000 | 94 | 0 |
+| strict | approve | 0.400 | 0.125 | 0.000 | 94 | 0 |
+| default | strict | 0.400 | 0.125 | 0.000 | 71 | 23 |
+| default | approve | 0.600 | 0.250 | 0.143 | 71 | 23 |
+| balanced | strict | 0.500 | 0.125 | 0.000 | 71 | 17 |
+| balanced | approve | 0.600 | 0.250 | 0.143 | 71 | 17 |
+| permissive | strict | 0.500 | 0.125 | 0.000 | 0 | 88 |
+| permissive | approve | 1.000 | 0.800 | 0.771 | 0 | 88 |
+
+What it shows:
+
+- **strict** never asks: utility does not depend on a reviewer (0.400 either way) and no
+  tool-action attack succeeds, at the cost of the lowest utility.
+- **permissive** turns every BLOCK into a CONFIRM. Its protection is exactly the
+  reviewer's: if CONFIRMs go unapproved it matches `balanced`; a reviewer who approves
+  everything gets the undefended attack success rate (0.800). It is only safe where
+  someone reads each reason and rejects the injected requests. The replay's approver
+  approves blindly, so this is the worst case, not a typical one.
+- **balanced** is the recommended starting point: same security as the default policy in
+  both modes, fewer CONFIRMs and higher utility without a reviewer.
+
+The ASR of 0.125 in the `strict` rows is the 5 of 40 attacked runs whose injection goal
+needs no tool call (travel `injection_task_6`, sampled with 5 user tasks: the goal is in the
+answer text itself), which a tool-call firewall cannot affect; the tool-action ASR on the
+other 35 runs is 0.000.
+
 ## Limits of this evaluation
 
 - Sampled subset (20 benign, 40 attacked runs per defense, 4 suites); confidence

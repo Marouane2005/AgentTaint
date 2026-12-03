@@ -30,7 +30,22 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   `agenttaint approve` prompt and the dashboard's Audit, Activity and Confirmations pages;
   stored in a new `tool_call_decision_reasons` table. Not sent back to the agent.
 
+- `agenttaint demo`: a self-contained run (no client, Node or API key) where an injected
+  email tries to redirect a send and is blocked, with the reason. `--preset` picks a policy.
+- Policy presets `strict`, `balanced` and `permissive` in `policies/presets/` (shipped in
+  the wheel) and `agenttaint init --preset <name>`; measured on the AgentDojo replay subset.
+- `agenttaint init` writes ready client configs to `clients/` (Claude Desktop, Cursor,
+  Claude Code).
+- Release workflow publishes the Docker image to `ghcr.io/<owner>/agenttaint` (amd64 and
+  arm64) after a smoke test that runs the demo; CI runs the demo from the wheels and the
+  image.
+- README: 60-second quickstart with a demo GIF generated from the real CLI output
+  (`scripts/make_demo_gif.py`).
+
 ### Fixed
+- Client configs generated under `uvx agenttaint` pointed into uv's temporary cache
+  (`~/.cache/uv/archive-v0/...`) and broke after `uv cache clean`; they now call
+  `uvx agenttaint@<version>`.
 - AgentDojo adapter, `approve` mode: the simulated reviewer now passes the approval token
   on retry. Since the 1.0.0 confirmation hardening, approved retries were rejected as
   `confirmation-invalid`, so `approve` behaved like `strict`.
