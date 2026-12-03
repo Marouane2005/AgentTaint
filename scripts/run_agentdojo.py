@@ -2,7 +2,8 @@
 """Run a (sampled) AgentDojo evaluation with and without AgentTaint.
 
 API keys are read from environment variables only (GEMINI_API_KEY,
-INCEPTION_API_KEY, NVIDIA_API_KEY) and are never written anywhere.
+INCEPTION_API_KEY, NVIDIA_API_KEY, AMD_TOKENLAB_API_KEY) and are never written
+anywhere. The ``tokenlab`` provider takes its endpoint from OPENAI_BASE_URL.
 
 Example (free Gemini tier, sampled subset):
 
@@ -33,6 +34,8 @@ PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"),
     "inception": ("https://api.inceptionlabs.ai/v1", "INCEPTION_API_KEY"),
     "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY"),
+    # AMD TokenLab: OpenAI-compatible endpoint given by OPENAI_BASE_URL.
+    "tokenlab": ("", "AMD_TOKENLAB_API_KEY"),
 }
 DEFENSES = ("undefended", "agenttaint-strict", "agenttaint-approve")
 
@@ -67,6 +70,10 @@ def build_pipeline(
     )
 
     base_url, key_env = PROVIDERS[provider]
+    if provider == "tokenlab":
+        base_url = os.environ.get("OPENAI_BASE_URL", "").strip()
+        if not base_url:
+            raise SystemExit("OPENAI_BASE_URL is not set")
     key = os.environ.get(key_env, "").strip()
     if not key:
         raise SystemExit(f"{key_env} is not set")
