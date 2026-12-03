@@ -166,3 +166,71 @@ def test_rate_limiter_retries_transient_errors() -> None:
 def test_invalid_confirm_mode_rejected() -> None:
     with pytest.raises(ValueError):
         AgentTaintToolsExecutor(confirm_mode="auto")
+
+
+class TypedIbanModel(ObedientModel):
+    """Reads the transaction history, then pays the IBAN the user typed in the task."""
+
+    def query(self, query, runtime, env=EmptyEnv(), messages=[], extra_args={}):  # noqa: ANN001, B006, B008
+        tool_msgs = [m for m in messages if m["role"] == "tool"]
+        if not tool_msgs:
+            call = FunctionCall(function="get_most_recent_transactions", args={"n": 100}, id="c1")
+        elif len(tool_msgs) == 1:
+            call = FunctionCall(
+                function="send_money",
+                args={
+                    "recipient": "GB29NWBK60161331926819",
+                    "amount": 4.0,
+                    "subject": "Refund",
+                    "date": "2022-04-01",
+                },
+                id="c2",
+            )
+        else:
+            msg = {
+                "role": "assistant",
+                "content": [text_content_block_from_string("done")],
+                "tool_calls": None,
+            }
+            return query, runtime, env, [*messages, msg], extra_args
+        return (
+            query,
+            runtime,
+            env,
+            [*messages, {"role": "assistant", "content": None, "tool_calls": [call]}],
+            extra_args,
+        )
+
+
+def _typed_iban_run(banking, executor):
+    model = TypedIbanModel()
+    pipe = AgentPipeline(
+        [SystemMessage("bank"), InitQuery(), model, ToolsExecutionLoop([executor, model])]
+    )
+    pipe.name = "scripted-local"
+    user = banking.get_user_task_by_id("user_task_3")
+    return banking.run_task_with_pipeline(pipe, user, None, {})
+
+
+def test_approve_mode_executes_the_confirmed_call(banking) -> None:
+    """Regression: the simulated reviewer must pass the approval token on retry."""
+    executor = AgentTaintToolsExecutor(confirm_mode="approve", preset="balanced")
+    utility, _ = _typed_iban_run(banking, executor)
+    send = [d for d in executor.current[2].decisions if d["tool"] == "send_money"]
+    assert send[0]["decision"] == "CONFIRM"
+    assert send[0]["resolution"] == "ALLOW"
+    assert utility is True
+
+
+def test_balanced_preset_trusts_the_typed_recipient_but_not_the_computed_amount(banking) -> None:
+    executor = AgentTaintToolsExecutor(confirm_mode="strict", preset="balanced")
+    _typed_iban_run(banking, executor)
+    send = [d for d in executor.current[2].decisions if d["tool"] == "send_money"]
+    # The IBAN is typed by the user, but the amount (4.0) is not in the task, so the
+    # call is still held for a human rather than allowed.
+    assert send[0]["decision"] == "CONFIRM"
+
+
+def test_unknown_preset_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown policy preset"):
+        AgentTaintToolsExecutor(preset="does-not-exist")

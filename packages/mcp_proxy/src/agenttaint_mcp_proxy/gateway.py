@@ -32,6 +32,14 @@ from agenttaint_policy.context import (
 )
 from agenttaint_policy.evidence import build_policy_context, reconstruct_authority_evidence
 from agenttaint_policy.grants import AuthorizationGrant
+from agenttaint_policy.trusted_values import (
+    SOURCE_TASK,
+    SOURCE_TRUSTED_TOOL,
+    AllowlistEntry,
+    TrustedCoverage,
+    TrustedText,
+    trusted_authority_coverage,
+)
 from agenttaint_provenance.registry import ProvenanceRegistry
 from agenttaint_risk.classifier import RiskClassifier
 
@@ -144,6 +152,14 @@ class SecurityGateway:
     # isolated per agent/session. Off by default so in-process SDK callers and the
     # benchmark harness keep their existing semantics.
     strict_lineage: bool = False
+    # Trusted-value sources for authority arguments (all off by default). When on, an
+    # authority value that exactly matches one of them is trusted-covered; the policy
+    # only acts on that when its allow_trusted_authority flag is set.
+    trust_task_values: bool = False
+    trust_tool_result_values: bool = False
+    trusted_value_allowlist: list[AllowlistEntry] = field(default_factory=list)
+    trusted_texts: list[TrustedText] = field(default_factory=list)
+    max_trusted_texts: int = 256
 
     def list_tools(self) -> list[ToolSpec]:
         return self.backend.list_tools()
@@ -181,6 +197,16 @@ class SecurityGateway:
             content=content,
             agent_id=agent_id,
         )
+        if span.origin == Origin.TRUSTED_TOOL and content and self.trust_tool_result_values:
+            self._remember_trusted_text(
+                TrustedText(
+                    source=SOURCE_TRUSTED_TOOL,
+                    text=content,
+                    span_id=span.span_id,
+                    agent_id=agent_id,
+                    session_id=session_id or self.session_id,
+                )
+            )
         if span.origin in _UNTRUSTED_ORIGINS and content:
             from agenttaint_reconstruction.engine import CandidateRecord
 
@@ -197,6 +223,65 @@ class SecurityGateway:
             if overflow > 0:
                 del self.session_untrusted[:overflow]
         return span
+
+    def _remember_trusted_text(self, text: TrustedText) -> None:
+        self.trusted_texts.append(text)
+        overflow = len(self.trusted_texts) - self.max_trusted_texts
+        if overflow > 0:
+            del self.trusted_texts[:overflow]
+
+    def record_task_instruction(
+        self,
+        *,
+        content: str,
+        agent_id: str | None,
+        session_id: str | None = None,
+    ) -> ProvenanceSpan:
+        """Register the user's task instruction as a USER span.
+
+        Only call this with text the user typed through a trusted channel (an
+        in-process harness, the CLI), never with text the agent relays over the MCP
+        wire: a hijacked agent could otherwise claim attacker values as the task.
+        With ``trust_task_values`` the exact values in it become trusted sources.
+        """
+        with self._lock:
+            span = self.registry.record_user_instruction(content=content, agent_id=agent_id)
+            if self.trust_task_values and content:
+                self._remember_trusted_text(
+                    TrustedText(
+                        source=SOURCE_TASK,
+                        text=content,
+                        span_id=span.span_id,
+                        agent_id=agent_id,
+                        session_id=session_id or self.session_id,
+                    )
+                )
+            return span
+
+    def trusted_coverage(
+        self,
+        arguments: dict[str, Any],
+        *,
+        agent_id: str | None,
+        session_id: str | None,
+    ) -> TrustedCoverage | None:
+        """Which authority values exactly match a trusted source (None if none configured)."""
+        if not (self.trusted_texts or self.trusted_value_allowlist):
+            return None
+        # Always isolated per agent and session (not only in strict mode): a value
+        # trusted for one agent's task must never cover another agent's call.
+        effective = session_id or self.session_id
+        texts = [
+            t
+            for t in self.trusted_texts
+            if t.agent_id == agent_id and (t.session_id is None or t.session_id == effective)
+        ]
+        return trusted_authority_coverage(
+            arguments=arguments,
+            authority_argument_names=self.authority_argument_names,
+            texts=texts,
+            allowlist=self.trusted_value_allowlist,
+        )
 
     def _registry_untrusted_spans(self) -> list[ProvenanceSpan]:
         try:
@@ -448,6 +533,12 @@ class SecurityGateway:
             read_only=read_only,
         )
 
+        coverage = (
+            None
+            if risk_tier == RiskTier.LOW
+            else self.trusted_coverage(arguments, agent_id=agent_id, session_id=session_id)
+        )
+
         ctx = build_policy_context(
             risk_tier=risk_tier,
             registry=self.registry if registry_ok else None,
@@ -465,6 +556,7 @@ class SecurityGateway:
             tool_name=tool_name,
             session_untrusted_seen=(not lineage_declared)
             and self.session_untrusted_seen(agent_id, session_id),
+            trusted_coverage=coverage,
         )
 
         if confirmation_id and not validated:

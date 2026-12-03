@@ -62,3 +62,7 @@ class PolicyContext:
     lineage_declared: bool = True
     # True when the enforcing session has already ingested untrusted content.
     session_untrusted_seen: bool = False
+    # True when every present authority-argument value exactly matches a trusted
+    # source the operator opted into (user task text, TRUSTED_TOOL result, allowlist).
+    # Exact-match provenance only; see agenttaint_policy.trusted_values.
+    authority_trusted: bool = False

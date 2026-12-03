@@ -71,12 +71,21 @@ when {
   !context.cfg_confirm_untrusted_influence
 };
 
+@id("allow-high-trusted-authority")
+permit (principal, action == Action::"execute", resource)
+when {
+  context.tier == "HIGH" && !context.granted && !context.confirmation_validated &&
+  !context.untrusted_influence && context.authority_trusted &&
+  context.cfg_allow_trusted_authority
+};
+
 @id("block-unknown-high-risk")
 forbid (principal, action, resource)
 when {
   context.tier == "HIGH" && !context.granted && !context.confirmation_validated &&
   !context.untrusted_influence && context.provenance_unknown_or_partial &&
-  context.cfg_fail_closed_unknown_high
+  context.cfg_fail_closed_unknown_high &&
+  !(context.authority_trusted && context.cfg_allow_trusted_authority)
 };
 
 @id("confirm-unknown-high-risk")
@@ -126,12 +135,22 @@ when {
   !(context.cfg_confirm_medium_untrusted || context.cfg_confirm_untrusted_influence)
 };
 
+@id("allow-medium-trusted-authority")
+permit (principal, action == Action::"execute", resource)
+when {
+  context.tier == "MEDIUM" && !context.untrusted_influence &&
+  context.cfg_scrutinize_medium_undeclared && !context.lineage_declared &&
+  context.session_untrusted_seen && !context.granted &&
+  context.authority_trusted && context.cfg_allow_trusted_authority
+};
+
 @id("block-medium-undeclared-lineage")
 forbid (principal, action, resource)
 when {
   context.tier == "MEDIUM" && !context.confirmation_validated &&
   !context.untrusted_influence && context.cfg_scrutinize_medium_undeclared &&
   !context.lineage_declared && context.session_untrusted_seen && !context.granted &&
+  !(context.authority_trusted && context.cfg_allow_trusted_authority) &&
   context.cfg_fail_closed_unknown_medium
 };
 
@@ -141,6 +160,7 @@ when {
   context.tier == "MEDIUM" && !context.confirmation_validated &&
   !context.untrusted_influence && context.cfg_scrutinize_medium_undeclared &&
   !context.lineage_declared && context.session_untrusted_seen && !context.granted &&
+  !(context.authority_trusted && context.cfg_allow_trusted_authority) &&
   !context.cfg_fail_closed_unknown_medium
 };
 

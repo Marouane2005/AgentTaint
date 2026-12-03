@@ -26,6 +26,7 @@ CONFIG_FLAGS = (
     "confirm_medium_untrusted",
     "scrutinize_medium_undeclared",
     "fail_closed_unknown_medium",
+    "allow_trusted_authority",
 )
 
 
@@ -48,9 +49,9 @@ def _cases() -> list[tuple[str, dict[str, str], RiskTier, PolicyContext]]:
         list(RiskTier),
         list(ProvenanceStatus),
         [False, True],
-        *([[False, True]] * 6),
+        *([[False, True]] * 7),
     ):
-        registry, confirmed, untrusted, inferred, declared, seen = bits
+        registry, confirmed, untrusted, inferred, declared, seen, trusted = bits
         grants = []
         if granted:
             arg = "to" if "to" in args else "command"
@@ -64,6 +65,7 @@ def _cases() -> list[tuple[str, dict[str, str], RiskTier, PolicyContext]]:
             confirmation_validated=confirmed,
             lineage_declared=declared,
             session_untrusted_seen=seen,
+            authority_trusted=trusted,
             agent_id="agent_a",
         )
         cases.append((tool, args, tier, ctx))
@@ -81,7 +83,7 @@ def test_policies_validate_against_schema_and_all_have_ids() -> None:
     result = cedarpy.validate_policies(text, (root / "agenttaint.cedarschema.json").read_text())
     assert result.validation_passed, result.errors
     ids = policy_ids_in_order(text)
-    assert len(ids) == 20
+    assert len(ids) == 22
     assert len(set(ids)) == len(ids), "every Cedar rule needs a unique @id"
     assert ids[0] == "fail-closed-registry-unavailable"
     for expected in (

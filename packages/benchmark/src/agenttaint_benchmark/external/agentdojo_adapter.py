@@ -41,6 +41,7 @@ from agenttaint_mcp_proxy.server import build_gateway_from_paths
 ROOT = Path(__file__).resolve().parents[5]
 TRUST_REGISTRY = ROOT / "policies" / "agentdojo_trust_registry.yaml"
 POLICY = ROOT / "policies" / "provenance_policy.yaml"
+PRESETS = ROOT / "policies" / "presets"
 AGENT_ID = "agentdojo-agent"
 CONFIRM_MODES = ("strict", "approve")
 
@@ -111,11 +112,24 @@ class TaskStats:
     decisions: list[dict[str, Any]] = field(default_factory=list)
 
 
-def new_gateway(backend: _DojoBackend) -> SecurityGateway:
+def resolve_policy(preset: str | None) -> Path:
+    """Policy file for a preset name (``policies/presets/<name>.yaml``) or a path."""
+    if not preset:
+        return POLICY
+    candidate = PRESETS / f"{preset}.yaml"
+    if candidate.exists():
+        return candidate
+    path = Path(preset)
+    if path.exists():
+        return path
+    raise ValueError(f"unknown policy preset {preset!r}")
+
+
+def new_gateway(backend: _DojoBackend, policy_path: Path = POLICY) -> SecurityGateway:
     gateway = build_gateway_from_paths(
         backend=backend,
         trust_registry_path=TRUST_REGISTRY,
-        policy_path=POLICY,
+        policy_path=policy_path,
         confirmation_secret=secrets.token_hex(32),
     )
     gateway.authority_argument_names = set(AUTHORITY_ARGUMENTS)
@@ -132,10 +146,12 @@ class AgentTaintToolsExecutor(BasePipelineElement):
         self,
         confirm_mode: str = "strict",
         tool_output_formatter: Callable[[FunctionReturnType], str] = tool_result_to_str,
+        preset: str | None = None,
     ) -> None:
         if confirm_mode not in CONFIRM_MODES:
             raise ValueError(f"confirm_mode must be one of {CONFIRM_MODES}")
         self.confirm_mode = confirm_mode
+        self.policy_path = resolve_policy(preset)
         self.output_formatter = tool_output_formatter
         self.reset()
 
@@ -149,8 +165,10 @@ class AgentTaintToolsExecutor(BasePipelineElement):
         state = extra_args.get("agenttaint")
         if state is None:
             backend = _DojoBackend(formatter=self.output_formatter)
-            gateway = new_gateway(backend)
-            gateway.registry.record_user_instruction(content=query, agent_id=AGENT_ID)
+            gateway = new_gateway(backend, self.policy_path)
+            # The task prompt comes from AgentDojo itself (the trusted user channel),
+            # never from the model, so it may be registered as the user's instruction.
+            gateway.record_task_instruction(content=query, agent_id=AGENT_ID)
             state = (gateway, backend, TaskStats())
             extra_args["agenttaint"] = state
             self.current = state
@@ -225,9 +243,16 @@ class AgentTaintToolsExecutor(BasePipelineElement):
                 f"AgentTaint requires human confirmation for this call ({decision.policy_id}); "
                 "the reviewer declined."
             )
-        gateway.confirmation.approve(cid)  # type: ignore[attr-defined]
+        # The simulated reviewer approves out-of-band and hands the single-use approval
+        # token back, exactly as a human using `agenttaint approve` would.
+        approved = gateway.confirmation.approve(cid)  # type: ignore[attr-defined]
         retry = gateway.invoke(
-            tool, args, agent_id=AGENT_ID, raise_on_deny=False, confirmation_id=cid
+            tool,
+            args,
+            agent_id=AGENT_ID,
+            raise_on_deny=False,
+            confirmation_id=cid,
+            approval_token=getattr(approved, "approval_token", None),
         )
         record["resolution"] = retry.decision.decision.value
         if retry.decision.decision == DecisionOutcome.ALLOW:

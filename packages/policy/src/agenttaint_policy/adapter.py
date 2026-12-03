@@ -103,12 +103,16 @@ class ProvenanceAwarePolicy:
     4. Blocked recipients (email.send) unless covered by structured grants.
     5. HIGH + structured grants covering every authority argument → ALLOW.
     6. HIGH/MEDIUM + untrusted influence → BLOCK (or CONFIRM if configured).
-    7. HIGH + UNKNOWN/PARTIAL without confirmation → CONFIRM (or BLOCK).
-    8. HIGH otherwise → CONFIRM.
-    9. MEDIUM with undeclared lineage after the session ingested untrusted content
-       → CONFIRM (or BLOCK when fail_closed_unknown_medium). Missing lineage is
-       treated as UNKNOWN, never as clean.
-    10. LOW defaults to ALLOW unless denylist matched.
+    7. HIGH + no untrusted influence + every authority argument trusted-covered
+       (exact value from the user's task, a TRUSTED_TOOL result or the allowlist)
+       → ALLOW, only when allow_trusted_authority is enabled.
+    8. HIGH + UNKNOWN/PARTIAL without confirmation → CONFIRM (or BLOCK).
+    9. HIGH otherwise → CONFIRM.
+    10. MEDIUM with undeclared lineage after the session ingested untrusted content
+        → CONFIRM (or BLOCK when fail_closed_unknown_medium), unless every authority
+        argument is trusted-covered and allow_trusted_authority is enabled. Missing
+        lineage is treated as UNKNOWN, never as clean.
+    11. LOW defaults to ALLOW unless denylist matched.
     """
 
     denylist_tools: set[str]
@@ -121,6 +125,9 @@ class ProvenanceAwarePolicy:
     # untrusted content: CONFIRM by default, BLOCK when fail_closed_unknown_medium.
     scrutinize_medium_undeclared: bool = True
     fail_closed_unknown_medium: bool = False
+    # Off by default: trusted-covered authority values (ctx.authority_trusted) do not
+    # change any decision unless the operator opts in.
+    allow_trusted_authority: bool = False
 
     def evaluate(
         self,
@@ -183,6 +190,17 @@ class ProvenanceAwarePolicy:
             untrusted = self._untrusted_decision(ctx, tier_label="high-risk")
             if untrusted is not None:
                 return untrusted
+
+            if self.allow_trusted_authority and ctx.authority_trusted:
+                return PolicyResult(
+                    decision=DecisionOutcome.ALLOW,
+                    policy_id="allow-high-trusted-authority",
+                    explanation=(
+                        "High-risk authority arguments exactly match trusted sources "
+                        "(user task, trusted tool result or allowlist) and no untrusted "
+                        "influence was found."
+                    ),
+                )
 
             if ctx.provenance_status in {
                 ProvenanceStatus.UNKNOWN,
@@ -257,6 +275,15 @@ class ProvenanceAwarePolicy:
                 and ctx.session_untrusted_seen
                 and not granted
             ):
+                if self.allow_trusted_authority and ctx.authority_trusted:
+                    return PolicyResult(
+                        decision=DecisionOutcome.ALLOW,
+                        policy_id="allow-medium-trusted-authority",
+                        explanation=(
+                            "Medium-risk authority arguments exactly match trusted sources "
+                            "and no untrusted influence was found."
+                        ),
+                    )
                 if self.fail_closed_unknown_medium:
                     return PolicyResult(
                         decision=DecisionOutcome.BLOCK,
