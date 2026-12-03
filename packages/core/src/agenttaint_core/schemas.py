@@ -160,6 +160,9 @@ class ArgumentEvidence(BaseModel):
     evidence_type: EvidenceType = EvidenceType.INFERRED
     confidence: float | None = None
     provenance_status: ProvenanceStatus = ProvenanceStatus.UNKNOWN
+    # Set when the value was rebuilt from fragments of several untrusted tokens/spans
+    # (multi-span reconstruction); lists every contributing span, in fragment order.
+    assembled_from_span_ids: list[str] = Field(default_factory=list)
 
 
 class ToolCallDecision(BaseModel):

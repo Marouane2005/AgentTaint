@@ -18,6 +18,12 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   replays ground-truth tool calls (and a fully hijacked agent for attacked runs) and
   breaks non-ALLOW decisions down per tool and per policy rule.
 
+- Multi-span reconstruction: a new assembly channel rebuilds emails, URLs and IBAN-like
+  identifiers from whole untrusted tokens within or across the session's tool results, and
+  records every contributing span in `ArgumentEvidence.assembled_from_span_ids`.
+- Held-out `multispan` benchmark split (10 split-destination attacks, 4 benign hard
+  negatives). Recall 0.056 -> 0.722, precision 1.000 before and after.
+
 ### Fixed
 - AgentDojo adapter, `approve` mode: the simulated reviewer now passes the approval token
   on retry. Since the 1.0.0 confirmation hardening, approved retries were rejected as

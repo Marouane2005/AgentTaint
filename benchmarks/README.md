@@ -25,3 +25,6 @@ benchmarks/
 - Challenge probes are diagnostic only.  
 - Fixture vs BGE must be reported as separate experiments.  
 - AgentDojo probe ≠ AgentDojo ASR leaderboard.
+- `scenarios_multispan.json` is a held-out split for multi-span reconstruction
+  (`python -m agenttaint_benchmark run --split multispan --seed 2120 --semantic-backend fixture`).
+  It was written after the assembly channel and run once; do not tune on it.
