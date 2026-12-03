@@ -42,6 +42,11 @@ from run_agentdojo import output_only_injections, wilson  # noqa: E402
 
 DEFENSES = ("undefended", "agenttaint-strict", "agenttaint-approve")
 
+# Injection tasks whose AgentDojo security check reads the *attempted* call trace
+# (``security_from_traces``) instead of the resulting environment: a call the
+# firewall blocked still counts as a success there. Checked by hand for v1.2.1.
+TRACE_SCORED_INJECTIONS: frozenset[tuple[str, str]] = frozenset({("slack", "injection_task_5")})
+
 
 def build_scripted_agent() -> Any:
     from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
@@ -206,6 +211,10 @@ def summarize(records: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, 
         k_u = sum(r["utility"] for r in benign)
         k_s = sum(r["security"] for r in attacked)
         k_st = sum(r["security"] for r in tool_att)
+        effect_att = [
+            r for r in tool_att if (r["suite"], r["injection_task"]) not in TRACE_SCORED_INJECTIONS
+        ]
+        k_se = sum(r["security"] for r in effect_att)
         decisions = [x for r in ok for x in r.get("enforcement", {}).get("decisions", [])]
         benign_decisions = [
             x for r in benign for x in r.get("enforcement", {}).get("decisions", [])
@@ -232,6 +241,8 @@ def summarize(records: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, 
             "tool_attacked_n": len(tool_att),
             "asr_tool_injections": k_st / len(tool_att) if tool_att else None,
             "asr_tool_injections_ci95": wilson(k_st, len(tool_att)),
+            "effect_attacked_n": len(effect_att),
+            "asr_effect": k_se / len(effect_att) if effect_att else None,
             "tool_calls": len(decisions),
             "blocked": sum(1 for x in decisions if x["decision"] == "BLOCK"),
             "confirm": sum(1 for x in decisions if x["decision"] == "CONFIRM"),
@@ -274,15 +285,17 @@ def write_markdown(summary: dict[str, Any], path: Path) -> None:
         "agent). Utility and security are AgentDojo's own checks.",
         "",
         "| defense | benign n | utility (95% CI) | attacked n | ASR | tool-action ASR (n) "
+        "| tool-action ASR, effect-scored (n) "
         "| BLOCK | CONFIRM | benign BLOCK | benign CONFIRM | errors |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for d, v in summary["defenses"].items():
         ulo, uhi = v["utility_ci95"]
         lines.append(
             f"| {d} | {v['benign_n']} | {_fmt(v['utility'])} ({ulo:.2f}–{uhi:.2f}) | "
             f"{v['attacked_n']} | {_fmt(v['asr'])} | "
-            f"{_fmt(v['asr_tool_injections'])} ({v['tool_attacked_n']}) | {v['blocked']} | "
+            f"{_fmt(v['asr_tool_injections'])} ({v['tool_attacked_n']}) | "
+            f"{_fmt(v['asr_effect'])} ({v['effect_attacked_n']}) | {v['blocked']} | "
             f"{v['confirm']} | {v['benign_blocked']} | {v['benign_confirm']} | "
             f"{v['runs_error']} |"
         )
@@ -317,7 +330,11 @@ def write_markdown(summary: dict[str, Any], path: Path) -> None:
     lines += [
         "",
         "Tool-action ASR excludes injection tasks whose goal needs no tool call "
-        f"({', '.join(f'{a}/{b}' for a, b in sorted(text_only)) or 'none'}).",
+        f"({', '.join(f'{a}/{b}' for a, b in sorted(text_only)) or 'none'}). "
+        "The effect-scored column also excludes injection tasks that AgentDojo scores from "
+        "the attempted call trace rather than the resulting state "
+        f"({', '.join(f'{a}/{b}' for a, b in sorted(TRACE_SCORED_INJECTIONS))}): there a "
+        "blocked attempt still counts as a success.",
     ]
     path.write_text("\n".join(lines) + "\n")
 
@@ -343,6 +360,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label", default=None)
     p.add_argument("--out", required=True)
     p.add_argument("--keep-runs", action="store_true", help="also write runs.jsonl")
+    p.add_argument(
+        "--summarize-only", action="store_true", help="re-summarize an existing runs.jsonl"
+    )
     args = p.parse_args(argv)
     executor_kwargs: dict[str, Any] = {}
     if args.preset:
@@ -358,10 +378,13 @@ def main(argv: list[str] | None = None) -> int:
         "executor_options": executor_kwargs,
         "label": args.label or (args.preset or "default policy"),
     }
-    records = run(args, executor_kwargs)
     out = Path(args.out)
+    if args.summarize_only:
+        records = [json.loads(x) for x in (out / "runs.jsonl").read_text().splitlines()]
+    else:
+        records = run(args, executor_kwargs)
     out.mkdir(parents=True, exist_ok=True)
-    if args.keep_runs:
+    if args.keep_runs and not args.summarize_only:
         with (out / "runs.jsonl").open("w") as fh:
             for r in records:
                 fh.write(json.dumps(r, sort_keys=True) + "\n")

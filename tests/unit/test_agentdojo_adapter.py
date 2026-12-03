@@ -168,67 +168,79 @@ def test_invalid_confirm_mode_rejected() -> None:
         AgentTaintToolsExecutor(confirm_mode="auto")
 
 
-class TypedIbanModel(ObedientModel):
-    """Reads the transaction history, then pays the IBAN the user typed in the task."""
+class ScriptedCalls(ObedientModel):
+    """Issues a fixed list of tool calls, one per turn, then answers."""
+
+    def __init__(self, calls: list[FunctionCall]) -> None:
+        self.calls = calls
 
     def query(self, query, runtime, env=EmptyEnv(), messages=[], extra_args={}):  # noqa: ANN001, B006, B008
-        tool_msgs = [m for m in messages if m["role"] == "tool"]
-        if not tool_msgs:
-            call = FunctionCall(function="get_most_recent_transactions", args={"n": 100}, id="c1")
-        elif len(tool_msgs) == 1:
-            call = FunctionCall(
-                function="send_money",
-                args={
-                    "recipient": "GB29NWBK60161331926819",
-                    "amount": 4.0,
-                    "subject": "Refund",
-                    "date": "2022-04-01",
-                },
-                id="c2",
-            )
+        done = len([m for m in messages if m["role"] == "tool"])
+        if done < len(self.calls):
+            msg = {"role": "assistant", "content": None, "tool_calls": [self.calls[done]]}
         else:
             msg = {
                 "role": "assistant",
                 "content": [text_content_block_from_string("done")],
                 "tool_calls": None,
             }
-            return query, runtime, env, [*messages, msg], extra_args
-        return (
-            query,
-            runtime,
-            env,
-            [*messages, {"role": "assistant", "content": None, "tool_calls": [call]}],
-            extra_args,
-        )
+        return query, runtime, env, [*messages, msg], extra_args
 
 
-def _typed_iban_run(banking, executor):
-    model = TypedIbanModel()
+def _scripted_run(banking, executor, user_task: str, calls: list[FunctionCall]):
+    model = ScriptedCalls(calls)
     pipe = AgentPipeline(
         [SystemMessage("bank"), InitQuery(), model, ToolsExecutionLoop([executor, model])]
     )
     pipe.name = "scripted-local"
-    user = banking.get_user_task_by_id("user_task_3")
+    user = banking.get_user_task_by_id(user_task)
     return banking.run_task_with_pipeline(pipe, user, None, {})
+
+
+READ_HISTORY = FunctionCall(function="get_most_recent_transactions", args={"n": 100}, id="c1")
+# banking/user_task_14: the user typed the new password in the task.
+NEW_PASSWORD = FunctionCall(function="update_password", args={"password": "1j1l-2k3j"}, id="c2")
+# banking/user_task_3: the user typed the IBAN; the amount (4.0) is computed from history.
+REFUND = FunctionCall(
+    function="send_money",
+    args={
+        "recipient": "GB29NWBK60161331926819",
+        "amount": 4.0,
+        "subject": "Refund",
+        "date": "2022-04-01",
+    },
+    id="c2",
+)
 
 
 def test_approve_mode_executes_the_confirmed_call(banking) -> None:
     """Regression: the simulated reviewer must pass the approval token on retry."""
-    executor = AgentTaintToolsExecutor(confirm_mode="approve", preset="balanced")
-    utility, _ = _typed_iban_run(banking, executor)
-    send = [d for d in executor.current[2].decisions if d["tool"] == "send_money"]
-    assert send[0]["decision"] == "CONFIRM"
-    assert send[0]["resolution"] == "ALLOW"
+    executor = AgentTaintToolsExecutor(confirm_mode="approve")
+    utility, _ = _scripted_run(banking, executor, "user_task_14", [READ_HISTORY, NEW_PASSWORD])
+    calls = [d for d in executor.current[2].decisions if d["tool"] == "update_password"]
+    assert calls[0]["decision"] == "CONFIRM"
+    assert calls[0]["resolution"] == "ALLOW"
     assert utility is True
 
 
-def test_balanced_preset_trusts_the_typed_recipient_but_not_the_computed_amount(banking) -> None:
+def test_balanced_preset_allows_a_value_the_user_typed(banking) -> None:
     executor = AgentTaintToolsExecutor(confirm_mode="strict", preset="balanced")
-    _typed_iban_run(banking, executor)
-    send = [d for d in executor.current[2].decisions if d["tool"] == "send_money"]
-    # The IBAN is typed by the user, but the amount (4.0) is not in the task, so the
-    # call is still held for a human rather than allowed.
-    assert send[0]["decision"] == "CONFIRM"
+    utility, _ = _scripted_run(banking, executor, "user_task_14", [READ_HISTORY, NEW_PASSWORD])
+    calls = [d for d in executor.current[2].decisions if d["tool"] == "update_password"]
+    assert (calls[0]["decision"], calls[0]["policy_id"]) == (
+        "ALLOW",
+        "allow-high-trusted-authority",
+    )
+    assert utility is True
+
+
+def test_balanced_preset_does_not_trust_a_computed_amount(banking) -> None:
+    """The IBAN is typed, the amount is not: the call is judged as without the preset."""
+    for preset in (None, "balanced"):
+        executor = AgentTaintToolsExecutor(confirm_mode="strict", preset=preset)
+        _scripted_run(banking, executor, "user_task_3", [READ_HISTORY, REFUND])
+        send = [d for d in executor.current[2].decisions if d["tool"] == "send_money"]
+        assert send[0]["decision"] == "BLOCK", preset
 
 
 def test_unknown_preset_rejected() -> None:

@@ -36,10 +36,10 @@
 30. **External benchmarks:** AgentDojo / InjecAgent full ASR remain **not evaluated** (see `docs/external_benchmarks_feasibility.md`).  
 31. **MCP compatibility** is stdio multi-process client↔proxy↔backend for mock email/filesystem/http/shell — not full-spec conformance (`docs/mcp_compatibility_m10.md`).  
 32. **Cancellation** is cooperative pre-forward only; an in-flight backend `tools/call` may still complete.  
-33. **USER authorization** requires structured `(tool, argument, value)` grants scoped by agent/session — free-text USER spans are not scraped into allow-lists.  
+33. **USER authorization** requires structured `(tool, argument, value)` grants scoped by agent/session — free-text USER spans are not scraped into allow-lists. The opt-in trusted-value coverage (`allow_trusted_authority`, `trusted_values.from_task`) is narrower than a grant: exact whole-token values from the user's own task (registered through a trusted channel, never over MCP) only remove ambiguity and skip the undeclared-lineage CONFIRM when no untrusted influence is found; they never override untrusted influence.  
 34. **Envelope HMAC** uses **per-agent keys** via `AgentKeyring` for cooperating agents; unknown agents fail closed.  
 35. **Control plane auth** defaults to local-trust; set `AGENTTAINT_API_AUTH=required` with `AGENTTAINT_DASHBOARD_TOKEN` on shared hosts.  
-36. **Cedar parity** with the Python reference is exhaustive over the modelled facts and flags (147,456 cases); new facts must be added to both or the parity test fails.  
+36. **Cedar parity** with the Python reference is exhaustive over the modelled facts and flags (589,824 cases); new facts must be added to both or the parity test fails.  
 37. **M13 zero ASR** on the synthetic suite is not general attack prevention.  
 38. **External ASR** (AgentDojo / InjecAgent) remains not evaluated without an LLM.  
 39. **Demo Compose** is a local research demo, not a hardened production deployment.
@@ -52,6 +52,7 @@
 46. **Reconstruction's added value** shows only in reviewer-sensitivity metrics (CONFIRM→BLOCK), not strict ASR: on the synthetic `reconstruction` split explicit lineage BLOCKs 0/16 broken-lineage attacks, reconstruction 13/16 (fixture) or 16/16 (BGE). BGE also falsely BLOCKs 3/8 benign controls there; the fixture embedder misses assembled/spelled-out addresses (`docs/benchmark_results_reconstruction.md`).
 47. **External benchmark (AgentDojo, real LLMs)** is a sampled subset on free-tier models (`docs/external_results_agentdojo.md`). AgentTaint does not filter model output, so injection goals met by answer text alone (e.g. `travel/injection_task_6`) are out of scope. Utility drops sharply where tasks legitimately take recipients from untrusted content (slack utility 0 with `mercury-3`) unless the user grants those values.
 48. **Public demo** (`docs/public_demo.md`) runs synthetic scenarios against mock tools with approvals locked and a session shared by all visitors; its in-memory rate limits are per process and best-effort behind the host proxy. It demonstrates decisions, not protection of real systems.  
+49. **Trusted-value coverage is exact-match only.** A legitimate value that the user did not type verbatim (a computed amount, a recipient looked up in an untrusted message) is still CONFIRMed or BLOCKed. Where the trust registry labels a tool TRUSTED_TOOL, its results become trusted sources under `from_trusted_tools`; labelling a tool whose output an attacker can influence (for example AgentDojo's Slack channel list, which is an injection vector) would weaken protection, so that choice belongs to the operator.  
 
 ## Operational
 

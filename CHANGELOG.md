@@ -2,6 +2,29 @@
 
 All notable changes to AgentTaint. Versions follow semantic versioning.
 
+## Unreleased
+
+### Added
+- Trusted-value coverage (opt-in, `allow_trusted_authority` + `trusted_values` in the policy
+  file): an authority argument whose exact value comes from the user's task, a TRUSTED_TOOL
+  result or an operator allowlist no longer forces CONFIRM when no untrusted influence is
+  found. New Cedar rules `allow-high-trusted-authority` and `allow-medium-trusted-authority`,
+  new fact `authority_trusted` and flag `cfg_allow_trusted_authority`, mirrored in the
+  Python reference (parity now 589,824 cases).
+- `risk_overrides` in the policy file: tunable per-tool base risk tiers (escalations still
+  apply on top).
+- `policies/presets/balanced.yaml`.
+- `scripts/run_agentdojo_replay.py`: deterministic, model-free AgentDojo evaluation that
+  replays ground-truth tool calls (and a fully hijacked agent for attacked runs) and
+  breaks non-ALLOW decisions down per tool and per policy rule.
+
+### Fixed
+- AgentDojo adapter, `approve` mode: the simulated reviewer now passes the approval token
+  on retry. Since the 1.0.0 confirmation hardening, approved retries were rejected as
+  `confirmation-invalid`, so `approve` behaved like `strict`.
+- Risk classifier: the non-local `http.get` escalation could lower a tool configured as
+  HIGH to MEDIUM; escalations now only raise the tier.
+
 ## 1.0.0 — 2026-11-25
 
 ### Security

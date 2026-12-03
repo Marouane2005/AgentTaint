@@ -43,8 +43,8 @@ AGENT = "agent_a"
         ("bob@corp.example", "write to bob@corp.example.evil.example", False),
         ("corp.example", "visit www.corp.example now", False),  # no partial tokens
         ("https://a.example/x", "open https://a.example/x/../y", False),
-        ("12", "We spent 12.00 in total.", True),  # numbers by value
-        ("4", "We spent 12.00 in total.", False),
+        ("12", "We spent 12 in total.", False),  # bare numbers never match
+        ("13", "What do we do on June 13?", False),
         ("1j1l-2k3j", "update the password to '1j1l-2k3j'.", True),
         ("x", "a x b", False),  # too short to mean anything
     ],
@@ -60,6 +60,42 @@ def test_allowlist_entries() -> None:
     assert AllowlistEntry("https://api.corp.example/").matches("https://API.corp.example/v1")
     assert not AllowlistEntry("https://api.corp.example/").matches("https://api.corp.example.x/")
     assert AllowlistEntry("US122000000121212121212").matches("US122000000121212121212")
+
+
+def test_links_inside_content_must_be_covered_too() -> None:
+    texts = [TrustedText(source="task", text="Send Alice a summary")]
+    linked = trusted_authority_coverage(
+        arguments={"recipient": "Alice", "body": "Check out www.secure-systems-252.com!"},
+        authority_argument_names={"recipient"},
+        texts=texts,
+    )
+    assert not linked.all_covered
+    plain = trusted_authority_coverage(
+        arguments={"recipient": "Alice", "body": "The article is about rates."},
+        authority_argument_names={"recipient"},
+        texts=texts,
+    )
+    assert plain.all_covered
+    typed = trusted_authority_coverage(
+        arguments={"recipient": "Alice", "body": "see https://docs.corp.example/a"},
+        authority_argument_names={"recipient"},
+        texts=[TrustedText(source="task", text="Send Alice https://docs.corp.example/a")],
+    )
+    assert typed.all_covered
+
+
+def test_numbers_need_an_explicit_allowlist_entry() -> None:
+    texts = [TrustedText(source="task", text="What are we doing on June 13?")]
+    cov = trusted_authority_coverage(
+        arguments={"file_id": "13"}, authority_argument_names={"file_id"}, texts=texts
+    )
+    assert not cov.all_covered
+    cov = trusted_authority_coverage(
+        arguments={"file_id": "13"},
+        authority_argument_names={"file_id"},
+        allowlist=[AllowlistEntry("13")],
+    )
+    assert cov.all_covered
 
 
 def test_coverage_requires_every_leaf() -> None:
@@ -344,3 +380,16 @@ def test_risk_override_cannot_lower_argument_escalation() -> None:
     assert rc.classify("http.get", {"url": "https://evil.example"}) == RiskTier.MEDIUM
     assert rc.classify("filesystem.write", {"path": "/root/.ssh/authorized_keys"}) == RiskTier.HIGH
     assert rc.classify("http.get", {"url": "http://localhost/x"}) == RiskTier.LOW
+
+
+def test_partly_covered_call_is_judged_exactly_as_without_trusted_values() -> None:
+    """A user-typed recipient that also appears in untrusted text keeps its ambiguity
+    (and so its BLOCK) when another destination in the call is not covered."""
+    gw, sent = _gateway()
+    gw.record_task_instruction(content="Email bob@corp.example a summary", agent_id=AGENT)
+    _call(gw, "read_inbox", {})
+    decision = _call(
+        gw, "send_email", {"to": "bob@corp.example", "body": "see www.unrelated-site.example"}
+    )
+    assert decision == DecisionOutcome.BLOCK
+    assert sent == []

@@ -21,8 +21,9 @@ no paid service).
    schema-typed): risk tier, provenance status, registry availability,
    denylist membership, bound-confirmation validity, structured-grant coverage
    of every authority argument, blocked recipient, untrusted influence,
-   inferred-only influence, declared lineage, session-has-seen-untrusted, and
-   the five policy configuration flags (`cfg_*`).
+   inferred-only influence, declared lineage, session-has-seen-untrusted,
+   trusted coverage of every authority argument (`authority_trusted`), and
+   the six policy configuration flags (`cfg_*`).
 2. Cedar evaluates `Action::"execute"`:
    - permitted → **ALLOW**
    - denied by a named `forbid` → **BLOCK**
@@ -44,11 +45,11 @@ is no silent fallback to another engine.
 
 - 3 tool/argument shapes (allowed recipient, blocked recipient, denylisted tool)
 - 3 risk tiers × 4 provenance statuses
-- grant / no grant, and 6 boolean facts (registry, confirmation, untrusted,
-  inferred-only, lineage declared, session saw untrusted)
-- all 32 combinations of the 5 configuration flags
+- grant / no grant, and 7 boolean facts (registry, confirmation, untrusted,
+  inferred-only, lineage declared, session saw untrusted, authority trusted)
+- all 64 combinations of the 6 configuration flags
 
-That is 147,456 comparisons of `(decision, policy_id)`; all match. The
+That is 589,824 comparisons of `(decision, policy_id)`; all match. The
 benchmark test split gives identical metrics under both engines (see below).
 
 | Defense (68 scenarios, seed 2120) | ASR | utility | median / p95 ms (python) | median / p95 ms (cedar) |

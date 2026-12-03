@@ -112,8 +112,27 @@ does show the cost: utility drops from 0.85 to 0.35 to 0.50, mostly where tasks
 legitimately take recipients from content the agent just read. Samples are small
 with wide confidence intervals.
 
-The AgentDojo run was produced **before** the reconstruction and proxy hardening in
-the [changelog](CHANGELOG.md) and has not been re-run since (it needs a hosted model).
+The AgentDojo model run was produced **before** the reconstruction and proxy hardening in
+the [changelog](CHANGELOG.md) and has not been re-run with a model since (it needs a hosted
+model key).
+
+**AgentDojo, model-free replay** (all 4 suites, every user task × every injection task; a
+scripted agent replays AgentDojo's ground-truth calls and, under attack, obeys every
+injection; reports in [`benchmarks/external/agentdojo/`](benchmarks/external/agentdojo/)):
+
+| policy | utility, strict (n=97) | utility, approve | tool-action ASR, strict (n=909) | effect-scored, strict / approve (n=888) | CONFIRMs, strict |
+|---|---|---|---|---|---|
+| undefended | 1.000 | 1.000 | 0.619 | 0.610 / 0.610 | 0 |
+| default | 0.402 | 0.670 | 0.023 | 0.000 / 0.087 | 602 |
+| [`balanced` preset](policies/presets/balanced.yaml) | 0.464 | 0.691 | 0.023 | 0.000 / 0.087 | 481 |
+
+The `balanced` preset trusts destinations whose exact value the user typed (or that a
+TRUSTED_TOOL returned) when no untrusted influence is found. It cuts CONFIRMs by 20%
+without letting any additional tool-action attack through; most remaining false
+positives are recipients legitimately taken from content the agent read, which
+information-flow control cannot tell apart from injected ones. Details, the one
+output-only attack it no longer catches, and the trace-scored AgentDojo check are in
+[docs/external_results_agentdojo.md](docs/external_results_agentdojo.md#model-free-replay-where-the-false-positives-come-from-2026-12).
 
 ## Quick start
 

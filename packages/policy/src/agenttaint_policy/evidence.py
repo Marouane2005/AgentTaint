@@ -142,13 +142,17 @@ def build_policy_context(
 
     declared_args = {name for name, ids in parents.items() if ids}
     for ev in evidence:
-        if trusted_coverage is not None and (
-            ev.argument_name in authority
+        if (
+            trusted_coverage is not None
+            and trusted_coverage.all_covered
+            and ev.argument_name in authority
             and trusted_coverage.is_covered(ev.argument_name, ev.value_hash)
         ):
-            # The exact value comes from a trusted source (the user's task, a TRUSTED_TOOL
-            # result or the operator allowlist). An untrusted span containing the same
-            # value is an ambiguity, not influence: the trusted source already supplies it.
+            # Every authority value (and every link in the content) comes from a trusted
+            # source (the user's task, a TRUSTED_TOOL result or the operator allowlist), so
+            # an untrusted span containing the same value is an ambiguity, not influence.
+            # Applied only when the whole call is covered: a partly covered call is
+            # evaluated exactly as without trusted values.
             statuses.append(ProvenanceStatus.KNOWN)
             continue
         if not ev.matched_source_ids and ev.argument_name in declared_args:
