@@ -73,18 +73,24 @@ def describe_evidence(ev: ArgumentEvidence) -> str:
 
 
 def _excerpt(span_text: str | None, value: str | None) -> str | None:
+    """A window of the span around the value, redacted after it is cut.
+
+    ``span_text`` is the in-process plaintext when available (so the window is centred
+    on this value, not on the first redacted address), otherwise the stored redacted
+    text.
+    """
     if not span_text:
         return None
-    text = span_text
     if value:
-        needle = redact_sensitive(value).casefold()
-        at = text.casefold().find(needle) if needle else -1
-        if at >= 0:
-            start = max(0, at - MAX_EXCERPT // 2)
-            snippet = text[start : start + MAX_EXCERPT]
-            prefix = "…" if start > 0 else ""
-            return prefix + clean_text(snippet, MAX_EXCERPT)
-    return clean_text(text, MAX_EXCERPT)
+        for needle in (value, redact_sensitive(value)):
+            at = span_text.casefold().find(needle.casefold()) if needle.strip() else -1
+            if at >= 0:
+                start = max(0, at - MAX_EXCERPT // 2)
+                end = at + len(needle) + MAX_EXCERPT // 2
+                prefix = "…" if start > 0 else ""
+                suffix = "…" if end < len(span_text) else ""
+                return prefix + clean_text(span_text[start:end], MAX_EXCERPT * 2) + suffix
+    return clean_text(span_text, MAX_EXCERPT)
 
 
 def build_reasons(
@@ -92,6 +98,7 @@ def build_reasons(
     arguments: Mapping[str, Any],
     evidence: list[ArgumentEvidence],
     registry: Any | None,
+    span_texts: Mapping[str, str] | None = None,
 ) -> list[DecisionReason]:
     """One reason per (argument, untrusted span) pair, most specific first."""
     reasons: list[DecisionReason] = []
@@ -119,7 +126,11 @@ def build_reasons(
                     span_origin=span.origin.value if span is not None else "UNKNOWN",
                     span_source=span.source if span is not None else None,
                     evidence=describe_evidence(ev),
-                    excerpt=_excerpt(span.content_redacted if span else None, value),
+                    excerpt=_excerpt(
+                        (span_texts or {}).get(span_id)
+                        or (span.content_redacted if span else None),
+                        value,
+                    ),
                 )
             )
     return reasons[:MAX_REASONS]
@@ -165,6 +176,7 @@ def explain_decision(
     registry: Any | None,
     rule_text: str | None,
     session_untrusted_seen: bool = False,
+    span_texts: Mapping[str, str] | None = None,
 ) -> ToolCallDecision:
     """Fill ``reasons`` and ``reason`` on a BLOCK/CONFIRM decision (in place)."""
     if decision.decision == DecisionOutcome.ALLOW:
@@ -172,7 +184,10 @@ def explain_decision(
         decision.reason = None
         return decision
     decision.reasons = build_reasons(
-        arguments=arguments, evidence=decision.evidence, registry=registry
+        arguments=arguments,
+        evidence=decision.evidence,
+        registry=registry,
+        span_texts=span_texts,
     )
     decision.reason = format_reason(
         decision, rule_text=rule_text, session_untrusted_seen=session_untrusted_seen

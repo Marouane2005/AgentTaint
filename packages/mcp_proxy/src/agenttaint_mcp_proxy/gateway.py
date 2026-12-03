@@ -330,6 +330,16 @@ class SecurityGateway:
             )
         return corpus
 
+    def _span_texts(self) -> dict[str, str]:
+        """In-process plaintext of labeled untrusted spans, for centring reason excerpts.
+
+        Only spans the reason already cites are looked up; the excerpt is redacted."""
+        return {
+            str(c.span_id): str(c.text)
+            for c in self.session_untrusted
+            if getattr(c, "span_id", None) and getattr(c, "text", None)
+        }
+
     def session_untrusted_seen(
         self, agent_id: str | None = None, session_id: str | None = None
     ) -> bool:
@@ -597,6 +607,7 @@ class SecurityGateway:
             registry=self.registry if registry_ok else None,
             rule_text=policy_result.explanation,
             session_untrusted_seen=ctx.session_untrusted_seen,
+            span_texts=self._span_texts(),
         )
         return policy_result, ctx, decision, ctx_hash
 
@@ -661,6 +672,7 @@ class SecurityGateway:
                     registry=self.registry,
                     rule_text=policy_result.explanation,
                     session_untrusted_seen=_ctx.session_untrusted_seen,
+                    span_texts=self._span_texts(),
                 )
             else:
                 decision.confirmation_id = confirmation_record.confirmation_id
