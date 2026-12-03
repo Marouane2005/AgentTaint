@@ -401,6 +401,7 @@ async def run_protocol_proxy(
     security_database_url: str | None = None,
     agent_id: str = "agent_default",
     session_id: str | None = None,
+    observers: list[Any] | None = None,
 ) -> None:
     """Connect to a downstream MCP server over stdio and serve the proxy on stdio."""
     if not backend_command:
@@ -417,6 +418,7 @@ async def run_protocol_proxy(
         policy_path=policy_path,
         database_url=database_url,
         security_database_url=security_database_url,
+        observers=observers,
     )
 
     async with stdio_client(params) as (bread, bwrite):

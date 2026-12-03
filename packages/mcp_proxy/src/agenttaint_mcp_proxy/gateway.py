@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from agenttaint_agent_sdk.confirmation import ConfirmationQueueFull
+from agenttaint_audit.observe import notify
 from agenttaint_audit.store import AuditStore
 from agenttaint_core.hashing import content_hash, redact_sensitive
 from agenttaint_core.schemas import (
@@ -161,6 +162,10 @@ class SecurityGateway:
     trusted_value_allowlist: list[AllowlistEntry] = field(default_factory=list)
     trusted_texts: list[TrustedText] = field(default_factory=list)
     max_trusted_texts: int = 256
+    # Receive every final decision (JSON log lines, OpenTelemetry). Failures are
+    # counted in observer_errors and never affect enforcement.
+    observers: list[Any] = field(default_factory=list)
+    observer_errors: int = 0
 
     def list_tools(self) -> list[ToolSpec]:
         return self.backend.list_tools()
@@ -487,6 +492,16 @@ class SecurityGateway:
             update(decision)
         else:
             self.audit.record(decision)
+        self._notify(decision)
+
+    def _notify(self, decision: ToolCallDecision) -> None:
+        if not self.observers:
+            return
+
+        def _count() -> None:
+            self.observer_errors += 1
+
+        notify(self.observers, decision, on_error=_count)
 
     def _evaluate(
         self,
@@ -589,6 +604,7 @@ class SecurityGateway:
 
         decision = ToolCallDecision(
             agent_id=agent_id,
+            session_id=session_id or self.session_id,
             tool=tool_name,
             risk_tier=risk_tier,
             arguments_hash=content_hash(_canonicalize_arguments(arguments)),
@@ -684,6 +700,7 @@ class SecurityGateway:
         if policy_result.decision != DecisionOutcome.ALLOW:
             decision.latency_ms = int((time.perf_counter() - started) * 1000)
             self.audit.record(decision)
+            self._notify(decision)
             if raise_on_deny:
                 raise EnforcementError(
                     f"AgentTaint {policy_result.decision.value}: {policy_result.explanation} "

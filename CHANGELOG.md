@@ -28,7 +28,7 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   the untrusted span it traced to (id, origin, source tool), the evidence and the policy
   rule, plus a structured `reasons` list. Shown by `agenttaint log --why`, the
   `agenttaint approve` prompt and the dashboard's Audit, Activity and Confirmations pages;
-  stored in a new `tool_call_decision_reasons` table. Not sent back to the agent.
+  stored in a new `tool_call_decision_details` table. Not sent back to the agent.
 
 - `agenttaint demo`: a self-contained run (no client, Node or API key) where an injected
   email tries to redirect a send and is blocked, with the reason. `--preset` picks a policy.
@@ -41,6 +41,17 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   image.
 - README: 60-second quickstart with a demo GIF generated from the real CLI output
   (`scripts/make_demo_gif.py`).
+
+- Observability: `observability.json_log` writes one structured JSON event per decision
+  (`agenttaint.decision.v1`) to stderr or a file; `observability.otel` exports decisions as
+  OpenTelemetry spans and metrics over OTLP/HTTP (`agenttaint[otel]` extra); observers never
+  affect enforcement. `agenttaint log --json` prints the same events from the audit database.
+- `agenttaint report` summarizes decisions by outcome, tool, rule, traced argument and
+  source, with latency percentiles and recent reasons; filters `--session`, `--agent`,
+  `--since`; text, Markdown or JSON output.
+- Decisions record their session id (`ToolCallDecision.session_id`), stored with the reasons
+  in `tool_call_decision_details`; `AuditStore.query_decisions` filters by session, agent and
+  time.
 
 ### Fixed
 - Client configs generated under `uvx agenttaint` pointed into uv's temporary cache

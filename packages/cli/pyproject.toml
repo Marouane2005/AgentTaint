@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2.0"]
+otel = ["agenttaint-audit[otel]==1.0.0"]
 
 [project.scripts]
 agenttaint = "agenttaint_cli.main:main"

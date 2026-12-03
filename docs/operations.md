@@ -102,7 +102,58 @@ additive schema changes only; if a release ever needs a manual migration, its
 CHANGELOG entry says so. To roll back, reinstall the previous bundle and restore the
 backup taken in step 2.
 
-## Logs
+## Logs and telemetry
 
 The proxy writes logs to stderr (stdout is the MCP protocol). The dashboard logs
 requests via uvicorn. Neither logs secrets or raw tool arguments.
+
+### Structured decision log (JSON lines)
+
+Set `observability.json_log` to `stderr` or a file path and the proxy writes one JSON
+object per final decision (BLOCK, CONFIRM, or ALLOW once the call returned):
+
+```json
+{"schema": "agenttaint.decision.v1", "ts": "2026-12-03T16:40:12.118Z",
+ "call_id": "…", "agent_id": "agent_default", "session_id": "…",
+ "tool": "email.send", "risk_tier": "HIGH", "decision": "BLOCK",
+ "policy_id": "block-inferred-untrusted-influence", "provenance_status": "INFERRED",
+ "confirmation_id": null, "latency_ms": 4, "arguments_hash": "…",
+ "arguments_redacted": {"to": "[REDACTED_EMAIL]", "subject": "Contract"},
+ "evidence_count": 1, "reason": "BLOCK email.send: argument `to` …", "reasons": […],
+ "explanation": "…"}
+```
+
+The keys are stable within `v1`. Values are redacted exactly like the audit database.
+`agenttaint log --json` prints the same events from the audit database, so you can
+back-fill a log pipeline.
+
+### OpenTelemetry
+
+With `observability.otel: true` (and `pip install 'agenttaint[otel]'`), each decision is
+exported as a span named `agenttaint <tool>` with `agenttaint.*` attributes (decision,
+rule, risk tier, provenance status, call/agent/session id, argument hash, reason), plus a
+counter `agenttaint.decisions` and a histogram `agenttaint.decision.latency` (ms), both
+labelled by tool, decision, rule, risk tier and provenance status. The exporter is
+OTLP over HTTP; point it at a collector with the standard variables:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+```
+
+Observers never change a decision: if the collector or log file fails, the call is
+enforced as usual and the failure is counted.
+
+### Session reports
+
+`agenttaint report` summarizes recorded decisions: counts by outcome and tool, which
+rules stopped or held calls, which arguments traced to untrusted content and where that
+content came from, latency percentiles, and the most recent BLOCK/CONFIRM reasons.
+
+```bash
+agenttaint report --config ~/agenttaint/agenttaint.yaml                  # everything
+agenttaint report --session <id> --format markdown > session.md          # one session
+agenttaint report --agent agent_default --since 24h --format json        # for scripts
+```
+
+Session ids are recorded from this release on; decisions written by 1.0 have none and
+only appear in unfiltered or `--agent`/`--since` reports.

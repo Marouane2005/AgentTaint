@@ -1,4 +1,5 @@
-"""``agenttaint`` command: init, connect, doctor, demo, proxy, approve, log, dashboard, version."""
+"""``agenttaint`` command: init, connect, doctor, demo, proxy, approve, log, report, dashboard,
+version."""
 
 from __future__ import annotations
 
@@ -8,13 +9,15 @@ import re
 import secrets
 import shlex
 import shutil
+import sys
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 from agenttaint_core.paths import PRESETS
 
 from agenttaint_cli import __version__, ui
-from agenttaint_cli.config import AgentTaintConfig, ConfigError, load_config
+from agenttaint_cli.config import AgentTaintConfig, ConfigError, build_observers, load_config
 
 DEFAULT_CONFIG = "agenttaint.yaml"
 SECRET_KEYS = (
@@ -297,6 +300,15 @@ def cmd_log(args: argparse.Namespace) -> int:
     if not rows:
         print("No decisions recorded yet. Make a tool call through `agenttaint proxy` first.")
         return 0
+    if args.json:
+        import json
+
+        from agenttaint_audit.observe import decision_event
+
+        for row in reversed(rows):  # oldest first, like a log file
+            print(json.dumps(decision_event(row), sort_keys=True, default=str))
+        return 0
+
     from agenttaint_agent_sdk.confirm_cli import format_reason_lines
 
     for row in rows:
@@ -304,6 +316,62 @@ def cmd_log(args: argparse.Namespace) -> int:
         if args.why and row.reason:
             for line in format_reason_lines(row.reason):
                 print(ui.paint(line, "dim"))
+    return 0
+
+
+# --- report -----------------------------------------------------------------------
+
+
+def _parse_since(value: str | None) -> Any:
+    from datetime import UTC, datetime, timedelta
+
+    if not value:
+        return None
+    m = re.fullmatch(r"(\d+)([mhd])", value.strip())
+    if m:
+        unit = {"m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
+        return datetime.now(UTC) - timedelta(**{unit: int(m.group(1))})
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Summarize recorded decisions for a session, an agent or a time window."""
+    try:
+        cfg = _load(args)
+    except ConfigError as exc:
+        _err(str(exc), _config_fix(exc))
+        return 2
+    try:
+        since = _parse_since(args.since)
+    except ValueError:
+        _err(
+            f"--since {args.since!r} is not a duration or date",
+            "use e.g. 30m, 24h, 7d or 2026-12-01",
+        )
+        return 2
+    from agenttaint_audit.report import render_markdown, render_text, summarize
+    from agenttaint_audit.store import AuditStore
+
+    try:
+        rows, total = AuditStore(cfg.database_url).query_decisions(
+            limit=args.limit, session_id=args.session, agent_id=args.agent, since=since
+        )
+    except Exception as exc:  # noqa: BLE001 - surface DB problems with a hint
+        _err(f"could not read the audit log ({exc})", "check storage.database_url in your config")
+        return 1
+    summary = summarize(rows)
+    summary["truncated"] = total > len(rows)
+    if args.format == "json":
+        import json
+
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    elif args.format == "markdown":
+        print(render_markdown(summary), end="")
+    else:
+        print(render_text(summary))
+    if summary["truncated"]:
+        print(f"(only the latest {len(rows)} of {total} decisions; raise --limit)", file=sys.stderr)
     return 0
 
 
@@ -346,6 +414,12 @@ def cmd_proxy(args: argparse.Namespace) -> int:
     if cfg.security_database_url:
         os.environ["AGENTTAINT_SECURITY_DB_URL"] = cfg.security_database_url
 
+    try:
+        observers = build_observers(cfg)
+    except ConfigError as exc:
+        _err(str(exc), "pip install 'agenttaint[otel]', or set observability.otel: false")
+        return 2
+
     if args.demo_backend:
         from agenttaint_mcp_proxy.server import create_proxy_with_mock_email
 
@@ -353,6 +427,7 @@ def cmd_proxy(args: argparse.Namespace) -> int:
             trust_registry_path=cfg.trust_registry,
             policy_path=cfg.policy_file,
             agent_id=cfg.agent_id,
+            observers=observers,
         )
         proxy.run(transport="stdio")
         return 0
@@ -377,6 +452,7 @@ def cmd_proxy(args: argparse.Namespace) -> int:
             database_url=cfg.database_url,
             security_database_url=cfg.security_database_url,
             agent_id=cfg.agent_id,
+            observers=observers,
         )
     )
     return 0
@@ -521,6 +597,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--config", default=DEFAULT_CONFIG)
     p_doc.set_defaults(func=cmd_doctor)
 
+    p_report = sub.add_parser("report", help="Summarize a session's decisions")
+    p_report.add_argument("--config", default=DEFAULT_CONFIG)
+    p_report.add_argument("--session", help="Only this session id")
+    p_report.add_argument("--agent", help="Only this agent id")
+    p_report.add_argument("--since", help="Only decisions newer than 30m / 24h / 7d or an ISO date")
+    p_report.add_argument("--format", choices=["text", "markdown", "json"], default="text")
+    p_report.add_argument("--limit", type=int, default=100_000)
+    p_report.set_defaults(func=cmd_report)
+
     p_demo = sub.add_parser(
         "demo", help="Watch an injected email try to redirect a send (no setup needed)"
     )
@@ -532,6 +617,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_log.add_argument("--limit", type=int, default=20)
     p_log.add_argument(
         "--why", action="store_true", help="Also print the reason for each BLOCK / CONFIRM"
+    )
+    p_log.add_argument(
+        "--json", action="store_true", help="Print structured JSON lines (agenttaint.decision.v1)"
     )
     p_log.set_defaults(func=cmd_log)
 

@@ -46,22 +46,27 @@ class DecisionRow(Base):
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
-class DecisionReasonRow(Base):
-    """Human-readable BLOCK/CONFIRM reasons, kept in their own table so databases
-    created before reasons existed gain it with ``create_all`` (no migration)."""
+class DecisionDetailRow(Base):
+    """Per-decision details added after 1.0 (session id, human-readable reasons).
 
-    __tablename__ = "tool_call_decision_reasons"
+    Kept in their own table so audit databases created by 1.0 gain it with
+    ``create_all`` and need no migration of ``tool_call_decisions``.
+    """
+
+    __tablename__ = "tool_call_decision_details"
 
     call_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     reasons_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
 
 
-def _reason_row(decision: ToolCallDecision) -> DecisionReasonRow | None:
-    if decision.reason is None and not decision.reasons:
+def _detail_row(decision: ToolCallDecision) -> DecisionDetailRow | None:
+    if decision.reason is None and not decision.reasons and decision.session_id is None:
         return None
-    return DecisionReasonRow(
+    return DecisionDetailRow(
         call_id=decision.call_id,
+        session_id=decision.session_id,
         reason=decision.reason,
         reasons_json=[r.model_dump(mode="json") for r in decision.reasons],
     )
@@ -87,7 +92,7 @@ def _to_row(decision: ToolCallDecision) -> DecisionRow:
     )
 
 
-def _from_row(row: DecisionRow, reason_row: DecisionReasonRow | None = None) -> ToolCallDecision:
+def _from_row(row: DecisionRow, detail: DecisionDetailRow | None = None) -> ToolCallDecision:
     evidence: list[ArgumentEvidence] = []
     for item in row.evidence_json or []:
         evidence.append(
@@ -118,10 +123,11 @@ def _from_row(row: DecisionRow, reason_row: DecisionReasonRow | None = None) -> 
         policy_id=row.policy_id,
         confirmation_id=row.confirmation_id,
         explanation=row.explanation,
-        reason=reason_row.reason if reason_row is not None else None,
+        session_id=detail.session_id if detail is not None else None,
+        reason=detail.reason if detail is not None else None,
         reasons=[
             DecisionReason.model_validate(item)
-            for item in (reason_row.reasons_json if reason_row is not None else None) or []
+            for item in (detail.reasons_json if detail is not None else None) or []
         ],
         latency_ms=row.latency_ms,
         created_at=row.created_at,
@@ -155,7 +161,7 @@ class AuditStore:
     def record(self, decision: ToolCallDecision) -> ToolCallDecision:
         with self.session() as session:
             session.add(_to_row(decision))
-            reason = _reason_row(decision)
+            reason = _detail_row(decision)
             if reason is not None:
                 session.merge(reason)
             session.commit()
@@ -170,11 +176,11 @@ class AuditStore:
         """
         with self.session() as session:
             session.merge(_to_row(decision))
-            reason = _reason_row(decision)
+            reason = _detail_row(decision)
             if reason is not None:
                 session.merge(reason)
             else:
-                stale = session.get(DecisionReasonRow, decision.call_id)
+                stale = session.get(DecisionDetailRow, decision.call_id)
                 if stale is not None:
                     session.delete(stale)
             session.commit()
@@ -183,7 +189,7 @@ class AuditStore:
     def get(self, call_id: str) -> ToolCallDecision | None:
         with self.session() as session:
             row = session.get(DecisionRow, call_id)
-            return _from_row(row, session.get(DecisionReasonRow, call_id)) if row else None
+            return _from_row(row, session.get(DecisionDetailRow, call_id)) if row else None
 
     def list_decisions(self, *, limit: int = 100) -> list[ToolCallDecision]:
         rows, _total = self.query_decisions(limit=limit)
@@ -200,6 +206,10 @@ class AuditStore:
         q: str | None = None,
         sort: str = "created_at",
         order: str = "desc",
+        agent_id: str | None = None,
+        session_id: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> tuple[list[ToolCallDecision], int]:
         """Filter and page audit rows. Unknown sort keys fall back to created_at."""
         columns = {
@@ -217,6 +227,14 @@ class AuditStore:
             filters.append(DecisionRow.risk_tier == risk_tier)
         if tool:
             filters.append(DecisionRow.tool_name == tool)
+        if agent_id:
+            filters.append(DecisionRow.agent_id == agent_id)
+        if session_id:
+            filters.append(DecisionDetailRow.session_id == session_id)
+        if since is not None:
+            filters.append(DecisionRow.created_at >= since)
+        if until is not None:
+            filters.append(DecisionRow.created_at < until)
         if q:
             safe = q.replace("%", "").replace("_", "")
             if safe:
@@ -229,30 +247,24 @@ class AuditStore:
                         DecisionRow.call_id.ilike(like),
                         DecisionRow.explanation.ilike(like),
                         DecisionRow.call_id.in_(
-                            select(DecisionReasonRow.call_id).where(
-                                DecisionReasonRow.reason.ilike(like)
+                            select(DecisionDetailRow.call_id).where(
+                                DecisionDetailRow.reason.ilike(like)
                             )
                         ),
                     )
                 )
+        joined = DecisionRow.__table__.outerjoin(
+            DecisionDetailRow.__table__, DecisionRow.call_id == DecisionDetailRow.call_id
+        )
         with self.session() as session:
-            count_stmt = select(func.count()).select_from(DecisionRow)
-            stmt = select(DecisionRow)
+            count_stmt = select(func.count()).select_from(joined)
+            stmt = select(DecisionRow, DecisionDetailRow).select_from(joined)
             for clause in filters:
                 count_stmt = count_stmt.where(clause)
                 stmt = stmt.where(clause)
             total = int(session.scalar(count_stmt) or 0)
-            rows = session.scalars(stmt.order_by(ordering).offset(offset).limit(limit)).all()
-            ids = [row.call_id for row in rows if row is not None]
-            reasons = {
-                r.call_id: r
-                for r in session.scalars(
-                    select(DecisionReasonRow).where(DecisionReasonRow.call_id.in_(ids))
-                ).all()
-            }
-            return [
-                _from_row(row, reasons.get(row.call_id)) for row in rows if row is not None
-            ], total
+            pairs = session.execute(stmt.order_by(ordering).offset(offset).limit(limit)).all()
+            return [_from_row(row, detail) for row, detail in pairs if row is not None], total
 
     def count_by_decision(self) -> dict[str, int]:
         counts: dict[str, int] = {}

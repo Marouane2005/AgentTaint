@@ -82,6 +82,10 @@ class AgentTaintConfig:
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8080
     dashboard_auth: str = "required"
+    # Observability: JSON decision log ("" off, "stderr", or a file path) and OTel export.
+    json_log: str = ""
+    otel: bool = False
+    otel_service_name: str = "agenttaint"
 
 
 def _resolve_path(base: Path, value: Any) -> Path | None:
@@ -120,6 +124,17 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
     storage = data.get("storage") or {}
     backend = data.get("backend") or {}
     dashboard = data.get("dashboard") or {}
+    observability = data.get("observability") or {}
+    if not isinstance(observability, dict):
+        raise ConfigError("observability must be a mapping (json_log, otel, service_name)")
+    json_log = str(observability.get("json_log") or "")
+    if json_log == "stdout":
+        raise ConfigError(
+            "observability.json_log cannot be stdout (the MCP protocol uses it); "
+            "use stderr or a file path"
+        )
+    if json_log not in ("", "stderr"):
+        json_log = str(_resolve_path(base, json_log))
 
     command = backend.get("command") or []
     if isinstance(command, str):
@@ -150,4 +165,24 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
         dashboard_host=str(dashboard.get("host", "127.0.0.1")),
         dashboard_port=int(dashboard.get("port", 8080)),
         dashboard_auth=auth,
+        json_log=json_log,
+        otel=bool(observability.get("otel", False)),
+        otel_service_name=str(observability.get("service_name") or "agenttaint"),
     )
+
+
+def build_observers(cfg: AgentTaintConfig) -> list[Any]:
+    """Decision observers configured under ``observability`` (empty when off)."""
+    observers: list[Any] = []
+    if cfg.json_log:
+        from agenttaint_audit.observe import JsonLinesObserver
+
+        observers.append(JsonLinesObserver(cfg.json_log))
+    if cfg.otel:
+        from agenttaint_audit.observe import OpenTelemetryObserver
+
+        try:
+            observers.append(OpenTelemetryObserver(service_name=cfg.otel_service_name))
+        except RuntimeError as exc:
+            raise ConfigError(f"observability.otel is on but {exc}") from exc
+    return observers

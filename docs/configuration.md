@@ -20,6 +20,10 @@ dashboard:
   host: 127.0.0.1
   port: 8080
   auth: required
+observability:
+  json_log: ""        # "", "stderr" or a file path
+  otel: false
+  service_name: agenttaint
 ```
 
 | Key | Default | Meaning |
@@ -33,6 +37,9 @@ dashboard:
 | `backend.command` | none | Argument list (or a shell-style string) that starts the protected MCP server on stdio. |
 | `dashboard.host` / `port` | `127.0.0.1` / `8080` | Bind address for `agenttaint dashboard`. |
 | `dashboard.auth` | `required` | `required`: every `/api/v1` route except `/api/v1/health` needs the dashboard token. `mutations`: only POST routes. `off`: no token, allowed on loopback only. |
+| `observability.json_log` | off | One JSON object per decision (`agenttaint.decision.v1`) to `stderr` or appended to a file (relative paths resolve from the config's directory). `stdout` is rejected: the MCP protocol uses it. See [operations.md](operations.md#logs-and-telemetry). |
+| `observability.otel` | `false` | Export decisions as OpenTelemetry spans and metrics over OTLP/HTTP, configured by the standard `OTEL_EXPORTER_OTLP_*` variables. Needs `pip install 'agenttaint[otel]'`; the proxy refuses to start if it is on and the extra is missing. |
+| `observability.service_name` | `agenttaint` | OpenTelemetry `service.name`. |
 
 ## Environment variables
 

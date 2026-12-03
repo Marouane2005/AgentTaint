@@ -92,7 +92,8 @@ names the rule.
 Where it shows up: `agenttaint log --why`, the "why:" block of the `agenttaint approve`
 prompt (the confirmation's explanation is the reason), and the dashboard's Audit, Activity
 and Confirmations pages. Reasons are stored in the audit database in their own table
-(`tool_call_decision_reasons`), so existing databases gain it without a migration.
+(`tool_call_decision_details`, which also holds the session id), so existing databases gain
+it without a migration.
 
 Two deliberate choices:
 

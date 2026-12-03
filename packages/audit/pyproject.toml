@@ -9,6 +9,12 @@ dependencies = [
   "sqlalchemy>=2.0.36",
 ]
 
+[project.optional-dependencies]
+otel = [
+  "opentelemetry-sdk>=1.27.0",
+  "opentelemetry-exporter-otlp-proto-http>=1.27.0",
+]
+
 [build-system]
 requires = ["setuptools>=75.0.0"]
 build-backend = "setuptools.build_meta"
