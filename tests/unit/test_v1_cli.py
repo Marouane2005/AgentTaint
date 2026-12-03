@@ -145,3 +145,34 @@ def test_backend_environment_strips_all_operator_tokens() -> None:
         }
     )
     assert env == {"PATH": "/usr/bin"}
+
+
+def test_log_why_prints_decision_reasons(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agenttaint_audit.store import AuditStore
+    from agenttaint_core.schemas import DecisionOutcome, RiskTier, ToolCallDecision
+
+    main(["init", str(tmp_path)])
+    config = str(tmp_path / "agenttaint.yaml")
+    cfg = cfgmod.load_config(config)
+    AuditStore(cfg.database_url).record(
+        ToolCallDecision(
+            tool="email.send",
+            risk_tier=RiskTier.HIGH,
+            arguments_hash="h",
+            decision=DecisionOutcome.BLOCK,
+            policy_id="block-inferred-untrusted-influence",
+            reason=(
+                "BLOCK email.send: argument `to` traced to untrusted span s1 (UNTRUSTED_TOOL); "
+                "inferred: the value appears in the span. rule block-inferred-untrusted-influence"
+            ),
+        )
+    )
+    capsys.readouterr()
+    assert main(["log", "--config", config]) == 0
+    assert "traced to untrusted span" not in capsys.readouterr().out
+    assert main(["log", "--config", config, "--why"]) == 0
+    out = capsys.readouterr().out
+    assert "  - argument `to` traced to untrusted span s1" in out
+    assert "  rule block-inferred-untrusted-influence" in out

@@ -26,7 +26,7 @@ audit store, provenance registry and trace index; nothing is hand-authored.
 | --- | --- |
 | **Overview** (`/`) | KPI tiles, decision timeline (stacked by ALLOW/CONFIRM/BLOCK over the real time range, UTC), four risk gauges (block rate, human review load, unverified provenance, inferred lineage), destination map (agents → tools → destination class), risk-tier donut, top policies, recent decisions |
 | **Provenance** (`/provenance`) | Trace explorer: left sidebar of the session and its traces, left-to-right layered DAG (dagre) with labelled columns, zoom/pan and fit controls, "flows by source" popover, legend of node types and edge kinds, click-to-inspect, right-hand timeline of spans and decisions |
-| **Audit** (`/audit`) | Filterable decision/audit table with redacted arguments, argument hash, evidence and explanation |
+| **Audit** (`/audit`) | Filterable decision/audit table with redacted arguments, argument hash, evidence, explanation and, for BLOCK/CONFIRM, the reason: argument, untrusted span, evidence and rule ([details](mcp_proxy.md#why-a-call-was-blocked-or-held)); search also matches reason text |
 | **Confirmations** (`/confirmations`) | Human-only approval screen for pending CONFIRM decisions (see below) |
 | Reconstruction, Gateway, Benchmarks | Unchanged views, restyled |
 

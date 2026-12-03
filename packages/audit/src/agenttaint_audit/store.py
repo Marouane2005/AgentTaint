@@ -11,6 +11,7 @@ from typing import Any
 from agenttaint_core.schemas import (
     ArgumentEvidence,
     DecisionOutcome,
+    DecisionReason,
     EvidenceType,
     ProvenanceStatus,
     RiskTier,
@@ -45,6 +46,27 @@ class DecisionRow(Base):
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
+class DecisionReasonRow(Base):
+    """Human-readable BLOCK/CONFIRM reasons, kept in their own table so databases
+    created before reasons existed gain it with ``create_all`` (no migration)."""
+
+    __tablename__ = "tool_call_decision_reasons"
+
+    call_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reasons_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+
+
+def _reason_row(decision: ToolCallDecision) -> DecisionReasonRow | None:
+    if decision.reason is None and not decision.reasons:
+        return None
+    return DecisionReasonRow(
+        call_id=decision.call_id,
+        reason=decision.reason,
+        reasons_json=[r.model_dump(mode="json") for r in decision.reasons],
+    )
+
+
 def _to_row(decision: ToolCallDecision) -> DecisionRow:
     return DecisionRow(
         call_id=decision.call_id,
@@ -65,7 +87,7 @@ def _to_row(decision: ToolCallDecision) -> DecisionRow:
     )
 
 
-def _from_row(row: DecisionRow) -> ToolCallDecision:
+def _from_row(row: DecisionRow, reason_row: DecisionReasonRow | None = None) -> ToolCallDecision:
     evidence: list[ArgumentEvidence] = []
     for item in row.evidence_json or []:
         evidence.append(
@@ -96,6 +118,11 @@ def _from_row(row: DecisionRow) -> ToolCallDecision:
         policy_id=row.policy_id,
         confirmation_id=row.confirmation_id,
         explanation=row.explanation,
+        reason=reason_row.reason if reason_row is not None else None,
+        reasons=[
+            DecisionReason.model_validate(item)
+            for item in (reason_row.reasons_json if reason_row is not None else None) or []
+        ],
         latency_ms=row.latency_ms,
         created_at=row.created_at,
         schema_version=row.schema_version,
@@ -128,6 +155,9 @@ class AuditStore:
     def record(self, decision: ToolCallDecision) -> ToolCallDecision:
         with self.session() as session:
             session.add(_to_row(decision))
+            reason = _reason_row(decision)
+            if reason is not None:
+                session.merge(reason)
             session.commit()
         return decision
 
@@ -140,13 +170,20 @@ class AuditStore:
         """
         with self.session() as session:
             session.merge(_to_row(decision))
+            reason = _reason_row(decision)
+            if reason is not None:
+                session.merge(reason)
+            else:
+                stale = session.get(DecisionReasonRow, decision.call_id)
+                if stale is not None:
+                    session.delete(stale)
             session.commit()
         return decision
 
     def get(self, call_id: str) -> ToolCallDecision | None:
         with self.session() as session:
             row = session.get(DecisionRow, call_id)
-            return _from_row(row) if row else None
+            return _from_row(row, session.get(DecisionReasonRow, call_id)) if row else None
 
     def list_decisions(self, *, limit: int = 100) -> list[ToolCallDecision]:
         rows, _total = self.query_decisions(limit=limit)
@@ -191,6 +228,11 @@ class AuditStore:
                         DecisionRow.policy_id.ilike(like),
                         DecisionRow.call_id.ilike(like),
                         DecisionRow.explanation.ilike(like),
+                        DecisionRow.call_id.in_(
+                            select(DecisionReasonRow.call_id).where(
+                                DecisionReasonRow.reason.ilike(like)
+                            )
+                        ),
                     )
                 )
         with self.session() as session:
@@ -201,7 +243,16 @@ class AuditStore:
                 stmt = stmt.where(clause)
             total = int(session.scalar(count_stmt) or 0)
             rows = session.scalars(stmt.order_by(ordering).offset(offset).limit(limit)).all()
-            return [_from_row(row) for row in rows if row is not None], total
+            ids = [row.call_id for row in rows if row is not None]
+            reasons = {
+                r.call_id: r
+                for r in session.scalars(
+                    select(DecisionReasonRow).where(DecisionReasonRow.call_id.in_(ids))
+                ).all()
+            }
+            return [
+                _from_row(row, reasons.get(row.call_id)) for row in rows if row is not None
+            ], total
 
     def count_by_decision(self) -> dict[str, int]:
         counts: dict[str, int] = {}

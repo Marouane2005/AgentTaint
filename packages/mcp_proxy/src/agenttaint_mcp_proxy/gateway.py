@@ -45,6 +45,7 @@ from agenttaint_risk.classifier import RiskClassifier
 
 from agenttaint_mcp_proxy.backends import ToolBackend, ToolSpec
 from agenttaint_mcp_proxy.errors import EnforcementError
+from agenttaint_mcp_proxy.explain import explain_decision
 from agenttaint_mcp_proxy.registry_health import probe_registry_available
 
 _UNTRUSTED_ORIGINS = frozenset({Origin.UNTRUSTED_TOOL, Origin.UNKNOWN})
@@ -590,6 +591,13 @@ class SecurityGateway:
             explanation=policy_result.explanation,
             latency_ms=0,
         )
+        explain_decision(
+            decision,
+            arguments=arguments,
+            registry=self.registry if registry_ok else None,
+            rule_text=policy_result.explanation,
+            session_untrusted_seen=ctx.session_untrusted_seen,
+        )
         return policy_result, ctx, decision, ctx_hash
 
     def _invoke(
@@ -628,7 +636,7 @@ class SecurityGateway:
                 "arguments": args,
                 "agent_id": agent_id or "",
                 "risk_tier": decision.risk_tier,
-                "explanation": policy_result.explanation,
+                "explanation": decision.reason or policy_result.explanation,
                 "arguments_redacted": _redact_arguments(args),
                 "policy_id": policy_result.policy_id,
             }
@@ -647,6 +655,13 @@ class SecurityGateway:
                 decision.decision = policy_result.decision
                 decision.policy_id = policy_result.policy_id
                 decision.explanation = policy_result.explanation
+                explain_decision(
+                    decision,
+                    arguments=args,
+                    registry=self.registry,
+                    rule_text=policy_result.explanation,
+                    session_untrusted_seen=_ctx.session_untrusted_seen,
+                )
             else:
                 decision.confirmation_id = confirmation_record.confirmation_id
                 decision.explanation = (

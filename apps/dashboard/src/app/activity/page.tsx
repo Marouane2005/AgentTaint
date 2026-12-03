@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { DecisionReasons } from "@/components/DecisionReasons";
 import { PageHint } from "@/components/PageHint";
 import { Skeleton } from "@/components/Skeleton";
 import { fetchDecisions, type Decision } from "@/lib/api";
@@ -73,6 +74,7 @@ export default function ActivityPage() {
               </time>
             </div>
             <p>{row.explanation || "No explanation recorded."}</p>
+            <DecisionReasons decision={row} />
             <div className="activity-meta mono small">
               provenance {row.provenance_status || "—"} · args{" "}
               {JSON.stringify(row.arguments_redacted || {})} · hash {row.arguments_hash || "—"}

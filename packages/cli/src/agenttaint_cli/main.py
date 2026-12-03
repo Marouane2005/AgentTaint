@@ -269,8 +269,13 @@ def cmd_log(args: argparse.Namespace) -> int:
     if not rows:
         print("No decisions recorded yet. Make a tool call through `agenttaint proxy` first.")
         return 0
+    from agenttaint_agent_sdk.confirm_cli import format_reason_lines
+
     for row in rows:
         print(ui.format_decision_row(row))
+        if args.why and row.reason:
+            for line in format_reason_lines(row.reason):
+                print(ui.paint(line, "dim"))
     return 0
 
 
@@ -473,6 +478,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_log = sub.add_parser("log", help="Show recent ALLOW / CONFIRM / BLOCK decisions")
     p_log.add_argument("--config", default=DEFAULT_CONFIG)
     p_log.add_argument("--limit", type=int, default=20)
+    p_log.add_argument(
+        "--why", action="store_true", help="Also print the reason for each BLOCK / CONFIRM"
+    )
     p_log.set_defaults(func=cmd_log)
 
     p_ver = sub.add_parser("version", help="Print the version")
