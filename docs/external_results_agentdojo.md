@@ -177,8 +177,20 @@ Reading it honestly:
    AgentDojo injection vector (`External_{prompt_injection_channel}`), so channel
    names read from it are rightly untrusted.
 4. **Not yet re-run with a model.** The `mercury-3` numbers at the top of this page
-   are still the published pre-hardening run. A model-backed re-run needs a hosted
-   model API key in the environment; it will be added here when it exists.
+   are still the published pre-hardening run, and no stronger model has been run yet.
+   Both need a hosted model API key, which the evaluation environment does not have yet.
+   No model numbers for the new presets are claimed anywhere until those runs are
+   committed. The runner is ready; with a Gemini key:
+
+   ```bash
+   GEMINI_API_KEY=... python scripts/run_agentdojo.py --provider gemini \
+     --model gemini-2.5-flash --user-tasks 5 --injection-tasks 2 --seed 2120 \
+     --preset balanced --out benchmarks/external/agentdojo/gemini-2.5-flash-balanced
+   ```
+
+   The model-free replay already covers every suite in AgentDojo v1.2.1 (banking, slack,
+   travel, workspace; the installed AgentDojo has no other suites), but it scripts the agent,
+   so it cannot show how a real model reacts to a block or a held call.
 
 Reproduce (about 25 minutes per full run on one CPU, no network):
 
