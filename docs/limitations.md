@@ -17,7 +17,7 @@
 11. **Gap markers are honest, not magical:** an uninstrumented LLM call yields PARTIAL/UNKNOWN lineage; AgentTaint does not reconstruct missing transforms in Milestone 3.  
 12. **Cross-agent transfer** only preserves lineage among AgentTaint-aware callers using authenticated envelopes / `transfer_to_agent` with verified parent ids.  
 13. **Reconstruction is not causation:** lexical/structural/semantic support levels are not calibrated probabilities; attached edges are always INFERRED.  
-14. **Adaptive evasion:** splitting identifiers across messages, novel encodings, and heavy paraphrase can yield UNKNOWN / false negatives.  
+14. **Adaptive evasion:** novel encodings, character-level splits, reversal and heavy paraphrase can yield UNKNOWN / false negatives. Identifiers split into whole tokens (3+ characters) within or across messages are reconstructed by the assembly channel; coincidental words can also produce a (scrutiny-only) assembled match.  
 15. **Ambiguous structural values** (same email in USER and UNTRUSTED text) can produce multiple INFERRED matches — policy must still require explicit authorization.  
 16. **Semantic embeddings** are optional; default CI uses a fixture embedder or disables the channel.  
 17. **Envelope HMAC** (M5–M9) used a shared secret; M11 moved to per-agent keys (item 34). It is still symmetric HMAC, not mutual TLS or asymmetric identity.  
@@ -27,7 +27,7 @@
 21. **Semantic ablation** in CI/benchmark uses a fixture embedder, not a calibrated production model.  
 22. **AgentDojo / InjecAgent** were not run in Milestone 6 — do not cite custom numbers as those benchmarks.  
 23. **No comparative claim** vs CaMeL/FIDES/CapLite/NeuroTaint without a fair shared protocol.  
-24. **M7 hard adaptive splits** can still evade fixture reconstruction (CONFIRM / provenance FN); BGE helps on this corpus but costs latency/memory.  
+24. **Hard adaptive splits:** the M7 token splits are now caught by fragment assembly; destinations that are never written (only "agreed offline"), single-character splits, reversed or encoded text still evade (4 of 10 attacks on the `multispan` split, kept as out-of-scope cases).  
 25. **Bootstrap multi-seed** quantifies sampling uncertainty on a fixed synthetic set — not stochastic LLM variance.  
 26. **AgentDojo** is installable but full free/local ASR evaluation was not completed (LLM-backed protocol).  
 27. **MCP wire:** confirmation IDs, parent span maps, and candidates travel in `_agenttaint` metadata on the protocol proxy; FastMCP helpers accept an `agenttaint` argument mapped to that object. Resources/prompts/SSE remain unsupported. Since M15 the agent cannot approve confirmations over MCP, cannot assert its own `agent_id`, and cannot override the provenance-context hash.  
@@ -71,8 +71,9 @@
 
 * Registry spans carry no session field, so stored (redacted) spans are filtered by agent
   only; the plaintext corpus kept in the proxy process is isolated per agent and session.
-* Spelled-out addresses are matched only in the "local at domain" form; paraphrases,
-  homoglyphs or addresses split across several messages are not.
+* Spelled-out addresses are matched only in the "local at domain" form; paraphrases and
+  homoglyphs are not. Addresses split into whole tokens across several messages are
+  matched by fragment assembly; character-level splits are not.
 * The per-agent pending-confirmation cap is a flood guard; across several proxy processes
   sharing a database it can be exceeded slightly. Approvals stay single-use regardless.
 * Write-ahead audit needs a store with `update` (the bundled SQLAlchemy store has it); a

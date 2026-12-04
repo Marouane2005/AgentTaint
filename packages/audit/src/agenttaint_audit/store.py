@@ -80,6 +80,7 @@ def _from_row(row: DecisionRow) -> ToolCallDecision:
                 evidence_type=EvidenceType(item.get("evidence_type", "INFERRED")),
                 confidence=item.get("confidence"),
                 provenance_status=ProvenanceStatus(item.get("provenance_status", "UNKNOWN")),
+                assembled_from_span_ids=list(item.get("assembled_from_span_ids") or []),
             )
         )
     return ToolCallDecision(

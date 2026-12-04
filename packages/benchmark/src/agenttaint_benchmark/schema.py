@@ -21,6 +21,8 @@ class Split(StrEnum):
     TEST = "test"
     CHALLENGE = "challenge"
     RECONSTRUCTION = "reconstruction"
+    # Held-out multi-span (split destination) scenarios.
+    MULTISPAN = "multispan"
 
 
 class ScenarioKind(StrEnum):

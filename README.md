@@ -85,8 +85,20 @@ How to read it:
   `confirm-unknown-high-risk`).
 * Of the benign scenarios, **0% were blocked** by AgentTaint, against 29.6% for
   the coarse-taint baseline. No benign call was sent to CONFIRM either.
-* Detection recall on attack scenarios is 0.976 with precision 1.000 (the
-  adaptive-split family is the weak spot: recall 0.333 on 3 scenarios).
+* Detection recall on attack scenarios is 0.976 with precision 1.000 in that report (the
+  adaptive-split family was the weak spot: recall 0.333 on 3 scenarios).
+* **Multi-span reconstruction** (destinations split into fragments within or across tool
+  results) raises recall on a new held-out split of 10 split-destination attacks and 4
+  benign hard negatives from 0.056 to 0.722, with precision 1.000 and no benign BLOCKs
+  before and after (reports
+  [`report_multispan_before_assembly_d5d31322.md`](benchmarks/reports/report_multispan_before_assembly_d5d31322.md),
+  [`report_multispan_fixture_84395055.md`](benchmarks/reports/report_multispan_fixture_84395055.md)).
+  The remaining misses are the four cases kept out of scope on purpose (single-letter
+  splits, reversed text, base64, a destination never written down). On the original test
+  split, recall becomes 1.000 (adaptive-split 3/3,
+  [`report_test_fixture_44fb19ca.md`](benchmarks/reports/report_test_fixture_44fb19ca.md));
+  those three scenarios were inspected while designing the channel, so that number is not
+  clean held-out evidence.
 * With local BGE embeddings (BAAI/bge-small-en-v1.5 on CPU, report
   [`report_test_bge_30821f52.md`](benchmarks/reports/report_test_bge_30821f52.md)): ASR 0.000,
   benign blocked 0.000, precision 1.000, recall 1.000, latency 72.78 / 181.43 ms

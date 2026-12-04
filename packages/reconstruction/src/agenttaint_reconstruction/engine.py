@@ -21,6 +21,7 @@ from agenttaint_reconstruction.aggregate import (
     support_level,
     to_argument_evidence,
 )
+from agenttaint_reconstruction.assembly import assemble_from_fragments
 from agenttaint_reconstruction.lexical import lexical_similarity
 from agenttaint_reconstruction.semantic import (
     EmbeddingBackend,
@@ -209,6 +210,11 @@ class ReconstructionEngine:
                 )
             )
 
+        if "structural" in enabled and not any(
+            _support_rank(m.level) >= _support_rank(SupportLevel.MODERATE) for m in matches
+        ):
+            matches.extend(self._assembled_matches(argument_name, argument_value, candidates))
+
         matches.sort(
             key=lambda m: (
                 _support_rank(m.level),
@@ -258,6 +264,37 @@ class ReconstructionEngine:
             notes=notes,
             semantic_available=semantic_available,
         )
+
+    def _assembled_matches(
+        self, argument_name: str, argument_value: str, candidates: Iterable[CandidateRecord]
+    ) -> list[MatchResult]:
+        """Multi-span channel: the value rebuilt from untrusted tokens across spans."""
+        pool = list(candidates)
+        assembled = assemble_from_fragments(argument_value, pool)
+        if assembled is None:
+            return []
+        by_id = {c.span_id: c for c in pool}
+        note = (
+            f"assembled from {len(assembled.fragments)} fragments across "
+            f"{len(assembled.distinct_span_ids)} untrusted span(s)"
+        )
+        out: list[MatchResult] = []
+        for span_id in assembled.distinct_span_ids:
+            candidate = by_id[span_id]
+            channel = ChannelEvidence(span_id=span_id, notes=[note])
+            evidence = to_argument_evidence(
+                argument_name=argument_name,
+                argument_value=argument_value,
+                channel=channel,
+                level=SupportLevel.WEAK,
+            )
+            evidence.assembled_from_span_ids = list(assembled.span_ids)
+            out.append(
+                MatchResult(
+                    candidate=candidate, channel=channel, level=SupportLevel.WEAK, evidence=evidence
+                )
+            )
+        return out
 
     def _score_candidate(
         self,

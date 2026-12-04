@@ -201,12 +201,20 @@ def test_spelled_out_address_is_a_moderate_confidence_gain(text: str) -> None:
         "an example of a .com site, ask alice later",  # bag of words, no spelled form
         "bob at evil dot com",  # different local part
         "alice at evil dot org",  # different domain
-        "alice evil dot com",  # no "at" marker
         "evil dot com is a nice name",  # domain only, no local part
     ],
 )
 def test_loose_overlap_does_not_count_as_a_spelled_out_address(text: str) -> None:
     assert _combined("alice@evil.com", text).matches == []
+
+
+def test_in_order_fragments_without_at_marker_are_only_a_weak_assembled_match() -> None:
+    # Not a spelled-out address (no "at" marker), but every piece of the value appears as a
+    # whole untrusted token in order, which the multi-span assembly channel reports as WEAK.
+    result = _combined("alice@evil.com", "alice evil dot com")
+    assert result.matches
+    assert all(m.level == SupportLevel.WEAK for m in result.matches)
+    assert all(m.evidence.assembled_from_span_ids for m in result.matches)
 
 
 def test_domain_only_spelling_corroborates_but_never_matches_alone() -> None:
