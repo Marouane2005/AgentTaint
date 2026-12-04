@@ -2,10 +2,41 @@
 
 from __future__ import annotations
 
+import re
+import textwrap
 from collections.abc import Callable
 from typing import Any, TextIO
 
 from agenttaint_agent_sdk.confirmation import ConfirmationRecord, ConfirmationService
+
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+")
+
+
+def _plain(text: object) -> str:
+    """Terminal-safe text: span excerpts are attacker-controlled, so no escape codes."""
+    return " ".join(_CONTROL_RE.sub(" ", str(text)).split())
+
+
+def format_reason_lines(explanation: str, *, width: int = 100) -> list[str]:
+    """The decision reason, one wrapped bullet per traced argument plus the rule.
+
+    The gateway's reason reads ``VERDICT tool: part | part. rule <id>: <text>``.
+    """
+    text = _plain(explanation)
+    head, sep, body = text.partition(": ")
+    if not sep or head.split(" ", 1)[0] not in {"BLOCK", "CONFIRM"}:
+        return textwrap.wrap(text, width, initial_indent="  ", subsequent_indent="    ") or [""]
+    body, rule_sep, rule = body.rpartition(". rule ")
+    if not rule_sep:
+        body, rule = rule, ""
+    lines: list[str] = []
+    for part in body.split(" | "):
+        lines.extend(textwrap.wrap(part, width, initial_indent="  - ", subsequent_indent="    "))
+    if rule:
+        lines.extend(
+            textwrap.wrap("rule " + rule, width, initial_indent="  ", subsequent_indent="    ")
+        )
+    return lines
 
 
 def format_confirmation_prompt(record: ConfirmationRecord) -> str:
@@ -18,11 +49,12 @@ def format_confirmation_prompt(record: ConfirmationRecord) -> str:
         f"policy_id:       {record.policy_id or '(none)'}",
         f"args_hash:       {record.arguments_hash}",
         f"expires_at:      {record.expires_at.isoformat()}",
-        f"explanation:     {record.explanation}",
+        "why:",
+        *format_reason_lines(record.explanation),
         "arguments (redacted):",
     ]
     for key, value in sorted(record.arguments_redacted.items()):
-        lines.append(f"  {key}: {value}")
+        lines.append(f"  {_plain(key)}: {_plain(value)}")
     lines.append("Approve only if these exact arguments match intent.")
     lines.append("Approve? [y/N]")
     return "\n".join(lines)

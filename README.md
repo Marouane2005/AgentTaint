@@ -160,8 +160,10 @@ python3 -m venv .venv && source .venv/bin/activate && make install
 .venv/bin/agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml   # or: cursor, claude-code
 ```
 
-Then restart the client and run `agenttaint log` to see each decision. Held calls
-are approved with `agenttaint approve`. The full guide, with working
+Then restart the client and run `agenttaint log` to see each decision
+(`agenttaint log --why` adds, for every BLOCK and CONFIRM, the argument, the untrusted span
+it traced to, the evidence and the rule). Held calls are approved with `agenttaint approve`,
+which shows the same reason. The full guide, with working
 Claude Desktop, Cursor and Claude Code configs, is in
 [docs/quickstart.md](docs/quickstart.md). Requires Python 3.12+. `make install` installs every
 package from this checkout in editable mode (the `agenttaint` package pins its sibling packages,

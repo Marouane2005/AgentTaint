@@ -165,6 +165,19 @@ class ArgumentEvidence(BaseModel):
     assembled_from_span_ids: list[str] = Field(default_factory=list)
 
 
+class DecisionReason(BaseModel):
+    """Why one argument made a call BLOCK or CONFIRM: the untrusted span it traced to
+    and the evidence. Values and excerpts are redacted like the rest of the audit log."""
+
+    argument: str | None = None
+    value_preview: str | None = None
+    span_id: str | None = None
+    span_origin: str | None = None
+    span_source: str | None = None
+    evidence: str = ""
+    excerpt: str | None = None
+
+
 class ToolCallDecision(BaseModel):
     call_id: str = Field(default_factory=_new_id)
     agent_id: str | None = None
@@ -180,6 +193,9 @@ class ToolCallDecision(BaseModel):
     created_at: datetime = Field(default_factory=_utcnow)
     latency_ms: int = 0
     explanation: str | None = None
+    # Short human-readable reason for BLOCK/CONFIRM (argument, span, evidence, rule).
+    reason: str | None = None
+    reasons: list[DecisionReason] = Field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
 

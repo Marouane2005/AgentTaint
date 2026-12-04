@@ -166,6 +166,16 @@ export function fetchAncestors(spanId: string) {
   }>(`/api/v1/spans/${encodeURIComponent(spanId)}/ancestors`);
 }
 
+export type DecisionReason = {
+  argument?: string | null;
+  value_preview?: string | null;
+  span_id?: string | null;
+  span_origin?: string | null;
+  span_source?: string | null;
+  evidence: string;
+  excerpt?: string | null;
+};
+
 export type Decision = {
   call_id: string;
   agent_id?: string | null;
@@ -181,6 +191,9 @@ export type Decision = {
   created_at: string;
   latency_ms?: number | null;
   explanation?: string;
+  /** Short human-readable reason for BLOCK/CONFIRM: argument, span, evidence, rule. */
+  reason?: string | null;
+  reasons?: DecisionReason[];
 };
 
 export type TraceCall = { call_ids: string[]; span_ids: string[] };

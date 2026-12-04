@@ -24,6 +24,12 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 - Held-out `multispan` benchmark split (10 split-destination attacks, 4 benign hard
   negatives). Recall 0.056 -> 0.722, precision 1.000 before and after.
 
+- Explainable decisions: every BLOCK and CONFIRM carries a short reason naming the argument,
+  the untrusted span it traced to (id, origin, source tool), the evidence and the policy
+  rule, plus a structured `reasons` list. Shown by `agenttaint log --why`, the
+  `agenttaint approve` prompt and the dashboard's Audit, Activity and Confirmations pages;
+  stored in a new `tool_call_decision_reasons` table. Not sent back to the agent.
+
 ### Fixed
 - AgentDojo adapter, `approve` mode: the simulated reviewer now passes the approval token
   on retry. Since the 1.0.0 confirmation hardening, approved retries were rejected as

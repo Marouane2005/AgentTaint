@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { DecisionReasons } from "@/components/DecisionReasons";
 import { DecisionTable } from "@/components/DecisionTable";
 import { fetchDecisions, type Decision } from "@/lib/api";
 import { formatUtcTime, parseTs } from "@/lib/derive";
@@ -180,6 +181,14 @@ export default function AuditPage() {
                 <dd className="mono">{selected.policy_id || "—"}</dd>
                 <dt>Explanation</dt>
                 <dd>{selected.explanation}</dd>
+                {selected.reasons?.length || selected.reason ? (
+                  <>
+                    <dt>Why</dt>
+                    <dd>
+                      <DecisionReasons decision={selected} />
+                    </dd>
+                  </>
+                ) : null}
                 <dt>Arguments (redacted)</dt>
                 <dd>
                   <pre>{JSON.stringify(selected.arguments_redacted || {}, null, 2)}</pre>

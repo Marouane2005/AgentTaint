@@ -1274,3 +1274,20 @@ table.mini td {
   padding: 8px 10px;
   border-radius: 6px;
 }
+
+.decision-reasons ul {
+  margin: 0.25rem 0;
+  padding-left: 1.1rem;
+}
+.decision-reasons li {
+  margin: 0.2rem 0;
+  overflow-wrap: anywhere;
+}
+.decision-reasons q {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.85em;
+}
+.decision-reasons p {
+  margin: 0.25rem 0 0;
+}
