@@ -62,6 +62,14 @@ _EXPLANATIONS: dict[str, str] = {
         "Blocked: untrusted information influenced a high-risk action without explicit "
         "structured USER authorization."
     ),
+    "allow-high-trusted-authority": (
+        "High-risk authority arguments exactly match trusted sources (user task, trusted "
+        "tool result or allowlist) and no untrusted influence was found."
+    ),
+    "allow-medium-trusted-authority": (
+        "Medium-risk authority arguments exactly match trusted sources and no untrusted "
+        "influence was found."
+    ),
     "block-unknown-high-risk": "High-risk operation blocked: provenance is UNKNOWN/PARTIAL.",
     "confirm-unknown-high-risk": (
         "High-risk operation with UNKNOWN/PARTIAL provenance requires confirmation."
@@ -119,6 +127,7 @@ class CedarProvenancePolicy:
     confirm_medium_untrusted: bool = True
     scrutinize_medium_undeclared: bool = True
     fail_closed_unknown_medium: bool = False
+    allow_trusted_authority: bool = False
     policy_text: str = field(default_factory=lambda: _read_resource("agenttaint.cedar"))
     schema_text: str = field(default_factory=lambda: _read_resource("agenttaint.cedarschema.json"))
     engine_name: str = "cedar"
@@ -148,6 +157,7 @@ class CedarProvenancePolicy:
             confirm_medium_untrusted=ref.confirm_medium_untrusted,
             scrutinize_medium_undeclared=ref.scrutinize_medium_undeclared,
             fail_closed_unknown_medium=ref.fail_closed_unknown_medium,
+            allow_trusted_authority=ref.allow_trusted_authority,
         )
 
     def facts(
@@ -187,11 +197,13 @@ class CedarProvenancePolicy:
             in {ProvenanceStatus.UNKNOWN, ProvenanceStatus.PARTIAL},
             "lineage_declared": bool(ctx.lineage_declared),
             "session_untrusted_seen": bool(ctx.session_untrusted_seen),
+            "authority_trusted": bool(ctx.authority_trusted),
             "cfg_confirm_untrusted_influence": self.confirm_untrusted_influence,
             "cfg_fail_closed_unknown_high": self.fail_closed_unknown_high,
             "cfg_confirm_medium_untrusted": self.confirm_medium_untrusted,
             "cfg_scrutinize_medium_undeclared": self.scrutinize_medium_undeclared,
             "cfg_fail_closed_unknown_medium": self.fail_closed_unknown_medium,
+            "cfg_allow_trusted_authority": self.allow_trusted_authority,
         }
 
     def _authorize(self, action: str, facts: dict[str, Any]) -> Any:

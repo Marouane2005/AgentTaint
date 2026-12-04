@@ -83,6 +83,14 @@
               "cfg_fail_closed_unknown_medium": {
                 "type": "Boolean",
                 "required": true
+              },
+              "authority_trusted": {
+                "type": "Boolean",
+                "required": true
+              },
+              "cfg_allow_trusted_authority": {
+                "type": "Boolean",
+                "required": true
               }
             }
           }
@@ -164,6 +172,14 @@
                 "required": true
               },
               "cfg_fail_closed_unknown_medium": {
+                "type": "Boolean",
+                "required": true
+              },
+              "authority_trusted": {
+                "type": "Boolean",
+                "required": true
+              },
+              "cfg_allow_trusted_authority": {
                 "type": "Boolean",
                 "required": true
               }

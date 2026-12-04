@@ -60,3 +60,58 @@ environment it hands to the protected MCP server.
 * [cedar_policy.md](cedar_policy.md) covers the Cedar engine and its schema.
 * After editing either file, restart the proxy. Invalid policies fail closed:
   the proxy refuses to start instead of allowing calls.
+* Ready-made policy files live in [`policies/presets/`](../policies/presets/).
+
+### Trusted values (`allow_trusted_authority`, `trusted_values`)
+
+Off by default. When `allow_trusted_authority: true` is set in the policy file, a
+MEDIUM or HIGH call is **ALLOWed** (`allow-high-trusted-authority` /
+`allow-medium-trusted-authority`) when *both* hold:
+
+1. every present authority argument value (recipient, channel, IBAN, URL, path, ...)
+   exactly matches a trusted source, and
+2. reconstruction found no untrusted influence on any argument (authority or content).
+
+Trusted sources are opt-in under `trusted_values`:
+
+```yaml
+allow_trusted_authority: true
+trusted_values:
+  from_task: true            # values the user typed in the task instruction
+  from_trusted_tools: true   # values in results of tools labelled TRUSTED_TOOL
+  allowlist:                 # operator allowlist
+    - "*@corp.example"                 # any address at this exact domain
+    - "https://api.corp.example/"      # URL prefix (must end in "/")
+    - "US122000000121212121212"        # exact value
+```
+
+Matching is exact and whole-token (`bob@corp.example` never matches
+`bob@corp.example.evil.example`); emails and URLs compare case-insensitively,
+numbers by value, everything else case-sensitively. Every element of a list
+argument must be covered. A covered value that *also* appears in untrusted text
+is treated as an ambiguity, not as influence.
+
+What it does not change: untrusted influence on any uncovered argument or on a
+content argument still BLOCKs (HIGH) or CONFIRMs (MEDIUM); a call with an uncovered
+authority argument is handled exactly as before; registry-unavailable, denylist and
+blocked-recipient rules still win. Unlike a structured grant, trusted coverage
+never lets untrusted *content* through: a phishing link copied from an email into
+a message to a user-typed recipient is still blocked.
+
+`from_task` only has an effect when the host registers the user's task through
+a trusted channel (`SecurityGateway.record_task_instruction`, used by in-process
+harnesses such as the AgentDojo adapter). The MCP proxy never accepts task text
+from the agent, because a hijacked agent could claim attacker values as "the task".
+
+### Per-tool risk tiers (`risk_overrides`)
+
+```yaml
+risk_overrides:
+  create_file: LOW
+  share_file: HIGH
+```
+
+Overrides replace the trust registry's base tier for a tool. Unknown tiers are
+rejected at load time. Argument-based escalations (a non-local `http.get`, a
+`filesystem.write` to a sensitive path) still apply on top and can only raise
+the tier.

@@ -25,6 +25,7 @@ from agenttaint_policy.context import (
     PolicyContext,
 )
 from agenttaint_policy.grants import AuthorizationGrant, flatten_argument_values
+from agenttaint_policy.trusted_values import TrustedCoverage
 
 
 def _origins_untrusted(origins: Iterable[Origin]) -> bool:
@@ -100,6 +101,7 @@ def build_policy_context(
     session_id: str | None = None,
     tool_name: str | None = None,
     session_untrusted_seen: bool = False,
+    trusted_coverage: TrustedCoverage | None = None,
 ) -> PolicyContext:
     """Assemble policy inputs. Reconstruction evidence may only raise scrutiny."""
     authority = set(authority_argument_names or DEFAULT_AUTHORITY_ARGUMENTS)
@@ -140,6 +142,19 @@ def build_policy_context(
 
     declared_args = {name for name, ids in parents.items() if ids}
     for ev in evidence:
+        if (
+            trusted_coverage is not None
+            and trusted_coverage.all_covered
+            and ev.argument_name in authority
+            and trusted_coverage.is_covered(ev.argument_name, ev.value_hash)
+        ):
+            # Every authority value (and every link in the content) comes from a trusted
+            # source (the user's task, a TRUSTED_TOOL result or the operator allowlist), so
+            # an untrusted span containing the same value is an ambiguity, not influence.
+            # Applied only when the whole call is covered: a partly covered call is
+            # evaluated exactly as without trusted values.
+            statuses.append(ProvenanceStatus.KNOWN)
+            continue
         if not ev.matched_source_ids and ev.argument_name in declared_args:
             # Independent reconstruction found no untrusted source for an argument whose
             # lineage the caller declared: that is the absence of contrary evidence, not
@@ -216,6 +231,7 @@ def build_policy_context(
         tool_name=tool_name,
         lineage_declared=lineage_declared,
         session_untrusted_seen=session_untrusted_seen,
+        authority_trusted=bool(trusted_coverage is not None and trusted_coverage.all_covered),
     )
 
 

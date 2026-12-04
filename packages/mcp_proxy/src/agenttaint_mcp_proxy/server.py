@@ -22,7 +22,12 @@ from agenttaint_core.config import ConfigurationError, resolve_confirm_secret
 from agenttaint_core.paths import POLICY_FILE, TRUST_REGISTRY_FILE, default_policy_file
 from agenttaint_core.schemas import Origin
 from agenttaint_policy.adapter import PolicyAdapter
-from agenttaint_policy.loader import load_policy, load_stub_policy
+from agenttaint_policy.loader import (
+    GatewayOptions,
+    load_gateway_options,
+    load_policy,
+    load_stub_policy,
+)
 from agenttaint_provenance.registry import ProvenanceRegistry
 from agenttaint_reconstruction.engine import CandidateRecord, ReconstructionEngine
 from agenttaint_reconstruction.semantic import FixtureEmbeddingBackend
@@ -85,6 +90,9 @@ def build_gateway_from_paths(
     )
     audit = AuditStore(database_url)
     policy = _load_policy(pol_path)
+    options = (
+        GatewayOptions() if "stub" in pol_path.name.lower() else load_gateway_options(pol_path)
+    )
 
     confirmation = None
     if enable_confirmation:
@@ -101,13 +109,16 @@ def build_gateway_from_paths(
     return SecurityGateway(
         backend=backend,
         registry=registry,
-        risk=RiskClassifier(trust),
+        risk=RiskClassifier(trust, overrides=options.risk_overrides),
         policy=policy,
         audit=audit,
         confirmation=confirmation,  # type: ignore[arg-type]
         reconstruction=reconstruction,
         registry_available=None,
         strict_lineage=True,
+        trust_task_values=options.trust_task_values,
+        trust_tool_result_values=options.trust_tool_result_values,
+        trusted_value_allowlist=list(options.trusted_value_allowlist),
     )
 
 

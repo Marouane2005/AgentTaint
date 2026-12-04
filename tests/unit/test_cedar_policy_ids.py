@@ -11,7 +11,7 @@ CEDAR_IDS = re.findall(r'@id\("([^"]+)"\)', (POLICY_DIR / "cedar/agenttaint.ceda
 
 
 def test_every_cedar_rule_has_a_unique_id() -> None:
-    assert len(CEDAR_IDS) == 20
+    assert len(CEDAR_IDS) == 22
     assert len(set(CEDAR_IDS)) == len(CEDAR_IDS)
 
 
