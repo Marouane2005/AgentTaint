@@ -1,25 +1,36 @@
 import Link from "next/link";
-import { SELLER, SUPPORT_EMAIL } from "@/lib/site";
+import { GITHUB_URL, PYPI_URL, SELLER, SUPPORT_EMAIL } from "@/lib/site";
+import { THEME_BOOT, ThemeToggle } from "./ThemeToggle";
 
 export function SiteHeader() {
   return (
-    <header className="site-header">
-      <Link href="/product" className="site-brand">
-        <span className="brand-glyph" aria-hidden>
-          AT
-        </span>
-        <strong>AgentTaint</strong>
-      </Link>
-      <nav aria-label="Site">
-        <Link href="/product#install">Install</Link>
-        <Link href="/product#how">How it works</Link>
-        <Link href="/product#pricing">Open source &amp; support</Link>
-        <Link href="/limitations">Limitations</Link>
-        <Link href="/demo" className="site-cta">
-          Live demo
+    <>
+      <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <header className="site-header">
+        <Link href="/product" className="site-brand">
+          <span className="brand-glyph" aria-hidden>
+            AT
+          </span>
+          <strong>AgentTaint</strong>
         </Link>
-      </nav>
-    </header>
+        <nav aria-label="Site">
+          <Link href="/product#install">Install</Link>
+          <Link href="/product#features">Features</Link>
+          <Link href="/product#results">Results</Link>
+          <Link href="/product#pricing">Open source &amp; support</Link>
+          <a href={GITHUB_URL} rel="noopener">
+            GitHub
+          </a>
+          <Link href="/demo" className="site-cta">
+            Live demo
+          </Link>
+        </nav>
+        <ThemeToggle />
+      </header>
+    </>
   );
 }
 
@@ -31,9 +42,16 @@ export function SiteFooter() {
         <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
       </span>
       <span>
-        <Link href="/product#pricing">Open source &amp; support</Link> · <Link href="/limitations">Limitations</Link>{" "}
-        · <Link href="/terms">Terms of Service</Link> · <Link href="/privacy">Privacy Policy</Link>{" "}
-        · <Link href="/refunds">Refund Policy</Link>
+        <a href={GITHUB_URL} rel="noopener">
+          GitHub
+        </a>{" "}
+        ·{" "}
+        <a href={PYPI_URL} rel="noopener">
+          PyPI
+        </a>{" "}
+        · <Link href="/product#pricing">Open source &amp; support</Link> ·{" "}
+        <Link href="/limitations">Limitations</Link> · <Link href="/terms">Terms of Service</Link>{" "}
+        · <Link href="/privacy">Privacy Policy</Link> · <Link href="/refunds">Refund Policy</Link>
       </span>
       <a
         className="site-footer-badge"
@@ -47,6 +65,7 @@ export function SiteFooter() {
           alt="AgentTaint · Provenance firewall for MCP tool calls on LaunchNest"
           width={220}
           height={56}
+          loading="lazy"
         />
       </a>
     </footer>

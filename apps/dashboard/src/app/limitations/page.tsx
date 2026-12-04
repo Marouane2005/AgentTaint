@@ -49,7 +49,7 @@ export default function LimitationsPage() {
   return (
     <div className="site">
       <SiteHeader />
-      <main className="doc">
+      <main id="main" className="doc">
         <p className="eyebrow">Read this before relying on AgentTaint</p>
         <h1>Limitations</h1>
         <p className="lead">

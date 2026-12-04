@@ -52,6 +52,10 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 - Decisions record their session id (`ToolCallDecision.session_id`), stored with the reasons
   in `tool_call_decision_details`; `AuditStore.query_decisions` filters by session, agent and
   time.
+- Product site (`/product`): rewritten around the changes above, with a quickstart whose code
+  blocks have copy buttons, the `agenttaint demo` recording, a comparison with allowlist
+  firewalls, the committed DeepSeek-V4.1-Flash AgentDojo results, GitHub and PyPI links, a
+  light theme (system preference or toggle) and a skip link.
 
 ### Fixed
 - Client configs generated under `uvx agenttaint` pointed into uv's temporary cache

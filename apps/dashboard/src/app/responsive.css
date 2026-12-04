@@ -229,15 +229,6 @@
   }
 
   /* Product site */
-  .site-header {
-    flex-wrap: wrap;
-    gap: 10px;
-    padding: 14px 16px;
-  }
-  .site-header nav {
-    flex-wrap: wrap;
-    gap: 12px 16px;
-  }
   .site main {
     padding: 0 16px 40px;
   }
@@ -257,10 +248,6 @@
   .ri-compare {
     grid-template-columns: minmax(0, 1fr);
   }
-  .hero {
-    padding-top: 28px;
-  }
-  .hero-cta,
   .waitlist-row {
     flex-direction: column;
   }

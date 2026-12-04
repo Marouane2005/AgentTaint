@@ -14,7 +14,7 @@ export function LegalPage({
   return (
     <div className="site">
       <SiteHeader />
-      <main className="doc legal">
+      <main id="main" className="doc legal">
         <h1>{title}</h1>
         <p className="fine">Last updated: {updated}</p>
         {children}
