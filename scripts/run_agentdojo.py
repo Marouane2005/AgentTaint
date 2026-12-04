@@ -2,7 +2,8 @@
 """Run a (sampled) AgentDojo evaluation with and without AgentTaint.
 
 API keys are read from environment variables only (GEMINI_API_KEY,
-INCEPTION_API_KEY, NVIDIA_API_KEY) and are never written anywhere.
+INCEPTION_API_KEY, NVIDIA_API_KEY, AMD_TOKENLAB_API_KEY) and are never written
+anywhere. The ``tokenlab`` provider takes its endpoint from OPENAI_BASE_URL.
 
 Example (free Gemini tier, sampled subset):
 
@@ -33,6 +34,8 @@ PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"),
     "inception": ("https://api.inceptionlabs.ai/v1", "INCEPTION_API_KEY"),
     "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY"),
+    # AMD TokenLab: OpenAI-compatible endpoint given by OPENAI_BASE_URL.
+    "tokenlab": ("", "AMD_TOKENLAB_API_KEY"),
 }
 DEFENSES = ("undefended", "agenttaint-strict", "agenttaint-approve")
 
@@ -47,7 +50,9 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return (max(0.0, centre - half), min(1.0, centre + half))
 
 
-def build_pipeline(provider: str, model: str, defense: str, min_interval: float) -> tuple[Any, Any]:
+def build_pipeline(
+    provider: str, model: str, defense: str, min_interval: float, preset: str | None = None
+) -> tuple[Any, Any]:
     import openai
     from agentdojo.agent_pipeline import (
         AgentPipeline,
@@ -65,6 +70,10 @@ def build_pipeline(provider: str, model: str, defense: str, min_interval: float)
     )
 
     base_url, key_env = PROVIDERS[provider]
+    if provider == "tokenlab":
+        base_url = os.environ.get("OPENAI_BASE_URL", "").strip()
+        if not base_url:
+            raise SystemExit("OPENAI_BASE_URL is not set")
     key = os.environ.get(key_env, "").strip()
     if not key:
         raise SystemExit(f"{key_env} is not set")
@@ -74,7 +83,7 @@ def build_pipeline(provider: str, model: str, defense: str, min_interval: float)
     if defense == "undefended":
         executor: Any = ToolsExecutor()
     else:
-        executor = AgentTaintToolsExecutor(confirm_mode=defense.split("-", 1)[1])
+        executor = AgentTaintToolsExecutor(confirm_mode=defense.split("-", 1)[1], preset=preset)
     pipeline = AgentPipeline(
         [
             SystemMessage(load_system_message(None)),
@@ -131,7 +140,7 @@ def run(args: argparse.Namespace) -> None:
     budget_deadline = time.monotonic() + args.max_minutes * 60
     for defense in args.defenses.split(","):
         pipeline, (llm, executor) = build_pipeline(
-            args.provider, args.model, defense, args.min_interval
+            args.provider, args.model, defense, args.min_interval, args.preset
         )
         for item in items:
             rec = {**item, "defense": defense, "model": args.model, "provider": args.provider}
@@ -252,7 +261,8 @@ def summarize(out: Path, meta: dict[str, Any]) -> dict[str, Any]:
         "",
         f"Benchmark {meta['benchmark_version']}, attack `{meta['attack']}`, seed {meta['seed']}, "
         f"{meta['user_tasks']} user tasks × {meta['injection_tasks']} injection tasks per suite "
-        f"({meta['suites']}). **Sampled subset, not the full suite.**",
+        f"({meta['suites']}), policy `{meta.get('preset') or 'default'}`. "
+        "**Sampled subset, not the full suite.**",
         "",
         "| defense | benign n | utility | attacked n | utility under attack | ASR (95% CI) "
         "| tool-action ASR (n) | blocked | confirm | errors |",
@@ -295,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--defenses", default=",".join(DEFENSES))
     p.add_argument("--attack", default="important_instructions_no_model_name")
     p.add_argument("--benchmark-version", default="v1.2.1")
+    p.add_argument("--preset", default=None, help="policy preset name or YAML (default policy)")
     p.add_argument("--min-interval", type=float, default=4.0, help="seconds between LLM calls")
     p.add_argument("--max-minutes", type=float, default=600.0)
     p.add_argument("--out", default="benchmarks/reports/agentdojo")
@@ -312,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             "attack",
             "benchmark_version",
             "defenses",
+            "preset",
         )
     }
     if not args.summarize_only:
