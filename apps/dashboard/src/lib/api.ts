@@ -179,6 +179,7 @@ export type DecisionReason = {
 export type Decision = {
   call_id: string;
   agent_id?: string | null;
+  session_id?: string | null;
   tool: string;
   risk_tier: string;
   arguments_redacted?: Record<string, unknown>;

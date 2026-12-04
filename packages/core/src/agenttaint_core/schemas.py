@@ -181,6 +181,7 @@ class DecisionReason(BaseModel):
 class ToolCallDecision(BaseModel):
     call_id: str = Field(default_factory=_new_id)
     agent_id: str | None = None
+    session_id: str | None = None
     tool: str
     risk_tier: RiskTier
     arguments_hash: str

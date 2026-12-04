@@ -35,3 +35,12 @@ dashboard:
   port: 8080
   # required: every /api/v1 route (except health) needs AGENTTAINT_DASHBOARD_TOKEN.
   auth: required
+
+observability:
+  # One JSON object per decision (schema agenttaint.decision.v1): "" (off), "stderr",
+  # or a file path (appended). Never stdout: the MCP protocol runs there.
+  json_log: ""
+  # Export decisions as OpenTelemetry spans and metrics over OTLP/HTTP (configure with
+  # the standard OTEL_EXPORTER_OTLP_* variables). Needs: pip install 'agenttaint[otel]'.
+  otel: false
+  service_name: agenttaint

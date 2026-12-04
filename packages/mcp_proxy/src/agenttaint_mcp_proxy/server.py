@@ -76,6 +76,7 @@ def build_gateway_from_paths(
     confirmation_secret: str | None = None,
     enable_confirmation: bool = True,
     enable_reconstruction: bool = True,
+    observers: list[Any] | None = None,
 ) -> SecurityGateway:
     trust_path = Path(trust_registry_path or default_policy_file(TRUST_REGISTRY_FILE))
     pol_path = Path(policy_path or default_policy_file(POLICY_FILE))
@@ -119,6 +120,7 @@ def build_gateway_from_paths(
         trust_task_values=options.trust_task_values,
         trust_tool_result_values=options.trust_tool_result_values,
         trusted_value_allowlist=list(options.trusted_value_allowlist),
+        observers=list(observers or []),
     )
 
 
@@ -336,6 +338,7 @@ def create_proxy_with_mock_email(
     agent_id: str = "agent_default",
     enable_confirmation: bool = True,
     enable_reconstruction: bool = True,
+    observers: list[Any] | None = None,
 ) -> tuple[FastMCP, SecurityGateway]:
     """Convenience wiring for local demos and tests."""
     from agenttaint_mock_email.backend import MockEmailBackend
@@ -369,6 +372,7 @@ def create_proxy_with_mock_email(
             policy_path=policy_path,
             enable_confirmation=enable_confirmation,
             enable_reconstruction=enable_reconstruction,
+            observers=observers,
         )
     else:
         trust_path = Path(trust_registry_path or default_policy_file(TRUST_REGISTRY_FILE))
@@ -400,6 +404,7 @@ def create_proxy_with_mock_email(
             confirmation=confirmation,  # type: ignore[arg-type]
             reconstruction=reconstruction,
             registry_available=None,
+            observers=list(observers or []),
         )
 
     gateway._mock_email = email  # type: ignore[attr-defined]
