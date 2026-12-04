@@ -30,3 +30,7 @@ export const SELLER_COUNTRY = "Morocco";
 
 export const SUPPORT_PRICE = "$15.00";
 export const SUPPORT_PRICE_LABEL = "$15.00 USD/month";
+
+export const GITHUB_URL = "https://github.com/Marouane2005/AgentTaint";
+export const PYPI_URL = "https://pypi.org/project/agenttaint/";
+export const RESULTS_DOC_URL = `${GITHUB_URL}/blob/main/docs/external_results_agentdojo.md`;

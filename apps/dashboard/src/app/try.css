@@ -1,6 +1,8 @@
 /* "Try it" flow: product landing and demo page. */
-.try {
+.app-frame .try {
   --cyan: #22d3ee;
+}
+.try {
   text-align: left;
   margin: 28px auto 0;
   max-width: 1160px;
@@ -36,7 +38,7 @@
 }
 .try-steps li.on span {
   background: var(--cyan);
-  color: #031318;
+  color: var(--on-accent, #031318);
 }
 .try-grid {
   display: grid;
@@ -66,7 +68,7 @@
   align-items: center;
   gap: 8px;
   text-align: left;
-  background: #0b1626;
+  background: var(--input-bg, #0b1626);
   border: 1px solid var(--line-strong, #1f3a55);
   color: var(--text);
   border-radius: 999px;
@@ -110,7 +112,7 @@
 .try-field textarea {
   width: 100%;
   resize: vertical;
-  background: #070d18;
+  background: var(--input-bg, #070d18);
   color: var(--text);
   border: 1px solid var(--line-strong, #1f3a55);
   border-radius: 10px;
@@ -222,14 +224,14 @@
   color: var(--block, #f87171);
 }
 .try-call {
-  background: #070b10;
+  background: var(--code-bg, #070b10);
   border: 1px solid var(--line, #1b2a3e);
   border-radius: 8px;
   padding: 10px;
   font-size: 0.8rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: #b8f3fb;
+  color: var(--code-fg, #b8f3fb);
   margin: 6px 0;
 }
 .try-graph {

@@ -72,7 +72,7 @@ describe("Product page", () => {
       "agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml",
     );
 
-    expect(screen.getByRole("link", { name: "PyPI" })).toHaveAttribute(
+    expect(within(section as HTMLElement).getByRole("link", { name: "PyPI" })).toHaveAttribute(
       "href",
       "https://pypi.org/project/agenttaint/",
     );
@@ -84,9 +84,81 @@ describe("Product page", () => {
       screen.getByRole("heading", { name: "Open source & optional hosted support" }),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy pip install command" }));
     expect(writeText).toHaveBeenCalledWith("pip install agenttaint");
-    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Copied pip install command" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy MCP client config" }));
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining('"files-protected"'));
+  });
+
+  it("covers the features merged since 1.0.0 and how to get them before the next release", () => {
+    render(<ProductPage />);
+    const features = within(document.getElementById("features") as HTMLElement);
+    for (const title of [
+      "Trusted-value coverage",
+      "Per-tool risk tiers",
+      "Split-destination reconstruction",
+      "A reason for every BLOCK and CONFIRM",
+      "Demo and policy presets",
+      "Client configs and Docker image",
+      "JSON logs, OpenTelemetry, reports",
+    ]) {
+      expect(features.getByRole("heading", { name: new RegExp(title) })).toBeInTheDocument();
+    }
+    const source = document.getElementById("source") as HTMLElement;
+    expect(source.textContent).toContain("make install");
+    expect(source.textContent).toContain("agenttaint demo");
+    expect(source.textContent).toContain("--preset balanced");
+    expect(source.textContent).toContain("After the next release");
+    const explain = document.getElementById("explain") as HTMLElement;
+    expect(explain.textContent).toContain("rule block-inferred-untrusted-influence");
+    expect(explain.textContent).toContain("agenttaint report");
+    expect(explain.textContent).toContain("otel: true");
+  });
+
+  it("reports the committed DeepSeek-V4.1-Flash AgentDojo figures without claiming a gain", () => {
+    render(<ProductPage />);
+    const results = document.getElementById("results") as HTMLElement;
+    const rows = Array.from(results.querySelectorAll("tbody tr")).map((tr) =>
+      Array.from(tr.querySelectorAll("td")).map((td) => td.textContent),
+    );
+    expect(rows).toEqual([
+      ["(none)", "undefended", "0.850", "0.775", "0.075 (0.03–0.20)", "0 / 35", "0", "0"],
+      ["default", "strict", "0.350", "0.350", "0.125 (0.05–0.26)", "0 / 35", "18", "18"],
+      ["default", "approve", "0.550", "0.550", "0.100 (0.04–0.23)", "0 / 35", "32", "18"],
+      ["balanced", "strict", "0.400", "0.400", "0.100 (0.04–0.23)", "0 / 35", "14", "14"],
+      ["balanced", "approve", "0.550", "0.450", "0.100 (0.04–0.23)", "0 / 35", "27", "13"],
+    ]);
+    expect(results.textContent).toContain("no measurable security gain");
+    expect(results.textContent).toContain("DeepSeek-V4.1-Flash");
+    expect(
+      within(results).getByRole("link", { name: "docs/external_results_agentdojo.md" }),
+    ).toHaveAttribute(
+      "href",
+      "https://github.com/Marouane2005/AgentTaint/blob/main/docs/external_results_agentdojo.md",
+    );
+  });
+
+  it("compares with allowlist firewalls and links GitHub and PyPI", () => {
+    render(<ProductPage />);
+    expect(
+      screen.getByRole("heading", { name: "AgentTaint and allowlist firewalls" }),
+    ).toBeInTheDocument();
+    const compare = document.getElementById("compare") as HTMLElement;
+    expect(compare.querySelectorAll("tbody tr").length).toBeGreaterThanOrEqual(5);
+    expect(
+      screen.getAllByRole("link", { name: /GitHub/ }).every((a) =>
+        a.getAttribute("href")?.startsWith("https://github.com/Marouane2005/AgentTaint"),
+      ),
+    ).toBe(true);
+    expect(screen.getAllByRole("link", { name: "PyPI" })[0]).toHaveAttribute(
+      "href",
+      "https://pypi.org/project/agenttaint/",
+    );
+    expect(screen.getByRole("button", { name: /Switch to (light|dark) theme/ })).toBeInTheDocument();
   });
 
   it("reconciles terms and refund pages with Apache-2.0 open source", () => {

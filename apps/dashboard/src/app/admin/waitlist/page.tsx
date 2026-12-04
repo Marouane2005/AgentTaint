@@ -43,7 +43,7 @@ export default function WaitlistAdminPage() {
   return (
     <div className="site">
       <SiteHeader />
-      <main className="doc">
+      <main id="main" className="doc">
         <p className="eyebrow">Operator only</p>
         <h1>Waitlist signups</h1>
         {entries === null ? (
