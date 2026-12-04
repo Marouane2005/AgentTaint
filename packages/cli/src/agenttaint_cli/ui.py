@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -64,28 +65,69 @@ def launcher() -> list[str]:
     GUI clients (Claude Desktop, Cursor) do not inherit a virtualenv's PATH, so a bare
     ``agenttaint`` would not resolve; use the installed script or this interpreter.
     """
+    ephemeral = _uv_ephemeral_launcher()
+    if ephemeral is not None:
+        return ephemeral
     found = shutil.which("agenttaint")
     if found:
         return [str(Path(found).resolve())]
     return [sys.executable, "-m", "agenttaint_cli.main"]
 
 
-def client_snippet(client: str, config_path: Path) -> str:
-    """Ready-to-paste MCP client config that wraps the server in AgentTaint."""
+def _uv_ephemeral_launcher() -> list[str] | None:
+    """``uvx agenttaint@<version>`` when running from uv's throwaway tool cache.
+
+    ``uvx agenttaint`` runs from ``~/.cache/uv/archive-v0/<hash>``, which ``uv cache
+    clean`` deletes; a client config pointing there would break silently. Re-launch
+    through uvx (absolute path, GUI clients have no PATH) pinned to this version.
+    """
+    if not re.search(r"/uv/archive-v\d+/", Path(sys.prefix).as_posix() + "/"):
+        return None
+    uv = os.environ.get("UV", "")
+    uvx = Path(uv).with_name("uvx") if uv else None
+    found = str(uvx) if uvx is not None and uvx.is_file() else shutil.which("uvx")
+    if not found:
+        return None
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        pinned = f"agenttaint@{version('agenttaint')}"
+    except PackageNotFoundError:
+        pinned = "agenttaint"
+    return [found, pinned]
+
+
+CLIENT_FILES = {
+    "claude-desktop": "claude_desktop.json",
+    "cursor": "cursor_mcp.json",
+    "claude-code": "claude_code_add.sh",
+}
+_CLIENT_WHERE = {
+    "claude-desktop": (
+        "Add to claude_desktop_config.json (macOS: ~/Library/Application Support/Claude/, "
+        "Windows: %APPDATA%\\Claude\\), then restart Claude Desktop:"
+    ),
+    "cursor": "Add to ~/.cursor/mcp.json (or .cursor/mcp.json in a project):",
+}
+
+
+def client_config(client: str, config_path: Path) -> str:
+    """The client's config body (JSON for Claude Desktop and Cursor, a shell command for
+    Claude Code) that starts the AgentTaint proxy in front of the configured server."""
     cmd, *lead = launcher()
     args = [*lead, "proxy", "--config", str(config_path)]
     if client == "claude-code":
         return "claude mcp add agenttaint -- " + " ".join(shlex.quote(a) for a in [cmd, *args])
     entry = {"command": cmd, "args": args}
-    body = json.dumps({"mcpServers": {"agenttaint-protected": entry}}, indent=2)
-    where = {
-        "claude-desktop": (
-            "Add to claude_desktop_config.json (macOS: ~/Library/Application Support/Claude/, "
-            "Windows: %APPDATA%\\Claude\\), then restart Claude Desktop:"
-        ),
-        "cursor": "Add to ~/.cursor/mcp.json (or .cursor/mcp.json in a project):",
-    }[client]
-    return f"{where}\n{body}"
+    return json.dumps({"mcpServers": {"agenttaint-protected": entry}}, indent=2)
+
+
+def client_snippet(client: str, config_path: Path) -> str:
+    """Ready-to-paste MCP client config that wraps the server in AgentTaint."""
+    body = client_config(client, config_path)
+    if client == "claude-code":
+        return body  # a bare command, so `agenttaint connect claude-code | sh` works
+    return f"{_CLIENT_WHERE[client]}\n{body}"
 
 
 CLIENTS = ("claude-desktop", "cursor", "claude-code")

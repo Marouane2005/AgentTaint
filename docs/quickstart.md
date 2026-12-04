@@ -11,7 +11,16 @@ MCP server you protect is an `npx` package.
 
 ## 1. Install
 
-AgentTaint is open source (Apache-2.0). Install from a source checkout:
+AgentTaint is open source (Apache-2.0). From PyPI, without a virtualenv to manage:
+
+```bash
+pipx install agenttaint            # or run it ad hoc: uvx agenttaint <command>
+agenttaint demo                    # an injected email's send is blocked, with its reason
+```
+
+Or as a container (the image runs the CLI; `docker run --rm ghcr.io/marouane2005/agenttaint
+demo`). The `demo` command, `init --preset`, the `clients/` files and the image are part of
+the first release after 1.0.0. Until then, install from a source checkout:
 
 ```bash
 git clone https://github.com/Marouane2005/AgentTaint.git && cd AgentTaint
@@ -39,12 +48,17 @@ Without `--backend`, `init` points at a sandbox folder under the target
 directory so the first run works. Use `--client claude-desktop|cursor|claude-code`
 to print the client snippet at the same time.
 
+`--preset strict|balanced|permissive` starts from a [policy preset](../policies/presets/README.md)
+instead of the default policy (`balanced` is the recommended start; `permissive` only where a
+person reads every confirmation).
+
 This writes:
 
 | File | Purpose |
 |------|---------|
 | `agenttaint.yaml` | proxy, storage and dashboard settings ([reference](configuration.md)) |
-| `policies/provenance_policy.yaml` | the Cedar-backed flow policy |
+| `clients/` | ready configs: `claude_desktop.json`, `cursor_mcp.json`, `claude_code_add.sh` |
+| `policies/provenance_policy.yaml` | the Cedar-backed flow policy (or the chosen preset) |
 | `policies/trust_registry.yaml` | risk tier and result trust per tool |
 | `.env` (mode 600) | generated secrets and local SQLite URLs; values are never printed |
 
@@ -90,7 +104,8 @@ a built-in mock email server.
 
 ## 4. Configure your MCP client
 
-`agenttaint connect <client> --config ~/agenttaint/agenttaint.yaml` prints a snippet
+`init` already wrote one config per client into `clients/`. `agenttaint connect <client>
+--config ~/agenttaint/agenttaint.yaml` prints the same snippet
 like the ones below with absolute paths filled in (it names the server
 `agenttaint-protected`; rename it freely). Remove the server's original entry so the
 client cannot call it directly.
@@ -155,7 +170,11 @@ Restart the client, make a tool call, then check what the gateway decided:
 
 ```bash
 agenttaint log --config ~/agenttaint/agenttaint.yaml      # ALLOW / CONFIRM / BLOCK, color-coded
+agenttaint log --why --config ~/agenttaint/agenttaint.yaml  # plus the reason for each BLOCK/CONFIRM
 ```
+
+If you ran `init` through `uvx`, the configs call `uvx agenttaint@<version>` (uv's cache
+directory is temporary, so they never point into it).
 
 ## 5. Approve a held call (CONFIRM)
 

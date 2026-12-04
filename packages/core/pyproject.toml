@@ -21,4 +21,4 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-agenttaint_core = ["defaults/*.yaml"]
+agenttaint_core = ["defaults/*.yaml", "defaults/presets/*.yaml"]

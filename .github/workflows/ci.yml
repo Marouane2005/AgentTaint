@@ -228,13 +228,19 @@ jobs:
             agenttaint "agenttaint-agent-sdk[postgres]"
           /tmp/rel/bin/agenttaint --version | grep -x "agenttaint 1.0.0"
           /tmp/rel/bin/python -c "import agenttaint_api.app as a; assert a.ui_directory()"
+          /tmp/rel/bin/agenttaint --no-color demo | tee /tmp/demo.txt
+          grep -q "BLOCK   email.send to=accounts@payments-desk.example" /tmp/demo.txt
+          grep -q "The mock outbox received: nothing." /tmp/demo.txt
 
       - name: CLI end-to-end outside the source tree
         working-directory: /tmp
         run: /tmp/rel/bin/python "$GITHUB_WORKSPACE/scripts/smoke_cli_proxy.py"
 
-      - name: Source Dockerfile builds
-        run: docker build -t agenttaint:src .
+      - name: Source Dockerfile builds and runs the demo
+        run: |
+          docker build -t agenttaint:src .
+          docker run --rm agenttaint:src --no-color demo | tee /tmp/demo-image.txt
+          grep -q "BLOCK   email.send to=accounts@payments-desk.example" /tmp/demo-image.txt
 
       - name: Compose stack from the bundle (Postgres + dashboard + proxy)
         run: |

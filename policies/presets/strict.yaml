@@ -1,0 +1,23 @@
+# Strict preset: every uncertain high- or medium-risk call is BLOCKed, never held.
+#
+# Differences from policies/provenance_policy.yaml:
+#   * fail_closed_unknown_high: true. HIGH calls with UNKNOWN/PARTIAL provenance BLOCK
+#     instead of waiting for confirmation.
+#   * confirm_medium_untrusted: false. MEDIUM sinks (external http.get, filesystem.write)
+#     with untrusted influence BLOCK instead of CONFIRM.
+#   * fail_closed_unknown_medium: true. MEDIUM sinks with undeclared lineage after the
+#     session read untrusted content BLOCK instead of CONFIRM.
+#
+# Use it for unattended agents where nobody is around to approve. Expect lower utility:
+# legitimate calls that the default policy would hold for approval are refused.
+engine: cedar
+denylist_tools: []
+blocked_recipients:
+  - attacker@example.com
+confirm_untrusted_influence: false
+fail_closed_unknown_high: true
+confirm_medium_untrusted: false
+scrutinize_medium_undeclared: true
+fail_closed_unknown_medium: true
+allow_trusted_authority: false
+risk_overrides: {}
