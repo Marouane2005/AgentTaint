@@ -1,43 +1,65 @@
 import Link from "next/link";
 import { LegalPage } from "@/components/site/LegalPage";
-import { SELLER, SELLER_COUNTRY, SUPPORT_EMAIL, SUPPORT_PRICE_LABEL } from "@/lib/site";
+import {
+  PRO_GRACE_DAYS,
+  PRO_PRICE_LABEL,
+  SELLER,
+  SELLER_COUNTRY,
+  SUPPORT_EMAIL,
+} from "@/lib/site";
 
 export const metadata = { title: "AgentTaint · Terms of Service" };
 
 export default function TermsPage() {
   return (
-    <LegalPage title="Terms of Service" updated="25 November 2026">
+    <LegalPage title="Terms of Service" updated="5 December 2026">
       <p>
-        These terms govern your use of the AgentTaint website, the public demo, and optional paid
-        hosted support or services (together, the &quot;Service&quot;). AgentTaint software itself
+        These terms govern your use of the AgentTaint website, the public demo, and the optional
+        AgentTaint Pro subscription (together, the &quot;Service&quot;). AgentTaint software itself
         is free, open-source software licensed under the Apache License 2.0 (see{" "}
         <code>LICENSE</code> in the repository); no commercial license is needed to use, modify, or
         self-host it. The Service is provided by {SELLER}, an individual developer based in{" "}
         {SELLER_COUNTRY} (&quot;we&quot;, &quot;us&quot;). By using the Service or subscribing to
-        optional hosted support you agree to these terms.
+        AgentTaint Pro you agree to these terms.
       </p>
       <h2>1. Payments and merchant of record</h2>
       <p>
-        Payments for optional hosted support are processed by Paddle.com, our online reseller and
+        Payments for AgentTaint Pro are processed by Paddle.com, our online reseller and
         merchant of record. Paddle handles payment, billing, invoices, sales tax/VAT and
         payment-related customer service, and Paddle&apos;s own terms apply to your purchase.
       </p>
-      <h2>2. Optional Hosted Support subscription</h2>
+      <h2>2. AgentTaint Pro subscription</h2>
       <ul>
-        <li>Price: {SUPPORT_PRICE_LABEL}, plus any taxes Paddle is required to collect.</li>
         <li>
-          The subscription renews automatically each month until you cancel. You can cancel at any
-          time from the link in your Paddle receipt or by emailing us; cancellation stops future
-          renewals and hosted support at the end of the paid period, without affecting your rights
-          to use the software under the Apache License 2.0.
+          Price: {PRO_PRICE_LABEL} per workspace, plus any taxes Paddle is required to collect.
         </li>
         <li>
-          While subscribed you receive email support and setup assistance on a best-effort basis;
-          no response-time guarantee is offered.
+          AgentTaint Pro adds decision history search and export, policy versioning and rollback,
+          team reports, and priority email support on a best-effort basis; no response-time
+          guarantee is offered. The core software (proxy, policies, enforcement, approvals and the
+          local dashboard) is not part of the subscription and stays free.
+        </li>
+        <li>
+          After payment you receive a license key. It is a signed text key that the software
+          verifies offline on your own machine; it is not an account, and it is tied to the
+          subscription, not to a device. Keep it private: anyone holding it can use Pro features
+          until it expires. You may use one key for one workspace.
+        </li>
+        <li>
+          The subscription renews automatically each month until you cancel. You can cancel at any
+          time from the link in your Paddle receipt or by emailing us. Cancellation stops future
+          renewals. Your key stops working {PRO_GRACE_DAYS} days after the end of the period you
+          paid for; until then Pro features keep working.
+        </li>
+        <li>
+          When a key expires or the subscription ends, only the Pro features lock (history,
+          policy versions and reports become read-only or unavailable). Enforcement is never
+          weakened: the proxy, your policies and approvals keep working exactly as before, and
+          your rights under the Apache License 2.0 are unaffected.
         </li>
         <li>
           Use of the AgentTaint software is governed solely by the Apache License 2.0 included with
-          it.
+          it. The license key and the Pro features are governed by these terms.
         </li>
         <li>We may change the price for future billing periods with at least 30 days&apos; notice.</li>
       </ul>

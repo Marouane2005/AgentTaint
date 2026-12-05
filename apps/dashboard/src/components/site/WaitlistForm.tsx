@@ -24,7 +24,7 @@ export function WaitlistForm({ source = "landing" }: { source?: string }) {
   }
 
   return (
-    <form className="waitlist" onSubmit={onSubmit} aria-label="Join the hosted support waitlist">
+    <form className="waitlist" onSubmit={onSubmit} aria-label="Join the AgentTaint Pro waitlist">
       <div className="waitlist-row">
         <input
           type="email"
@@ -55,7 +55,7 @@ export function WaitlistForm({ source = "landing" }: { source?: string }) {
           {message}
         </p>
       ) : null}
-      <p className="fine">We store only your email to notify you about AgentTaint releases and optional hosted support. No spam.</p>
+      <p className="fine">We store only your email to notify you about AgentTaint releases and when AgentTaint Pro checkout opens. No spam.</p>
     </form>
   );
 }

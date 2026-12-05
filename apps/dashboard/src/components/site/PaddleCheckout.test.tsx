@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const MAILTO = "mailto:maroozi2018@gmail.com?subject=AgentTaint%20hosted%20support";
+const MAILTO = "mailto:maroozi2018@gmail.com?subject=AgentTaint%20Pro";
 const SCRIPT_SRC = "https://cdn.paddle.com/paddle/v2/paddle.js";
 
 afterEach(() => {
@@ -51,7 +51,7 @@ describe("Paddle checkout", () => {
     prepare(flag);
     window.Paddle = { Initialize: vi.fn(), Checkout: { open: vi.fn(), close: vi.fn() } };
     await renderCheckout();
-    expect(screen.getByRole("link", { name: "Request hosted support" })).toHaveAttribute("href", MAILTO);
+    expect(screen.getByRole("link", { name: "Request AgentTaint Pro" })).toHaveAttribute("href", MAILTO);
     expect(screen.getByText(/arranged by email for now/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Subscribe/ })).toBeNull();
     expect(screen.queryByText(/merchant of record/i)).toBeNull();
@@ -73,32 +73,33 @@ describe("Paddle checkout", () => {
     const paddle = installPaddle();
     await renderCheckout();
     const button = await screen.findByRole("button", {
-      name: "Subscribe to Hosted Support · $15.00 USD/month",
+      name: "Subscribe to AgentTaint Pro · $15.00 USD/month",
     });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     expect(paddle.open).toHaveBeenCalledWith({
       items: [{ priceId: "pri_01m7r7zmmk1g29rp2y6t6px3mq", quantity: 1 }],
+      settings: { successUrl: `${window.location.origin}/pricing/success/` },
     });
     expect(screen.getByText(/merchant of record/i)).toBeInTheDocument();
     expect(screen.getByText(/14-day refund/i)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Request hosted support" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Request AgentTaint Pro" })).toBeNull();
   });
 
   it("closes the overlay and falls back to email on checkout.error", async () => {
     prepare("true");
     const paddle = installPaddle();
     await renderCheckout();
-    const button = await screen.findByRole("button", { name: /Subscribe to Hosted Support/ });
+    const button = await screen.findByRole("button", { name: /Subscribe to AgentTaint Pro/ });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     paddle.emit("checkout.loaded");
     expect(paddle.close).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /Subscribe to Hosted Support/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Subscribe to AgentTaint Pro/ })).toBeInTheDocument();
 
     paddle.emit("checkout.error");
     expect(paddle.close).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("link", { name: "Request hosted support" })).toHaveAttribute("href", MAILTO);
+    expect(screen.getByRole("link", { name: "Request AgentTaint Pro" })).toHaveAttribute("href", MAILTO);
     expect(screen.getByRole("status")).toHaveTextContent(/isn't available right now/i);
     expect(screen.getByText(/arranged by email for now/i)).toBeInTheDocument();
     expect(screen.getByText(/merchant of record/i)).toBeInTheDocument();
@@ -112,7 +113,7 @@ describe("Paddle checkout", () => {
       throw new Error("seller not verified");
     });
     await renderCheckout();
-    expect(await screen.findByRole("link", { name: "Request hosted support" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: "Request AgentTaint Pro" })).toHaveAttribute(
       "href",
       MAILTO,
     );
@@ -135,7 +136,7 @@ describe("Paddle checkout", () => {
     act(() => {
       script.onerror?.(new Event("error"));
     });
-    expect(await screen.findByRole("link", { name: "Request hosted support" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: "Request AgentTaint Pro" })).toHaveAttribute(
       "href",
       MAILTO,
     );
@@ -151,11 +152,11 @@ describe("Paddle checkout", () => {
       throw new Error("overlay failed");
     });
     await renderCheckout();
-    const button = await screen.findByRole("button", { name: /Subscribe to Hosted Support/ });
+    const button = await screen.findByRole("button", { name: /Subscribe to AgentTaint Pro/ });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     expect(paddle.close).toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "Request hosted support" })).toHaveAttribute("href", MAILTO);
+    expect(screen.getByRole("link", { name: "Request AgentTaint Pro" })).toHaveAttribute("href", MAILTO);
     expect(screen.queryByText(/overlay failed/)).toBeNull();
     expect(screen.getByText(/14-day refund/i)).toBeInTheDocument();
   });

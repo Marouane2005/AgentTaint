@@ -20,7 +20,7 @@ export function SiteHeader() {
           <Link href="/product#install">Install</Link>
           <Link href="/product#features">Features</Link>
           <Link href="/product#results">Results</Link>
-          <Link href="/product#pricing">Open source &amp; support</Link>
+          <Link href="/pricing">Pricing</Link>
           <a href={GITHUB_URL} rel="noopener">
             GitHub
           </a>
@@ -49,7 +49,7 @@ export function SiteFooter() {
         <a href={PYPI_URL} rel="noopener">
           PyPI
         </a>{" "}
-        · <Link href="/product#pricing">Open source &amp; support</Link> ·{" "}
+        · <Link href="/pricing">Pricing</Link> ·{" "}
         <Link href="/limitations">Limitations</Link> · <Link href="/terms">Terms of Service</Link>{" "}
         · <Link href="/privacy">Privacy Policy</Link> · <Link href="/refunds">Refund Policy</Link>
       </span>
