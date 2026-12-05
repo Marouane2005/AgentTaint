@@ -225,6 +225,36 @@ def cmd_connect(args: argparse.Namespace) -> int:
 # --- doctor -----------------------------------------------------------------------
 
 
+_POLICY_FIX = "fix the file, or run `agenttaint init --force` to restore the defaults"
+
+
+def _policy_file_problem(path: Path) -> str | None:
+    """Load the policy the way the proxy does; return the error text, if any."""
+    import yaml
+    from agenttaint_policy.loader import load_gateway_options, load_policy, load_stub_policy
+
+    try:
+        if "stub" in path.name.lower():
+            load_stub_policy(path)
+        else:
+            load_policy(path)
+            load_gateway_options(path)
+    except (ImportError, OSError, ValueError, yaml.YAMLError) as exc:
+        return str(exc)
+    return None
+
+
+def _trust_registry_problem(path: Path) -> str | None:
+    import yaml
+    from agenttaint_provenance.trust import load_trust_registry
+
+    try:
+        load_trust_registry(path)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return str(exc)
+    return None
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Check the setup and say how to fix whatever is wrong."""
     checks: list[tuple[bool, str, str | None]] = []
@@ -243,6 +273,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             path is not None and path.is_file(),
             f"{label} present: {path}",
             "run `agenttaint init --force` to restore the default policies",
+        )
+    if cfg.policy_file is not None and cfg.policy_file.is_file():
+        problem = _policy_file_problem(cfg.policy_file)
+        check(problem is None, f"policy file valid{f': {problem}' if problem else ''}", _POLICY_FIX)
+    if cfg.trust_registry is not None and cfg.trust_registry.is_file():
+        problem = _trust_registry_problem(cfg.trust_registry)
+        check(
+            problem is None, f"trust registry valid{f': {problem}' if problem else ''}", _POLICY_FIX
         )
     secret = os.environ.get("AGENTTAINT_CONFIRM_SECRET", "")
     check(

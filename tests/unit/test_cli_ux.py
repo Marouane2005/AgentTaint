@@ -190,3 +190,25 @@ def test_cli_malformed_config_exits_with_hint_not_traceback(
     err = capsys.readouterr().err
     assert rc != 0 and "policy must be a mapping" in err
     assert "Traceback" not in err
+
+
+def test_doctor_validates_policy_and_trust_registry_contents(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["init", str(tmp_path), "--backend", "python3 -m http.server"])
+    capsys.readouterr()
+    config = str(tmp_path / "agenttaint.yaml")
+    main(["doctor", "--config", config])
+    out = capsys.readouterr().out
+    assert "[OK  ] policy file valid" in out and "[OK  ] trust registry valid" in out
+
+    (tmp_path / "policies" / "provenance_policy.yaml").write_text(
+        'allow_trusted_authority: "false"\n'
+    )
+    (tmp_path / "policies" / "trust_registry.yaml").write_text(
+        "tools:\n  email.send:\n    default_risk: CRITICAL\n"
+    )
+    assert main(["doctor", "--config", config]) == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] policy file valid: policy flag 'allow_trusted_authority'" in out
+    assert "[FAIL] trust registry valid: trust registry: tools['email.send']" in out
