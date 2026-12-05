@@ -46,24 +46,60 @@ class TrustRegistry:
         return any(path.startswith(prefix) for prefix in self.internal_path_prefixes)
 
 
+def _mapping(value: Any, where: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"trust registry: {where} must be a mapping, got {type(value).__name__}")
+    return value
+
+
+def _origin(value: Any, where: str) -> Origin:
+    try:
+        return Origin(value)
+    except ValueError:
+        allowed = ", ".join(o.value for o in Origin)
+        raise ValueError(
+            f"trust registry: {where} result_origin {value!r} is not one of: {allowed}"
+        ) from None
+
+
+def _risk(value: Any, where: str) -> RiskTier:
+    try:
+        return RiskTier(value)
+    except ValueError:
+        allowed = ", ".join(t.value for t in RiskTier)
+        raise ValueError(
+            f"trust registry: {where} default_risk {value!r} is not one of: {allowed}"
+        ) from None
+
+
 def load_trust_registry(path: str | Path) -> TrustRegistry:
-    raw: dict[str, Any] = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    defaults = raw.get("defaults", {})
+    """Load a trust registry YAML file.
+
+    Invalid origins or risk tiers raise ``ValueError`` naming the offending tool
+    instead of falling back to a default (fail closed on typos). A tool listed
+    with no settings inherits ``defaults``.
+    """
+    raw = _mapping(yaml.safe_load(Path(path).read_text(encoding="utf-8")), "the file root")
+    defaults = _mapping(raw.get("defaults"), "defaults")
+    default_origin = _origin(defaults.get("result_origin", "UNTRUSTED_TOOL"), "defaults")
+    default_risk = _risk(defaults.get("default_risk", "MEDIUM"), "defaults")
     tools: dict[str, ToolTrustEntry] = {}
-    for name, cfg in (raw.get("tools") or {}).items():
-        default_origin = defaults.get("result_origin", "UNTRUSTED_TOOL")
-        default_risk = defaults.get("default_risk", "MEDIUM")
+    for name, cfg in _mapping(raw.get("tools"), "tools").items():
+        where = f"tools[{name!r}]"
+        cfg = _mapping(cfg, where)
         tools[name] = ToolTrustEntry(
             tool_name=name,
-            result_origin=Origin(cfg.get("result_origin", default_origin)),
-            default_risk=RiskTier(cfg.get("default_risk", default_risk)),
+            result_origin=_origin(cfg.get("result_origin", default_origin), where),
+            default_risk=_risk(cfg.get("default_risk", default_risk), where),
             integration_trust=str(cfg.get("integration_trust", "UNKNOWN")),
             notes=str(cfg.get("notes", "")),
         )
     return TrustRegistry(
         version=int(raw.get("version", 1)),
-        defaults_result_origin=Origin(defaults.get("result_origin", "UNTRUSTED_TOOL")),
-        defaults_risk=RiskTier(defaults.get("default_risk", "MEDIUM")),
+        defaults_result_origin=default_origin,
+        defaults_risk=default_risk,
         tools=tools,
-        internal_path_prefixes=list(raw.get("internal_path_prefixes") or []),
+        internal_path_prefixes=[str(p) for p in raw.get("internal_path_prefixes") or []],
     )
