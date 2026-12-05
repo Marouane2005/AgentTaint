@@ -443,7 +443,7 @@ def test_past_due_keeps_license_inside_grace_and_revokes_after(client: TestClien
     assert stored_key() == key  # never extended while unpaid
     send(
         client,
-        sub_event("evt_3", "subscription.updated", status="past_due", next_billed=in_days(-20)),
+        sub_event("evt_3", "subscription.past_due", status="past_due", next_billed=in_days(-20)),
     )
     assert [r["status"] for r in licenses(client)] == ["revoked"]
 

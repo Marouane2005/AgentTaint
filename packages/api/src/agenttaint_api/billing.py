@@ -51,6 +51,7 @@ _ISSUING_EVENTS = {
     "subscription.activated",
     "subscription.updated",
     "subscription.resumed",
+    "subscription.past_due",
 }
 _REVOKING_EVENTS = {"subscription.canceled", "subscription.paused"}
 _PAYING_STATUSES = {"active", "trialing"}

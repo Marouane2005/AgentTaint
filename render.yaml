@@ -36,6 +36,14 @@ services:
         sync: false
       - key: PADDLE_CLIENT_TOKEN
         sync: false
+      # AgentTaint Pro billing server (docs/pro.md). Inert until both secrets are set.
+      - key: PADDLE_WEBHOOK_SECRET
+        sync: false
+      - key: AGENTTAINT_LICENSE_SIGNING_KEY
+        sync: false
+      # Optional: defaults to the AgentTaint Pro price in docs/pro.md when blank.
+      - key: AGENTTAINT_PRO_PRICE_ID
+        sync: false
       # Leave unset (or set to anything other than "true") so the pricing
       # card emails for hosted support instead of opening Paddle checkout.
       - key: NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED
