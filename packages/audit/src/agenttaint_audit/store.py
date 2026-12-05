@@ -236,23 +236,24 @@ class AuditStore:
         if until is not None:
             filters.append(DecisionRow.created_at < until)
         if q:
-            safe = q.replace("%", "").replace("_", "")
-            if safe:
-                like = f"%{safe}%"
-                filters.append(
-                    or_(
-                        DecisionRow.tool_name.ilike(like),
-                        DecisionRow.agent_id.ilike(like),
-                        DecisionRow.policy_id.ilike(like),
-                        DecisionRow.call_id.ilike(like),
-                        DecisionRow.explanation.ilike(like),
-                        DecisionRow.call_id.in_(
-                            select(DecisionDetailRow.call_id).where(
-                                DecisionDetailRow.reason.ilike(like)
-                            )
-                        ),
-                    )
+            # Match q literally: escape LIKE wildcards rather than dropping them, so
+            # identifiers such as "agent_default" or "email_send" are searchable.
+            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
+            filters.append(
+                or_(
+                    DecisionRow.tool_name.ilike(like, escape="\\"),
+                    DecisionRow.agent_id.ilike(like, escape="\\"),
+                    DecisionRow.policy_id.ilike(like, escape="\\"),
+                    DecisionRow.call_id.ilike(like, escape="\\"),
+                    DecisionRow.explanation.ilike(like, escape="\\"),
+                    DecisionRow.call_id.in_(
+                        select(DecisionDetailRow.call_id).where(
+                            DecisionDetailRow.reason.ilike(like, escape="\\")
+                        )
+                    ),
                 )
+            )
         joined = DecisionRow.__table__.outerjoin(
             DecisionDetailRow.__table__, DecisionRow.call_id == DecisionDetailRow.call_id
         )

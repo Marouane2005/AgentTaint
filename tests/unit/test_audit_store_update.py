@@ -36,3 +36,30 @@ def test_update_inserts_when_no_pending_row_exists() -> None:
     store = AuditStore()
     store.update(_decision(call_id="fresh"))
     assert store.get("fresh") is not None
+
+
+def _search(store: AuditStore, q: str) -> set[str]:
+    rows, total = store.query_decisions(q=q)
+    assert total == len(rows)
+    return {r.call_id for r in rows}
+
+
+def test_search_matches_underscores_literally() -> None:
+    store = AuditStore()
+    store.record(_decision(call_id="c1", agent_id="agent_a"))
+    store.record(_decision(call_id="c2", agent_id="agentxa"))
+    store.record(_decision(call_id="c3", agent_id="agenta"))
+    # "_" used to be stripped (so "agent_a" searched for "agenta"); unescaped it
+    # would be a single-character wildcard and also match "agentxa".
+    assert _search(store, "agent_a") == {"c1"}
+    assert _search(store, "AGENT_A") == {"c1"}
+
+
+def test_search_treats_percent_and_backslash_literally() -> None:
+    store = AuditStore()
+    store.record(_decision(call_id="c1", explanation="limit 100% reached"))
+    store.record(_decision(call_id="c2", explanation="path C:\\temp"))
+    store.record(_decision(call_id="c3", explanation="nothing special"))
+    assert _search(store, "%") == {"c1"}
+    assert _search(store, "100%") == {"c1"}
+    assert _search(store, "C:\\temp") == {"c2"}
