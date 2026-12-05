@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import hmac
 import os
 import re
 from pathlib import Path
 from typing import Any
 
+from agenttaint_core.crypto import constant_time_equals
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -66,7 +66,7 @@ def _require_local_token(x_agenttaint_token: str | None) -> None:
             )
         return
     provided = x_agenttaint_token or ""
-    if not hmac.compare_digest(provided, expected):
+    if not constant_time_equals(provided, expected):
         raise HTTPException(status_code=401, detail="invalid or missing dashboard token")
 
 
@@ -411,12 +411,12 @@ def _require_approval_token(
     approver = os.environ.get("AGENTTAINT_APPROVER_TOKEN", "").strip()
     dashboard = os.environ.get("AGENTTAINT_DASHBOARD_TOKEN", "").strip()
     if approver:
-        if dashboard and hmac.compare_digest(approver, dashboard):
+        if dashboard and constant_time_equals(approver, dashboard):
             raise HTTPException(
                 status_code=503,
                 detail="AGENTTAINT_APPROVER_TOKEN must differ from AGENTTAINT_DASHBOARD_TOKEN",
             )
-        if not hmac.compare_digest(x_agenttaint_approver or "", approver):
+        if not constant_time_equals(x_agenttaint_approver or "", approver):
             raise HTTPException(status_code=401, detail="invalid or missing approver token")
         return
     if not dashboard:
@@ -428,7 +428,7 @@ def _require_approval_token(
             ),
         )
     provided = x_agenttaint_approver or x_agenttaint_token or ""
-    if not hmac.compare_digest(provided, dashboard):
+    if not constant_time_equals(provided, dashboard):
         raise HTTPException(status_code=401, detail="invalid or missing dashboard token")
 
 

@@ -9,7 +9,6 @@ The admin list needs ``X-AgentTaint-Admin: $AGENTTAINT_ADMIN_TOKEN``.
 from __future__ import annotations
 
 import csv
-import hmac
 import io
 import os
 import re
@@ -18,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from agenttaint_core.crypto import constant_time_equals
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -134,7 +134,7 @@ def _require_admin(token: str | None) -> None:
     expected = os.environ.get("AGENTTAINT_ADMIN_TOKEN", "").strip()
     if len(expected) < MIN_ADMIN_TOKEN:
         raise HTTPException(status_code=503, detail="admin view disabled: no admin token set")
-    if not hmac.compare_digest((token or "").encode(), expected.encode()):
+    if not constant_time_equals(token or "", expected):
         raise HTTPException(status_code=401, detail="invalid or missing admin token")
 
 
