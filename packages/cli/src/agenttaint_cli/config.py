@@ -88,6 +88,43 @@ class AgentTaintConfig:
     otel_service_name: str = "agenttaint"
 
 
+_TRUE = frozenset({"true", "yes", "on", "1"})
+_FALSE = frozenset({"false", "no", "off", "0", ""})
+
+
+def _section(data: dict[str, Any], name: str, keys: str) -> dict[str, Any]:
+    """Return the ``name`` mapping from the config (empty when absent)."""
+    value = data.get(name) or {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{name} must be a mapping ({keys}), got {type(value).__name__}")
+    return value
+
+
+def _as_bool(value: Any, name: str) -> bool:
+    """Parse a YAML boolean, also accepting strings from ``${VAR}`` placeholders.
+
+    ``bool("false")`` is ``True``, so strings are matched explicitly and anything
+    unrecognised is rejected rather than guessed.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in _TRUE | _FALSE:
+        return value.strip().lower() in _TRUE
+    raise ConfigError(f"{name} must be true or false, got {value!r}")
+
+
+def _as_port(value: Any, name: str) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{name} must be a port number (1-65535), got {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"{name} must be a port number (1-65535), got {port}")
+    return port
+
+
 def _resolve_path(base: Path, value: Any) -> Path | None:
     if value in (None, ""):
         return None
@@ -120,13 +157,11 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
         )
     data = _expand(raw)
     base = cfg_path.parent
-    policy = data.get("policy") or {}
-    storage = data.get("storage") or {}
-    backend = data.get("backend") or {}
-    dashboard = data.get("dashboard") or {}
-    observability = data.get("observability") or {}
-    if not isinstance(observability, dict):
-        raise ConfigError("observability must be a mapping (json_log, otel, service_name)")
+    policy = _section(data, "policy", "file, trust_registry")
+    storage = _section(data, "storage", "database_url, security_database_url")
+    backend = _section(data, "backend", "command")
+    dashboard = _section(data, "dashboard", "host, port, auth")
+    observability = _section(data, "observability", "json_log, otel, service_name")
     json_log = str(observability.get("json_log") or "")
     if json_log == "stdout":
         raise ConfigError(
@@ -140,7 +175,10 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
     if isinstance(command, str):
         import shlex
 
-        command = shlex.split(command)
+        try:
+            command = shlex.split(command)
+        except ValueError as exc:
+            raise ConfigError(f"backend.command could not be parsed: {exc}") from exc
     if not isinstance(command, list) or not all(isinstance(c, str) for c in command):
         raise ConfigError(
             'backend.command must be a list of strings, e.g. ["npx", "-y", "my-mcp-server"]'
@@ -163,10 +201,10 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
         ),
         backend_command=list(command),
         dashboard_host=str(dashboard.get("host", "127.0.0.1")),
-        dashboard_port=int(dashboard.get("port", 8080)),
+        dashboard_port=_as_port(dashboard.get("port", 8080), "dashboard.port"),
         dashboard_auth=auth,
         json_log=json_log,
-        otel=bool(observability.get("otel", False)),
+        otel=_as_bool(observability.get("otel", False), "observability.otel"),
         otel_service_name=str(observability.get("service_name") or "agenttaint"),
     )
 

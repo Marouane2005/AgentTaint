@@ -231,7 +231,9 @@ Docker Compose alternative: `make demo-compose`. Full notes:
 
 ```bash
 make install
-make test
+make test               # pytest (Postgres, Docker and AgentDojo tests skip unless enabled)
+make lint               # ruff; CI also runs `ruff format --check` on the same paths
+make typecheck          # mypy (strict)
 make benchmark          # fixture semantic backend
 make benchmark-bge      # needs: pip install -e "./packages/reconstruction[semantic]"
 make eval-m13           # defense + ablation tables
@@ -244,7 +246,7 @@ make dashboard-install && make dashboard-test && make dashboard-lint
 |-------|-----------------|
 | Core | `agenttaint-core`, `provenance`, `risk`, `policy` (Cedar via `cedarpy`), `audit`, `reconstruction` |
 | Enforcement | `agenttaint-mcp-proxy`, `agenttaint-agent-sdk` |
-| CLI | `agenttaint-cli` (`init`, `connect`, `doctor`, `proxy`, `approve`, `log`, `dashboard`) |
+| CLI | `agenttaint` (`init`, `connect`, `doctor`, `proxy`, `approve`, `log`, `report`, `demo`, `dashboard`) |
 | Evaluation | `agenttaint-benchmark`, `scripts/run_m13_evaluation.py` |
 | Control plane | `agenttaint-api` and the Next.js dashboard (`apps/dashboard`) |
 
@@ -281,6 +283,11 @@ More: [docs/architecture.md](docs/architecture.md), [docs/cedar_policy.md](docs/
 3. Fail closed for designated high-risk operations when provenance cannot be verified.
 4. Reproducible tests and benchmarks; no fabricated metrics.
 5. Compare honestly to existing systems; do not claim primacy.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: security-sensitive
+changes need tests, and benchmark numbers are only ever copied from committed reports.
 
 ## License
 

@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from agenttaint_core.crypto import generate_nonce, hmac_sign, hmac_verify
+from agenttaint_core.crypto import constant_time_equals, generate_nonce, hmac_sign, hmac_verify
 from agenttaint_core.schemas import RiskTier
 from sqlalchemy import (
     DateTime,
@@ -289,9 +289,7 @@ class DurableConfirmationService:
                 raise ConfirmationError("missing approval token")
             if not hmac_verify(self.secret, self._token_payload(record), approval_token):
                 raise ConfirmationError("invalid approval token")
-            import hmac as hmac_mod
-
-            if not hmac_mod.compare_digest(record.approval_token, approval_token):
+            if not constant_time_equals(record.approval_token, approval_token):
                 raise ConfirmationError("approval token mismatch")
 
             # Atomic single-use: only one concurrent consumer can transition.

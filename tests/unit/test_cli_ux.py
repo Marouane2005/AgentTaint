@@ -149,3 +149,84 @@ def test_init_flow_then_doctor_passes_core_checks(
     assert "config loads" in out
     assert "[FAIL] AGENTTAINT_CONFIRM_SECRET" not in out
     assert "[FAIL] backend executable" not in out
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("policy: strict", "policy must be a mapping"),
+        ("storage: [a, b]", "storage must be a mapping"),
+        ("backend: npx", "backend must be a mapping"),
+        ("dashboard: 8080", "dashboard must be a mapping"),
+        ("dashboard:\n  port: abc", "dashboard.port must be a port number"),
+        ("dashboard:\n  port: 70000", "dashboard.port must be a port number"),
+        ('backend:\n  command: "npx \'unterminated"', "backend.command could not be parsed"),
+        ("observability:\n  otel: maybe", "observability.otel must be true or false"),
+    ],
+)
+def test_malformed_config_raises_config_error(tmp_path: Path, body: str, match: str) -> None:
+    path = tmp_path / "agenttaint.yaml"
+    path.write_text(f"version: 1\n{body}\n")
+    with pytest.raises(cfgmod.ConfigError, match=match):
+        cfgmod.load_config(path, load_dotenv=False)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("false", False), ("true", True), ("0", False)])
+def test_otel_flag_from_placeholder_is_parsed_not_truthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
+) -> None:
+    monkeypatch.setenv("AT_TEST_OTEL", raw)
+    path = tmp_path / "agenttaint.yaml"
+    path.write_text("version: 1\nobservability:\n  otel: ${AT_TEST_OTEL}\n")
+    assert cfgmod.load_config(path, load_dotenv=False).otel is expected
+
+
+def test_cli_malformed_config_exits_with_hint_not_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "agenttaint.yaml"
+    path.write_text("version: 1\npolicy: strict\n")
+    rc = main(["doctor", "--config", str(path)])
+    err = capsys.readouterr().err
+    assert rc != 0 and "policy must be a mapping" in err
+    assert "Traceback" not in err
+
+
+def test_doctor_validates_policy_and_trust_registry_contents(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["init", str(tmp_path), "--backend", "python3 -m http.server"])
+    capsys.readouterr()
+    config = str(tmp_path / "agenttaint.yaml")
+    main(["doctor", "--config", config])
+    out = capsys.readouterr().out
+    assert "[OK  ] policy file valid" in out and "[OK  ] trust registry valid" in out
+
+    (tmp_path / "policies" / "provenance_policy.yaml").write_text(
+        'allow_trusted_authority: "false"\n'
+    )
+    (tmp_path / "policies" / "trust_registry.yaml").write_text(
+        "tools:\n  email.send:\n    default_risk: CRITICAL\n"
+    )
+    assert main(["doctor", "--config", config]) == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] policy file valid: policy flag 'allow_trusted_authority'" in out
+    assert "[FAIL] trust registry valid: trust registry: tools['email.send']" in out
+
+
+def test_report_rejects_out_of_range_since(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["init", str(tmp_path), "--backend", "python3 -m http.server"])
+    capsys.readouterr()
+    config = str(tmp_path / "agenttaint.yaml")
+    assert main(["report", "--config", config, "--since", "99999999d"]) == 2
+    assert "--since" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["log", "report"])
+def test_limit_must_be_positive(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--limit", "-5"])
+    assert exc.value.code == 2
+    assert "must be at least 1" in capsys.readouterr().err

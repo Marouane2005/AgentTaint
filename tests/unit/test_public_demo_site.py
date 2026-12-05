@@ -240,3 +240,49 @@ def test_admin_delete_waitlist_entry(demo_client: TestClient) -> None:
         demo_client.delete("/api/v1/admin/waitlist/gone@example.com", headers=headers).status_code
         == 404
     )
+
+
+@pytest.mark.parametrize(("demo", "expected"), [("1", 1), ("", 0)])
+def test_startup_seeds_only_in_demo_mode(
+    monkeypatch: pytest.MonkeyPatch, demo: str, expected: int
+) -> None:
+    from agenttaint_api import app as appmod
+    from agenttaint_api import demo as demo_mod
+
+    calls: list[None] = []
+    monkeypatch.setattr(demo_mod, "seed_if_empty", lambda: calls.append(None))
+    monkeypatch.delenv("AGENTTAINT_DATABASE_URL", raising=False)
+    monkeypatch.setenv("AGENTTAINT_DEMO_MODE", demo)
+    with TestClient(appmod.app):
+        pass
+    assert len(calls) == expected
+
+
+def test_limiter_rejected_hits_do_not_extend_the_window() -> None:
+    from agenttaint_api.ratelimit import Rule, SlidingWindowLimiter
+
+    lim = SlidingWindowLimiter()
+    rule = Rule("t", per_client=1, global_limit=100, window_s=10)
+    assert lim.check(rule, "a", now=0) == 0
+    assert lim.check(rule, "a", now=5) == pytest.approx(5)
+    assert lim.check(rule, "a", now=9) == pytest.approx(1)
+    assert lim.check(rule, "a", now=10) == 0  # only the accepted hit at t=0 counted
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "name"),
+    [
+        ("GET", "/api/v1/admin/waitlist", "admin"),
+        ("DELETE", "/api/v1/admin/waitlist", "admin_write"),
+        ("POST", "/api/v1/demo/custom", "demo_custom"),
+        ("GET", "/api/v1/decisions", "api_read"),
+        ("GET", "/product/", None),
+    ],
+)
+def test_rate_limit_rules_match_specific_routes_first(
+    method: str, path: str, name: str | None
+) -> None:
+    from agenttaint_api.ratelimit import rule_for
+
+    rule = rule_for(method, path)
+    assert (rule.name if rule else None) == name

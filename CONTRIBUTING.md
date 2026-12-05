@@ -11,10 +11,17 @@
 ## Development
 
 ```bash
-make install
-make test
-make lint
+make install            # editable install of every package plus dev tools
+make test               # pytest; set PYTHONHASHSEED=0 to match CI
+make lint               # ruff check
+make typecheck          # mypy --strict
+python3 -m ruff format --check packages integrations tests scripts
 ```
+
+CI also runs the Postgres, Docker-sandbox and AgentDojo-adapter tests, which skip
+locally unless `AGENTTAINT_TEST_POSTGRES_URL`, `AGENTTAINT_TEST_DOCKER=1` or the
+`agentdojo` extra are set up (see `.github/workflows/ci.yml`). Keep tests offline:
+no network calls or API keys.
 
 Follow milestones in `docs/implementation_plan.md`.
 

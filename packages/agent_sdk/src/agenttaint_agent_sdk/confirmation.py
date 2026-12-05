@@ -6,7 +6,6 @@ Replay, expiry, argument modification, and provenance-context drift all fail clo
 
 from __future__ import annotations
 
-import hmac
 import json
 import threading
 from dataclasses import dataclass
@@ -15,7 +14,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
-from agenttaint_core.crypto import generate_nonce, hmac_sign, hmac_verify
+from agenttaint_core.crypto import constant_time_equals, generate_nonce, hmac_sign, hmac_verify
 from agenttaint_core.hashing import content_hash
 from agenttaint_core.schemas import RiskTier
 
@@ -210,7 +209,7 @@ class ConfirmationService:
                 raise ConfirmationError("missing approval token")
             if not hmac_verify(self.secret, self._token_payload(record), approval_token):
                 raise ConfirmationError("invalid approval token")
-            if not hmac.compare_digest(record.approval_token, approval_token):
+            if not constant_time_equals(record.approval_token, approval_token):
                 raise ConfirmationError("approval token mismatch")
             # Atomic under lock: only APPROVED → CONSUMED.
             record.status = ConfirmationStatus.CONSUMED

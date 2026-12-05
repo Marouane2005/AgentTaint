@@ -17,3 +17,14 @@ def test_redact_email_and_url() -> None:
     assert "https://evil.example/exfil" not in redacted
     assert "[REDACTED_EMAIL]" in redacted
     assert "[REDACTED_URL]" in redacted
+
+
+def test_redact_ips_is_opt_in() -> None:
+    text = "host 10.0.0.12 answered"
+    assert redact_sensitive(text) == text
+    assert redact_sensitive(text, redact_ips=True) == "host [REDACTED_IP] answered"
+
+
+def test_redaction_can_be_disabled_per_kind() -> None:
+    text = "mail a@b.example at https://x.example"
+    assert redact_sensitive(text, redact_emails=False, redact_urls=False) == text

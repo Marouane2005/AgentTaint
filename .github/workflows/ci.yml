@@ -31,9 +31,7 @@ jobs:
         run: python3 -m ruff format --check packages integrations tests scripts
 
       - name: Typecheck
-        run: |
-          python3 -m pip install types-networkx
-          make typecheck
+        run: make typecheck
 
       - name: Pytest
         env:

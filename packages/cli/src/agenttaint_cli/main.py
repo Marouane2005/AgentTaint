@@ -225,6 +225,36 @@ def cmd_connect(args: argparse.Namespace) -> int:
 # --- doctor -----------------------------------------------------------------------
 
 
+_POLICY_FIX = "fix the file, or run `agenttaint init --force` to restore the defaults"
+
+
+def _policy_file_problem(path: Path) -> str | None:
+    """Load the policy the way the proxy does; return the error text, if any."""
+    import yaml
+    from agenttaint_policy.loader import load_gateway_options, load_policy, load_stub_policy
+
+    try:
+        if "stub" in path.name.lower():
+            load_stub_policy(path)
+        else:
+            load_policy(path)
+            load_gateway_options(path)
+    except (ImportError, OSError, ValueError, yaml.YAMLError) as exc:
+        return str(exc)
+    return None
+
+
+def _trust_registry_problem(path: Path) -> str | None:
+    import yaml
+    from agenttaint_provenance.trust import load_trust_registry
+
+    try:
+        load_trust_registry(path)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return str(exc)
+    return None
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Check the setup and say how to fix whatever is wrong."""
     checks: list[tuple[bool, str, str | None]] = []
@@ -243,6 +273,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             path is not None and path.is_file(),
             f"{label} present: {path}",
             "run `agenttaint init --force` to restore the default policies",
+        )
+    if cfg.policy_file is not None and cfg.policy_file.is_file():
+        problem = _policy_file_problem(cfg.policy_file)
+        check(problem is None, f"policy file valid{f': {problem}' if problem else ''}", _POLICY_FIX)
+    if cfg.trust_registry is not None and cfg.trust_registry.is_file():
+        problem = _trust_registry_problem(cfg.trust_registry)
+        check(
+            problem is None, f"trust registry valid{f': {problem}' if problem else ''}", _POLICY_FIX
         )
     secret = os.environ.get("AGENTTAINT_CONFIRM_SECRET", "")
     check(
@@ -344,7 +382,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         return 2
     try:
         since = _parse_since(args.since)
-    except ValueError:
+    except (ValueError, OverflowError):
         _err(
             f"--since {args.since!r} is not a duration or date",
             "use e.g. 30m, 24h, 7d or 2026-12-01",
@@ -535,6 +573,16 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
 # --- entry point ------------------------------------------------------------------
 
 
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agenttaint",
@@ -603,7 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--agent", help="Only this agent id")
     p_report.add_argument("--since", help="Only decisions newer than 30m / 24h / 7d or an ISO date")
     p_report.add_argument("--format", choices=["text", "markdown", "json"], default="text")
-    p_report.add_argument("--limit", type=int, default=100_000)
+    p_report.add_argument("--limit", type=_positive_int, default=100_000)
     p_report.set_defaults(func=cmd_report)
 
     p_demo = sub.add_parser(
@@ -614,7 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_log = sub.add_parser("log", help="Show recent ALLOW / CONFIRM / BLOCK decisions")
     p_log.add_argument("--config", default=DEFAULT_CONFIG)
-    p_log.add_argument("--limit", type=int, default=20)
+    p_log.add_argument("--limit", type=_positive_int, default=20)
     p_log.add_argument(
         "--why", action="store_true", help="Also print the reason for each BLOCK / CONFIRM"
     )
