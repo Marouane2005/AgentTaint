@@ -27,6 +27,7 @@ RUN pip install --no-cache-dir -U pip setuptools wheel \
       -e ./integrations/mock_shell \
       -e ./packages/mcp_proxy \
       -e ./packages/benchmark \
+      -e ./packages/pro \
       -e ./packages/api
 
 ENV HOST=0.0.0.0

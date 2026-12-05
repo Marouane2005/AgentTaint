@@ -16,6 +16,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from agenttaint_api import demo as demo_mod
+from agenttaint_api.license import ProRequired, pro_required_handler
+from agenttaint_api.license import router as license_router
 from agenttaint_api.ratelimit import SlidingWindowLimiter, client_address, rule_for
 from agenttaint_api.site import router as site_router
 from agenttaint_api.site import site_enabled
@@ -575,6 +577,8 @@ def demo_custom(body: DemoCustomRun) -> dict[str, Any]:
 
 
 app.include_router(site_router)
+app.include_router(license_router)
+app.add_exception_handler(ProRequired, pro_required_handler)
 
 
 @app.get("/", include_in_schema=False, response_model=None)
