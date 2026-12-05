@@ -24,7 +24,7 @@ from agenttaint_pro.keys import decode_key
 from cryptography.exceptions import InvalidSignature
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, Integer, String, select
+from sqlalchemy import BigInteger, DateTime, String, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -71,7 +71,7 @@ class LicenseRow(Base):
     email: Mapped[str | None] = mapped_column(String(254), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     key: Mapped[str | None] = mapped_column(String(2048), nullable=True)
-    exp: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    exp: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -365,30 +365,35 @@ async def paddle_webhook(
     if not isinstance(event_id, str) or not event_id or len(event_id) > 64:
         raise HTTPException(status_code=400, detail="payload has no event_id")
 
-    with Session(engine()) as session:
-        if session.get(BillingEvent, event_id) is not None:
-            return {"ok": True, "duplicate": True}
-        try:
-            outcome = process_event(session, event)
-        except LicenseError as exc:
-            # Nothing was committed: a non-2xx makes Paddle retry once the key is fixed.
-            session.rollback()
-            raise HTTPException(status_code=503, detail=f"could not issue a key: {exc}") from exc
-        session.add(
-            BillingEvent(
-                event_id=event_id,
-                type=str(event.get("event_type") or "")[:64],
-                outcome=outcome,
-                received_at=_utcnow(),
+    # Two events for one new subscription can race on the unique subscription id. The loser
+    # rolls back (effects and event row together) and runs again against the winner's row.
+    for _attempt in range(3):
+        with Session(engine()) as session:
+            if session.get(BillingEvent, event_id) is not None:
+                return {"ok": True, "duplicate": True}
+            try:
+                outcome = process_event(session, event)
+            except LicenseError as exc:
+                # Nothing was committed: a non-2xx makes Paddle retry once the key is fixed.
+                session.rollback()
+                raise HTTPException(
+                    status_code=503, detail=f"could not issue a key: {exc}"
+                ) from exc
+            session.add(
+                BillingEvent(
+                    event_id=event_id,
+                    type=str(event.get("event_type") or "")[:64],
+                    outcome=outcome,
+                    received_at=_utcnow(),
+                )
             )
-        )
-        try:
-            session.commit()
-        except IntegrityError:
-            # A concurrent delivery of the same event won the race: effects are in once.
-            session.rollback()
-            return {"ok": True, "duplicate": True}
-    return {"ok": True, "duplicate": False, "outcome": outcome}
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                continue
+            return {"ok": True, "duplicate": False, "outcome": outcome}
+    raise HTTPException(status_code=503, detail="concurrent update; please retry")
 
 
 # --- claim / refresh / admin ----------------------------------------------------

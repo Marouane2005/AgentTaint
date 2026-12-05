@@ -339,6 +339,34 @@ def test_idempotent_on_event_id(client: TestClient) -> None:
         assert session.query(billing.BillingEvent).count() == 1
 
 
+def test_concurrent_delivery_of_the_same_event_is_applied_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = billing.process_event
+    raced: list[bool] = []
+
+    def racing(session: Session, event: dict[str, Any]) -> str:
+        outcome = real(session, event)
+        if not raced:  # a second worker records the same event before this one commits
+            raced.append(True)
+            with Session(site.engine()) as other:
+                other.add(
+                    billing.BillingEvent(
+                        event_id=event["event_id"],
+                        type="x",
+                        outcome="applied",
+                        received_at=datetime.now(UTC),
+                    )
+                )
+                other.commit()
+        return outcome
+
+    monkeypatch.setattr(billing, "process_event", racing)
+    reply = send(client, sub_event("evt_race", next_billed=in_days(30)))
+    assert reply.status_code == 200 and reply.json() == {"ok": True, "duplicate": True}
+    assert licenses(client) == []  # this worker's effects were rolled back with its event row
+
+
 def test_replayed_event_does_not_undo_a_later_cancel(client: TestClient) -> None:
     activated = sub_event("evt_1", next_billed=in_days(30))
     send(client, activated)
