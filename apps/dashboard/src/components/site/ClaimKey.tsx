@@ -15,7 +15,7 @@ type View =
   | { kind: "error"; message: string }
   | { kind: "ok"; license: ClaimedLicense };
 
-const FRIENDLY_DATE = new Intl.DateTimeFormat("en", { dateStyle: "long", timeZone: "UTC" });
+const FRIENDLY_DATE = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" });
 
 function expiryLabel(iso: string): string {
   const date = new Date(iso);

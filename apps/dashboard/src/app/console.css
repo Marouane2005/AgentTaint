@@ -1537,11 +1537,15 @@ table.mini td {
   display: grid;
   gap: 0.9rem;
 }
-.policy-form label {
+.policy-form label,
+.policy-form .field {
   display: grid;
   gap: 0.3rem;
   font-size: 0.82rem;
   color: var(--text-secondary);
+}
+.policy-form .field label {
+  display: block;
 }
 .policy-form input,
 .policy-form textarea {

@@ -353,9 +353,10 @@ export default function PoliciesPage() {
                   <span className="meta">checked by the same loaders as the proxy</span>
                 </header>
                 <form className="policy-form" onSubmit={onCreate} aria-describedby={formError ? "policy-error" : undefined}>
-                  <label>
-                    Policy name
+                  <div className="field">
+                    <label htmlFor="policy-name">Policy name</label>
                     <input
+                      id="policy-name"
                       value={formName}
                       onChange={(e) => setFormName(e.target.value)}
                       list="policy-names"
@@ -373,7 +374,7 @@ export default function PoliciesPage() {
                     <span id="name-hint" className="meta">
                       {NAME_HINT} An existing name adds a version.
                     </span>
-                  </label>
+                  </div>
                   <label>
                     Policy file contents (YAML)
                     <textarea
@@ -413,9 +414,10 @@ export default function PoliciesPage() {
                         disabled={readOnly}
                       />
                     </label>
-                    <label>
-                      Approver token
+                    <div className="field">
+                      <label htmlFor="approver-token">Approver token</label>
                       <input
+                        id="approver-token"
                         type="password"
                         autoComplete="off"
                         value={approver}
@@ -426,7 +428,7 @@ export default function PoliciesPage() {
                       <span id="approver-hint" className="meta">
                         Only if this server requires one. Kept in memory for this tab.
                       </span>
-                    </label>
+                    </div>
                   </div>
                   <div>
                     <button className="btn" type="submit" disabled={readOnly || busy || !formName || !content}>
