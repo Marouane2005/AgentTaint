@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +78,14 @@ def _validate_id(value: str, label: str) -> str:
     return value
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Seed the public demo's session store once at startup (demo mode only)."""
+    if demo_mod.demo_mode() and not live_database_url():
+        demo_mod.seed_if_empty()
+    yield
+
+
 app = FastAPI(
     title="AgentTaint Control Plane",
     version="1.0.0",
@@ -84,6 +94,7 @@ app = FastAPI(
         "Does not bypass the MCP SecurityGateway. Local-trust by default; "
         "set AGENTTAINT_DASHBOARD_TOKEN to require a shared secret on mutations."
     ),
+    lifespan=_lifespan,
 )
 
 app.add_middleware(
@@ -564,12 +575,6 @@ def demo_custom(body: DemoCustomRun) -> dict[str, Any]:
 
 
 app.include_router(site_router)
-
-
-@app.on_event("startup")
-def _seed_public_demo() -> None:
-    if demo_mod.demo_mode() and not live_database_url():
-        demo_mod.seed_if_empty()
 
 
 @app.get("/", include_in_schema=False, response_model=None)

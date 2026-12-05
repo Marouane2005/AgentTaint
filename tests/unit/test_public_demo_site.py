@@ -240,3 +240,19 @@ def test_admin_delete_waitlist_entry(demo_client: TestClient) -> None:
         demo_client.delete("/api/v1/admin/waitlist/gone@example.com", headers=headers).status_code
         == 404
     )
+
+
+@pytest.mark.parametrize(("demo", "expected"), [("1", 1), ("", 0)])
+def test_startup_seeds_only_in_demo_mode(
+    monkeypatch: pytest.MonkeyPatch, demo: str, expected: int
+) -> None:
+    from agenttaint_api import app as appmod
+    from agenttaint_api import demo as demo_mod
+
+    calls: list[None] = []
+    monkeypatch.setattr(demo_mod, "seed_if_empty", lambda: calls.append(None))
+    monkeypatch.delenv("AGENTTAINT_DATABASE_URL", raising=False)
+    monkeypatch.setenv("AGENTTAINT_DEMO_MODE", demo)
+    with TestClient(appmod.app):
+        pass
+    assert len(calls) == expected
