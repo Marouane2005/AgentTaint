@@ -5,7 +5,11 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Activity,
+  ChartColumn,
+  FileDiff,
   FlaskConical,
+  History,
+  KeyRound,
   LayoutDashboard,
   Radio,
   ScrollText,
@@ -17,7 +21,12 @@ import {
 import { TokenGate } from "@/components/TokenGate";
 import { useDemoMode } from "@/lib/useDemoMode";
 
-const TABS = [
+const TABS: Array<{
+  href: string;
+  label: string;
+  icon: typeof Activity;
+  pro?: boolean;
+}> = [
   { href: "/overview", label: "Overview", icon: LayoutDashboard },
   { href: "/activity", label: "Live activity", icon: Activity },
   { href: "/demo", label: "Run a scenario", icon: Waypoints },
@@ -27,10 +36,22 @@ const TABS = [
   { href: "/reconstruction", label: "Reconstruction", icon: Search },
   { href: "/gateway", label: "Gateway", icon: Radio },
   { href: "/benchmarks", label: "Benchmarks", icon: FlaskConical },
+  { href: "/history", label: "History", icon: History, pro: true },
+  { href: "/policies", label: "Policies", icon: FileDiff, pro: true },
+  { href: "/reports", label: "Reports", icon: ChartColumn, pro: true },
+  { href: "/license", label: "License", icon: KeyRound },
 ];
 
 // Product site pages render without the console frame.
-const SITE_PREFIXES = ["/product", "/limitations", "/admin", "/terms", "/privacy", "/refunds"];
+const SITE_PREFIXES = [
+  "/product",
+  "/pricing",
+  "/limitations",
+  "/admin",
+  "/terms",
+  "/privacy",
+  "/refunds",
+];
 
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname() || "/";
@@ -70,6 +91,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 aria-current={active ? "page" : undefined}
               >
                 <Icon size={15} aria-hidden /> {t.label}
+                {t.pro ? <span className="pro-mark">Pro</span> : null}
               </Link>
             );
           })}

@@ -271,3 +271,57 @@ export function DestinationMap({
     </svg>
   );
 }
+
+export type TrendDay = { date: string; decisions: number; untrusted: number };
+
+/**
+ * One bar per day: all decisions (muted) with the share where an argument traced to
+ * an untrusted span drawn from the baseline in the accent colour.
+ */
+export function UntrustedTrend({ days }: { days: TrendDay[] }) {
+  const W = 640;
+  const H = 180;
+  const pad = { l: 34, r: 8, t: 10, b: 26 };
+  const max = Math.max(1, ...days.map((d) => d.decisions));
+  const slot = days.length ? (W - pad.l - pad.r) / days.length : 0;
+  const bw = Math.max(2, slot * 0.7);
+  const plotH = H - pad.t - pad.b;
+  const y = (n: number) => (plotH * n) / max;
+  const totalUntrusted = days.reduce((s, d) => s + d.untrusted, 0);
+  const labelAt = new Set([0, Math.floor((days.length - 1) / 2), days.length - 1]);
+  if (!days.length) return <div className="empty">No days in this period.</div>;
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      width="100%"
+      role="img"
+      aria-label={`Decisions per day, ${totalUntrusted} with untrusted influence`}
+    >
+      {[0, Math.ceil(max / 2), max].map((t) => (
+        <g key={t}>
+          <line x1={pad.l} x2={W - pad.r} y1={H - pad.b - y(t)} y2={H - pad.b - y(t)} stroke="#16243b" />
+          <text x={pad.l - 6} y={H - pad.b - y(t) + 3} textAnchor="end" className="axis">
+            {t}
+          </text>
+        </g>
+      ))}
+      {days.map((d, i) => {
+        const x = pad.l + i * slot + (slot - bw) / 2;
+        return (
+          <g key={d.date}>
+            <title>{`${d.date}: ${d.decisions} decisions, ${d.untrusted} untrusted`}</title>
+            <rect x={x} y={H - pad.b - y(d.decisions)} width={bw} height={y(d.decisions)} fill="#4a6fa5" />
+            {d.untrusted > 0 ? (
+              <rect x={x} y={H - pad.b - y(d.untrusted)} width={bw} height={y(d.untrusted)} fill="#22d3ee" />
+            ) : null}
+            {labelAt.has(i) ? (
+              <text x={x + bw / 2} y={H - 8} textAnchor="middle" className="axis">
+                {d.date.slice(5)}
+              </text>
+            ) : null}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
