@@ -19,6 +19,7 @@ from agenttaint_api import demo as demo_mod
 from agenttaint_api.billing import router as billing_router
 from agenttaint_api.license import ProRequired, pro_required_handler
 from agenttaint_api.license import router as license_router
+from agenttaint_api.pro_api import router as pro_router
 from agenttaint_api.ratelimit import SlidingWindowLimiter, client_address, rule_for
 from agenttaint_api.site import router as site_router
 from agenttaint_api.site import site_enabled
@@ -586,6 +587,7 @@ def demo_custom(body: DemoCustomRun) -> dict[str, Any]:
 app.include_router(site_router)
 app.include_router(license_router)
 app.include_router(billing_router)
+app.include_router(pro_router)
 app.add_exception_handler(ProRequired, pro_required_handler)
 
 
