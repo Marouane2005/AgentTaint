@@ -15,7 +15,7 @@ import {
   type Decision,
   type HistoryQuery,
 } from "@/lib/api";
-import { formatUtcTime, parseTs } from "@/lib/derive";
+import { formatUtcDateTime } from "@/lib/when";
 import { downloadText } from "@/lib/download";
 import { friendlyError } from "@/lib/errors";
 
@@ -207,7 +207,7 @@ export default function HistoryPage() {
         {(data) => {
           const start = (cursors.length - 1) * PAGE + 1;
           return (
-            <div className="audit-grid">
+            <div className="audit-grid history-grid">
               <section className="card" aria-label="Decisions">
                 <header>
                   <h2>Decisions</h2>
@@ -260,7 +260,7 @@ export default function HistoryPage() {
                     </header>
                     <dl>
                       <dt>Time</dt>
-                      <dd className="mono">{formatUtcTime(parseTs(selected.created_at))} UTC</dd>
+                      <dd className="mono">{formatUtcDateTime(selected.created_at)}</dd>
                       <dt>Agent</dt>
                       <dd className="mono">{selected.agent_id || "—"}</dd>
                       <dt>Risk / provenance</dt>

@@ -1684,3 +1684,26 @@ table.mini td {
     flex: 1;
   }
 }
+/* Keep visually-hidden cells inside the scrolling table wrapper, not the page. */
+.pro-page .table-wrap {
+  position: relative;
+}
+.pro-page .card h2 .mono {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.history-grid {
+  grid-template-columns: minmax(0, 1fr) 280px;
+}
+@media (max-width: 900px) {
+  .history-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.report-trend {
+  max-width: 760px;
+}
+.report-trend .axis {
+  font-size: 12px;
+}

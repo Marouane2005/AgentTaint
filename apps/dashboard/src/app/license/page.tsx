@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/Skeleton";
 import { StatePanel } from "@/components/StatePanel";
 import { CodeBlock } from "@/components/site/CopyCommand";
 import { fetchLicense, type LicenseStatus } from "@/lib/api";
-import { formatUtcTime, parseTs } from "@/lib/derive";
+import { formatUtcDateTime } from "@/lib/when";
 import { friendlyError } from "@/lib/errors";
 
 const FEATURES: Record<string, { label: string; what: string }> = {
@@ -87,7 +87,7 @@ export default function LicensePage() {
                 <dl className="license-facts">
                   <dt>Expires</dt>
                   <dd>
-                    {status.expires_at ? `${formatUtcTime(parseTs(status.expires_at))} UTC` : "—"}
+                    {formatUtcDateTime(status.expires_at)}
                     {typeof status.days_left === "number" ? (
                       <span className="dim">
                         {" "}

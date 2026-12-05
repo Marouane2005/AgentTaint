@@ -15,10 +15,10 @@ import {
   ValidationError,
   type PolicyVersion,
 } from "@/lib/api";
-import { formatUtcTime, parseTs } from "@/lib/derive";
+import { formatUtcDateTime } from "@/lib/when";
 import { friendlyError } from "@/lib/errors";
 
-const when = (iso: string | null) => (iso ? `${formatUtcTime(parseTs(iso))} UTC` : "—");
+const when = formatUtcDateTime;
 const NAME_HINT = "Lowercase letters, digits, dot, dash or underscore (max 64).";
 
 type Pending = { version: PolicyVersion; rollback: boolean };

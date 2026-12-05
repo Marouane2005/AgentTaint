@@ -7,7 +7,7 @@ import { ProBody, ProHead } from "@/components/pro/ProPage";
 import { useProResource } from "@/components/pro/useProResource";
 import { StatePanel } from "@/components/StatePanel";
 import { fetchReport, ProLockedError, reportDownload } from "@/lib/api";
-import { formatUtcTime, parseTs } from "@/lib/derive";
+import { formatUtcDateTime } from "@/lib/when";
 import { downloadText } from "@/lib/download";
 import { friendlyError } from "@/lib/errors";
 
@@ -103,7 +103,7 @@ export default function ReportsPage() {
           return (
             <>
               <p className="meta report-window">
-                {r.start} to {r.end} (UTC, inclusive) · generated {formatUtcTime(parseTs(r.generated_at))} UTC
+                {r.start} to {r.end} (UTC, inclusive) · generated {formatUtcDateTime(r.generated_at)}
               </p>
               {r.truncated ? (
                 <div className="banner warn" role="status">
@@ -177,7 +177,9 @@ export default function ReportsPage() {
                       </span>
                     </span>
                   </header>
-                  <UntrustedTrend days={r.untrusted_trend} />
+                  <div className="report-trend">
+                    <UntrustedTrend days={r.untrusted_trend} />
+                  </div>
                   <p className="meta">Untrusted: {r.definitions.untrusted}.</p>
                 </section>
               </div>
@@ -230,7 +232,7 @@ export default function ReportsPage() {
                         </span>{" "}
                         {c.action}
                         {c.author ? ` by ${c.author}` : ""}
-                        <span className="dim"> · {formatUtcTime(parseTs(c.at))} UTC</span>
+                        <span className="dim"> · {formatUtcDateTime(c.at)}</span>
                         {c.note ? <span className="dim"> · {c.note}</span> : null}
                       </li>
                     ))}
