@@ -69,12 +69,18 @@ def get_license() -> dict[str, Any]:
     return license_status()
 
 
-def require_pro(feature: str) -> Callable[[], None]:
-    """FastAPI dependency: ``Depends(require_pro("history"))``. 402 unless licensed."""
+def require_pro(feature: str, *, demo_preview: bool = False) -> Callable[[], None]:
+    """FastAPI dependency: ``Depends(require_pro("history"))``. 402 unless licensed.
+
+    ``demo_preview=True`` is for read-only GET routes: the public demo server
+    (AGENTTAINT_DEMO_MODE=1, read from that server's own environment) lets them
+    through so they can serve demo data. It unlocks nothing anywhere else, and
+    write routes never set it.
+    """
 
     def dependency() -> None:
         if demo_mod.demo_mode():
-            allowed = False
+            allowed = demo_preview
         else:
             try:
                 lic = load_license()

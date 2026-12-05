@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from agenttaint_api import demo as demo_mod
+from agenttaint_api.billing import router as billing_router
 from agenttaint_api.license import ProRequired, pro_required_handler
 from agenttaint_api.license import router as license_router
 from agenttaint_api.ratelimit import SlidingWindowLimiter, client_address, rule_for
@@ -153,7 +154,13 @@ async def enforce_api_auth(request: Request, call_next):  # type: ignore[no-unty
     path = request.url.path
     # Only the API is gated: the bundled static UI is public and asks for the
     # token itself (it holds no data until the API answers).
-    if not path.startswith("/api/") or path == "/api/v1/health":
+    # Billing routes are called by Paddle and by license clients, which hold no dashboard
+    # token; each one authenticates itself (webhook HMAC, signed key, admin token).
+    if (
+        not path.startswith("/api/")
+        or path == "/api/v1/health"
+        or path.startswith("/api/v1/billing/")
+    ):
         return await call_next(request)
     mode = _auth_mode()
     needs_auth = mode == "required" or (
@@ -578,6 +585,7 @@ def demo_custom(body: DemoCustomRun) -> dict[str, Any]:
 
 app.include_router(site_router)
 app.include_router(license_router)
+app.include_router(billing_router)
 app.add_exception_handler(ProRequired, pro_required_handler)
 
 
