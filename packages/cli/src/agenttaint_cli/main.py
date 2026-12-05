@@ -382,7 +382,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         return 2
     try:
         since = _parse_since(args.since)
-    except ValueError:
+    except (ValueError, OverflowError):
         _err(
             f"--since {args.since!r} is not a duration or date",
             "use e.g. 30m, 24h, 7d or 2026-12-01",
@@ -573,6 +573,16 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
 # --- entry point ------------------------------------------------------------------
 
 
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agenttaint",
@@ -641,7 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--agent", help="Only this agent id")
     p_report.add_argument("--since", help="Only decisions newer than 30m / 24h / 7d or an ISO date")
     p_report.add_argument("--format", choices=["text", "markdown", "json"], default="text")
-    p_report.add_argument("--limit", type=int, default=100_000)
+    p_report.add_argument("--limit", type=_positive_int, default=100_000)
     p_report.set_defaults(func=cmd_report)
 
     p_demo = sub.add_parser(
@@ -652,7 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_log = sub.add_parser("log", help="Show recent ALLOW / CONFIRM / BLOCK decisions")
     p_log.add_argument("--config", default=DEFAULT_CONFIG)
-    p_log.add_argument("--limit", type=int, default=20)
+    p_log.add_argument("--limit", type=_positive_int, default=20)
     p_log.add_argument(
         "--why", action="store_true", help="Also print the reason for each BLOCK / CONFIRM"
     )

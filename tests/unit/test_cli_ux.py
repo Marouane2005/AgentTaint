@@ -212,3 +212,21 @@ def test_doctor_validates_policy_and_trust_registry_contents(
     out = capsys.readouterr().out
     assert "[FAIL] policy file valid: policy flag 'allow_trusted_authority'" in out
     assert "[FAIL] trust registry valid: trust registry: tools['email.send']" in out
+
+
+def test_report_rejects_out_of_range_since(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["init", str(tmp_path), "--backend", "python3 -m http.server"])
+    capsys.readouterr()
+    config = str(tmp_path / "agenttaint.yaml")
+    assert main(["report", "--config", config, "--since", "99999999d"]) == 2
+    assert "--since" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["log", "report"])
+def test_limit_must_be_positive(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--limit", "-5"])
+    assert exc.value.code == 2
+    assert "must be at least 1" in capsys.readouterr().err
