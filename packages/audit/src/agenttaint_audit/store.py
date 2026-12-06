@@ -17,7 +17,18 @@ from agenttaint_core.schemas import (
     RiskTier,
     ToolCallDecision,
 )
-from sqlalchemy import JSON, DateTime, Integer, String, Text, create_engine, func, or_, select
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Integer,
+    String,
+    Text,
+    and_,
+    create_engine,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -210,8 +221,14 @@ class AuditStore:
         session_id: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
+        after: tuple[datetime, str] | None = None,
     ) -> tuple[list[ToolCallDecision], int]:
-        """Filter and page audit rows. Unknown sort keys fall back to created_at."""
+        """Filter and page audit rows. Unknown sort keys fall back to created_at.
+
+        ``after`` is a keyset cursor ``(created_at, call_id)`` of the last row already
+        seen. It continues a ``created_at`` listing in the requested order, so paging
+        stays stable while new decisions arrive. It narrows the page, not ``total``.
+        """
         columns = {
             "created_at": DecisionRow.created_at,
             "tool": DecisionRow.tool_name,
@@ -220,6 +237,12 @@ class AuditStore:
         }
         column = columns.get(sort, DecisionRow.created_at)
         ordering = column.asc() if order == "asc" else column.desc()
+        order_by: list[Any] = [ordering]
+        if column is DecisionRow.created_at:
+            # call_id breaks created_at ties so keyset paging is total and repeatable.
+            order_by.append(
+                DecisionRow.call_id.asc() if order == "asc" else DecisionRow.call_id.desc()
+            )
         filters = []
         if decision:
             filters.append(DecisionRow.decision == decision)
@@ -264,7 +287,16 @@ class AuditStore:
                 count_stmt = count_stmt.where(clause)
                 stmt = stmt.where(clause)
             total = int(session.scalar(count_stmt) or 0)
-            pairs = session.execute(stmt.order_by(ordering).offset(offset).limit(limit)).all()
+            if after is not None and column is DecisionRow.created_at:
+                ts, last_id = after
+                if order == "asc":
+                    past = DecisionRow.created_at > ts
+                    tie = DecisionRow.call_id > last_id
+                else:
+                    past = DecisionRow.created_at < ts
+                    tie = DecisionRow.call_id < last_id
+                stmt = stmt.where(or_(past, and_(DecisionRow.created_at == ts, tie)))
+            pairs = session.execute(stmt.order_by(*order_by).offset(offset).limit(limit)).all()
             return [_from_row(row, detail) for row, detail in pairs if row is not None], total
 
     def count_by_decision(self) -> dict[str, int]:

@@ -32,11 +32,11 @@ _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z
 router = APIRouter()
 
 
-class _Base(DeclarativeBase):
+class Base(DeclarativeBase):
     pass
 
 
-class WaitlistEntry(_Base):
+class WaitlistEntry(Base):
     __tablename__ = "agenttaint_waitlist"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -79,7 +79,7 @@ def engine() -> Engine:
     with _ENGINE_LOCK:
         if _ENGINE is None:
             _ENGINE = create_engine(_db_url(), pool_pre_ping=True, future=True)
-            _Base.metadata.create_all(_ENGINE)
+            Base.metadata.create_all(_ENGINE)
         return _ENGINE
 
 

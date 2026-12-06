@@ -110,6 +110,22 @@
     border-left: 3px solid var(--accent);
     padding-left: 0.7rem;
   }
+  .nav-group {
+    display: block;
+  }
+  .nav-group-toggle {
+    display: none;
+  }
+  .nav-group-menu {
+    display: flex;
+    flex-direction: column;
+  }
+  .nav-group-heading {
+    display: block;
+    padding: 16px 6px 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
   .topnav .research-chip {
     order: 4;
     flex-basis: 100%;
@@ -255,8 +271,17 @@
     align-self: stretch;
     width: 100%;
   }
-  .pricing {
+  .plan-cols {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .plan-col,
+  .plan-col + .plan-col {
+    padding: 24px 0 0;
+    border-left: 0;
+  }
+  .plan-col + .plan-col {
+    margin-top: 32px;
+    border-top: 1px solid var(--line);
   }
   .scenario-item {
     flex-direction: column;

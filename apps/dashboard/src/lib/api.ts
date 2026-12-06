@@ -27,6 +27,15 @@ export function setSessionToken(value: string) {
 
 export class UnauthorizedError extends Error {}
 
+/** A Pro route answered 402: no valid license for `feature` on this server. */
+export class ProLockedError extends Error {
+  feature: string;
+  constructor(feature: string) {
+    super(`402 pro_required: ${feature}`);
+    this.feature = feature;
+  }
+}
+
 function authHeaders(): HeadersInit {
   // Self-hosted deployments run with AGENTTAINT_API_AUTH=required: the operator
   // types the dashboard token once per tab (never bundled into the build).
@@ -52,6 +61,15 @@ async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const text = await res.text();
     if (res.status === 401) throw new UnauthorizedError(`401 ${path}: ${text}`);
+    if (res.status === 402) {
+      let feature = "";
+      try {
+        feature = String((JSON.parse(text) as { feature?: unknown }).feature ?? "");
+      } catch {
+        /* body was not JSON: the feature name stays empty */
+      }
+      throw new ProLockedError(feature);
+    }
     throw new Error(`${res.status} ${path}: ${text}`);
   }
   return res.json() as Promise<T>;
@@ -352,4 +370,208 @@ export async function downloadWaitlistCsv(adminToken: string) {
   });
   if (!res.ok) throw new Error(`${res.status}: could not export`);
   return res.text();
+}
+
+// --- AgentTaint Pro -------------------------------------------------------------
+
+export type LicenseStatus = {
+  active: boolean;
+  demo_preview?: boolean;
+  plan?: string | null;
+  features?: string[];
+  expires_at?: string | null;
+  days_left?: number;
+  reason?: string | null;
+};
+
+export function fetchLicense() {
+  return getJson<LicenseStatus>("/api/v1/license");
+}
+
+export type HistoryQuery = {
+  tool?: string;
+  verdict?: string;
+  risk?: string;
+  since?: string;
+  until?: string;
+  q?: string;
+  limit?: number;
+  cursor?: string;
+};
+
+function queryString(query: object): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export function fetchHistory(query: HistoryQuery = {}) {
+  return getJson<{
+    demo: boolean;
+    items: Decision[];
+    total: number;
+    limit: number;
+    next_cursor: string | null;
+  }>(`/api/v1/pro/history${queryString(query)}`);
+}
+
+/** Download text through the same auth headers as the JSON calls. */
+export async function fetchProText(path: string): Promise<string> {
+  const res = await fetch(path, { headers: authHeaders(), cache: "no-store" });
+  if (res.status === 402) throw new ProLockedError("");
+  if (!res.ok) throw new Error(`${res.status} ${path}: ${await res.text()}`);
+  return res.text();
+}
+
+export function historyExport(query: Omit<HistoryQuery, "limit" | "cursor">, format: "csv" | "json") {
+  return fetchProText(`/api/v1/pro/history/export${queryString({ ...query, format })}`);
+}
+
+export type PolicySummary = {
+  name: string;
+  active_version: number | null;
+  latest_version: number | null;
+  versions: number;
+  updated_at: string | null;
+};
+
+export type PolicyVersion = {
+  name: string;
+  version: number;
+  note: string;
+  author: string;
+  created_at: string | null;
+  active: boolean;
+  content: string;
+  diff: string;
+};
+
+export function fetchPolicies() {
+  return getJson<{ demo: boolean; note: string; policies: PolicySummary[] }>("/api/v1/pro/policies");
+}
+
+export function fetchPolicyVersions(name: string) {
+  return getJson<{
+    demo: boolean;
+    name: string;
+    active_version?: number | null;
+    note: string;
+    versions: PolicyVersion[];
+  }>(`/api/v1/pro/policies/${encodeURIComponent(name)}/versions`);
+}
+
+/** Writes need the approver token when the server runs with auth; kept in memory by the caller. */
+function writeHeaders(approverToken: string): HeadersInit {
+  return {
+    "Content-Type": "application/json",
+    ...(approverToken ? { "X-AgentTaint-Approver": approverToken } : {}),
+  };
+}
+
+export class ValidationError extends Error {}
+
+/** Server-side policy validation answers 422 with a plain `detail`; surface it verbatim. */
+async function writeJson<T>(path: string, body: unknown, approverToken: string): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { Accept: "application/json", ...authHeaders(), ...writeHeaders(approverToken) },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (res.ok) return res.json() as Promise<T>;
+  const data = (await res.json().catch(() => ({}))) as { detail?: unknown; feature?: string };
+  if (res.status === 402) throw new ProLockedError(data.feature ?? "");
+  if (res.status === 422) {
+    const detail = data.detail;
+    const text = Array.isArray(detail)
+      ? detail
+          .map((d: { loc?: unknown[]; msg?: string }) =>
+            [d.loc?.filter((x) => x !== "body").join("."), d.msg].filter(Boolean).join(": "),
+          )
+          .join("\n")
+      : String(detail ?? "The server rejected this policy.");
+    throw new ValidationError(text);
+  }
+  const detail = typeof data.detail === "string" ? data.detail : "";
+  throw new Error(`${res.status} ${path}: ${detail}`);
+}
+
+export function createPolicyVersion(
+  approverToken: string,
+  body: { name: string; content: string; note: string; author: string },
+) {
+  return writeJson<{ name: string; version: number }>("/api/v1/pro/policies", body, approverToken);
+}
+
+export function activatePolicyVersion(
+  approverToken: string,
+  name: string,
+  version: number,
+  body: { note: string; author: string },
+) {
+  return writeJson<PolicySummary & { note: string }>(
+    `/api/v1/pro/policies/${encodeURIComponent(name)}/activate/${version}`,
+    body,
+    approverToken,
+  );
+}
+
+export type ProReport = {
+  demo: boolean;
+  period: "week" | "month";
+  start: string;
+  end: string;
+  generated_at: string;
+  truncated: boolean;
+  totals: { decisions: number; allowed: number; confirmed: number; blocked: number };
+  top_risky_tools: Array<{
+    tool: string;
+    calls: number;
+    blocked: number;
+    confirmed: number;
+    high_risk_calls: number;
+  }>;
+  untrusted_trend: Array<{
+    date: string;
+    decisions: number;
+    untrusted: number;
+    blocked: number;
+    confirmed: number;
+  }>;
+  policy_changes: Array<{
+    name: string;
+    version: number;
+    action: string;
+    author: string;
+    note: string;
+    at: string;
+  }>;
+  definitions: { untrusted: string };
+};
+
+export function fetchReport(period: "week" | "month") {
+  return getJson<ProReport>(`/api/v1/pro/reports?period=${period}`);
+}
+
+export function reportDownload(period: "week" | "month", format: "md" | "csv") {
+  return fetchProText(`/api/v1/pro/reports?period=${period}&format=${format}`);
+}
+
+export type ClaimedLicense = { key: string; lid: string; expires_at: string };
+
+/** Result of one claim attempt: the webhook may not have arrived yet (404). */
+export async function claimLicense(
+  transactionId: string,
+): Promise<{ kind: "ok"; license: ClaimedLicense } | { kind: "pending" } | { kind: "limited" }> {
+  const res = await fetch(
+    `/api/v1/billing/license/claim?transaction_id=${encodeURIComponent(transactionId)}`,
+    { headers: { Accept: "application/json" }, cache: "no-store" },
+  );
+  if (res.ok) return { kind: "ok", license: (await res.json()) as ClaimedLicense };
+  if (res.status === 404) return { kind: "pending" };
+  if (res.status === 429) return { kind: "limited" };
+  throw new Error(`${res.status}: the license server could not look up this payment.`);
 }

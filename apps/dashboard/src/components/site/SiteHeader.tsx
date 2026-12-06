@@ -2,7 +2,8 @@ import Link from "next/link";
 import { GITHUB_URL, PYPI_URL, SELLER, SUPPORT_EMAIL } from "@/lib/site";
 import { THEME_BOOT, ThemeToggle } from "./ThemeToggle";
 
-export function SiteHeader() {
+/** `quietCta` drops the filled demo button on pages that have their own primary action. */
+export function SiteHeader({ quietCta = false }: { quietCta?: boolean }) {
   return (
     <>
       <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
@@ -20,11 +21,11 @@ export function SiteHeader() {
           <Link href="/product#install">Install</Link>
           <Link href="/product#features">Features</Link>
           <Link href="/product#results">Results</Link>
-          <Link href="/product#pricing">Open source &amp; support</Link>
+          <Link href="/pricing">Pricing</Link>
           <a href={GITHUB_URL} rel="noopener">
             GitHub
           </a>
-          <Link href="/demo" className="site-cta">
+          <Link href="/demo" className={quietCta ? "site-cta quiet" : "site-cta"}>
             Live demo
           </Link>
         </nav>
@@ -49,7 +50,7 @@ export function SiteFooter() {
         <a href={PYPI_URL} rel="noopener">
           PyPI
         </a>{" "}
-        · <Link href="/product#pricing">Open source &amp; support</Link> ·{" "}
+        · <Link href="/pricing">Pricing</Link> ·{" "}
         <Link href="/limitations">Limitations</Link> · <Link href="/terms">Terms of Service</Link>{" "}
         · <Link href="/privacy">Privacy Policy</Link> · <Link href="/refunds">Refund Policy</Link>
       </span>

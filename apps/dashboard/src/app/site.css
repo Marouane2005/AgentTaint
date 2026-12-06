@@ -40,6 +40,9 @@ html[data-theme="light"] .site {
   color-scheme: light;
 }
 
+/* Pricing and checkout pages drop the hero wash: no glow where money changes hands. */
+.site.plain { background: var(--bg); }
+
 .site a { color: var(--cyan); text-decoration: none; }
 .site a:hover { text-decoration: underline; }
 .site :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 4px; }
@@ -70,6 +73,10 @@ html[data-theme="light"] .site {
 .site-header nav a.site-cta {
   color: var(--on-accent); background: var(--cyan); padding: 7px 14px; border-radius: 8px; font-weight: 600;
 }
+.site-header nav a.site-cta.quiet {
+  color: var(--text); background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.site-header nav a.site-cta.quiet:hover { background: var(--bg-hover); }
 .theme-toggle {
   display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px;
   border: 1px solid var(--line-strong); background: transparent; color: var(--text);
@@ -158,7 +165,7 @@ html[data-theme="light"] .site {
 
 /* Features */
 .feature-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px; }
-.feature, .plan {
+.feature {
   background: var(--bg-panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px;
 }
 .feature { transition: border-color 140ms ease, transform 140ms ease; }
@@ -218,13 +225,21 @@ html[data-theme="light"] .site {
 .stat span { color: var(--text-secondary); line-height: 1.55; font-size: 0.95rem; }
 
 /* Pricing, forms */
-.pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; max-width: 880px; }
-.plan h3 { margin: 0; }
-.plan.featured { border-color: var(--cyan-border); box-shadow: 0 0 0 1px var(--cyan-border) inset; }
-.price { font-size: 2.2rem; font-weight: 700; margin: 8px 0 12px; }
-.price span { font-size: 1rem; color: var(--text-muted); font-weight: 400; }
-.plan ul { padding-left: 18px; color: var(--text-secondary); line-height: 1.8; margin: 0 0 18px; }
+/* Product page plans: two ruled columns, not cards. The Pro column holds the only filled button. */
+.plan-cols {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 960px;
+  border-top: 1px solid var(--line);
+}
+.plan-col { padding: 24px 32px 0 0; display: flex; flex-direction: column; align-items: flex-start; }
+.plan-col + .plan-col { padding: 24px 0 0 32px; border-left: 1px solid var(--line); }
+.plan-col h3 { margin: 0; font-size: 18px; }
+.plan-col ul { padding-left: 18px; color: var(--text-secondary); line-height: 1.75; margin: 0 0 24px; }
+.plan-col .waitlist, .plan-col .fine { align-self: stretch; }
+.plan-col .fine { margin: 16px 0 0; }
+.price { font-size: 36px; font-weight: 700; line-height: 1.2; margin: 8px 0 16px; font-variant-numeric: tabular-nums; }
+.price span { font-size: 16px; color: var(--text-muted); font-weight: 400; }
 .waitlist { display: grid; gap: 8px; margin-top: 8px; }
+.waitlist-label { font-size: 14px; font-weight: 600; color: var(--text); }
 .waitlist-row { display: flex; gap: 8px; }
 .waitlist input, .doc input { flex: 1; background: var(--input-bg); border: 1px solid var(--line-strong); color: inherit; padding: 10px 12px; border-radius: 8px; }
 .waitlist .hp { position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0; }
@@ -306,3 +321,94 @@ html[data-theme="light"] .site {
     max-height: none;
   }
 }
+
+/* Pricing page. Calm and exact: an intro at reading width, one ruled price strip that
+   holds the page's only filled button, the comparison table as the main content, and a
+   plain FAQ. Scale: type 12/14/16/18/24/36/48 px, space 8/16/24/32/48/64 px. */
+.price-intro { padding: 64px 0 32px; }
+.price-intro h1 { font-size: 48px; line-height: 1.1; letter-spacing: -0.02em; margin: 0 0 16px; }
+.price-intro .lead { font-size: 18px; max-width: 62ch; }
+.price-strip {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 448px); gap: 24px 48px; align-items: center;
+  padding: 24px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.price-strip h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; color: var(--text-secondary); }
+.price-strip .buy-price { margin: 0 0 8px; color: var(--text-secondary); font-size: 16px; }
+.price-strip .buy-price strong {
+  color: var(--text); font-size: 36px; line-height: 1.2; letter-spacing: -0.02em; margin-right: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.price-strip .fine { margin: 0; max-width: 52ch; }
+.price-strip-action { display: grid; gap: 8px; min-width: 0; }
+.price-strip-action .fine, .price-strip-action .waitlist { margin: 0; }
+.price-compare { padding: 48px 0 0; }
+.price-compare h2, .price-faq h2 { font-size: 24px; line-height: 1.25; letter-spacing: -0.01em; margin: 0 0 16px; }
+.price-compare .table-wrap { border-radius: 6px; background: var(--bg); }
+.price-table { table-layout: fixed; }
+.site .price-table .mark-col { width: 96px; }
+.site .price-table th.mark-col { text-align: center; }
+.site .price-table td.mark-cell { text-align: center; vertical-align: middle; }
+.site .price-table thead th { font-size: 14px; letter-spacing: 0; text-transform: none; color: var(--text-secondary); }
+.site .price-table thead th:last-child { color: var(--text); }
+.site .price-table thead th { vertical-align: bottom; }
+.col-price {
+  display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--text-muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.price-table .pro-col { background: var(--bg-panel); }
+.price-table .mark-cell svg { vertical-align: middle; }
+.price-table .mark-yes { color: var(--allow); }
+.price-table .mark-no { color: var(--text-muted); }
+.site .price-table .group-row th {
+  background: var(--bg-panel-2); color: var(--text-secondary); font-size: 14px; font-weight: 600;
+  padding-top: 8px; padding-bottom: 8px; width: auto;
+}
+.price-table tbody th[scope="row"] { width: auto; font-size: 16px; }
+.row-detail { display: block; margin-top: 4px; font-weight: 400; color: var(--text-secondary); font-size: 14px; }
+.compare-note { margin: 16px 0 0; }
+.price-faq {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px 48px;
+  margin-top: 64px; padding-top: 48px; border-top: 1px solid var(--line);
+}
+.price-faq dl { margin: 0; display: grid; gap: 24px; max-width: 70ch; }
+.price-faq dt { font-weight: 600; margin: 0 0 4px; }
+.price-faq dd { margin: 0; color: var(--text-secondary); line-height: 1.65; }
+@media (max-width: 860px) {
+  .price-intro { padding: 32px 0 24px; }
+  .price-intro h1 { font-size: 36px; }
+  .price-strip, .price-faq { grid-template-columns: minmax(0, 1fr); }
+  .price-faq { margin-top: 48px; padding-top: 32px; }
+}
+@media (max-width: 480px) {
+  .price-intro h1 { font-size: 30px; }
+  .price-intro .lead { font-size: 16px; }
+  .site .price-table .mark-col { width: 72px; }
+  .site .price-table th, .site .price-table td { padding: 12px 8px; }
+  .site .price-table th:first-child, .site .price-table td:first-child { padding-left: 12px; }
+  .price-table tbody th[scope="row"] { font-size: 15px; }
+  .waitlist-row { flex-direction: column; }
+  .waitlist-row .btn { min-height: 44px; }
+}
+
+/* Pricing success: claim states */
+.success-page h1 { font-size: clamp(1.75rem, 3.4vw, 2.25rem); line-height: 1.15; margin: 8px 0 24px; }
+.claim { display: grid; gap: 16px; padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-panel); }
+.claim h2, .claim h3 { margin: 0 0 6px; font-size: 1.125rem; }
+.claim h3 { margin-top: 8px; }
+.claim p { margin: 0 0 8px; color: var(--text-secondary); line-height: 1.65; }
+.claim-wait, .claim-warn, .claim-bad, .claim-head { grid-template-columns: 22px minmax(0, 1fr); gap: 16px; align-items: start; }
+.claim-head { display: grid; padding: 0; border: 0; background: none; }
+.claim > svg, .claim-head > svg { margin-top: 2px; }
+.claim-wait > svg { color: var(--cyan); }
+.claim-warn { border-color: var(--confirm); }
+.claim-warn > svg { color: var(--confirm); }
+.claim-bad { border-color: var(--block); }
+.claim-bad > svg { color: var(--block); }
+.claim-ok { padding: 0; border: 0; background: none; gap: 24px; }
+.claim-head > svg { color: var(--allow); }
+.claim-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0 8px; }
+.claim-actions .btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+.key-code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; font-size: 0.8125rem; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

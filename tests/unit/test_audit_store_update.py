@@ -63,3 +63,28 @@ def test_search_treats_percent_and_backslash_literally() -> None:
     assert _search(store, "%") == {"c1"}
     assert _search(store, "100%") == {"c1"}
     assert _search(store, "C:\\temp") == {"c2"}
+
+
+def test_keyset_cursor_pages_without_gaps_or_repeats_across_ties_and_new_rows() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    store = AuditStore()
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    for i in range(7):
+        # Pairs share a timestamp, so call_id has to break the tie.
+        store.record(_decision(call_id=f"c{i}", created_at=base + timedelta(seconds=i // 2)))
+    seen: list[str] = []
+    after = None
+    while True:
+        rows, total = store.query_decisions(limit=3, after=after)
+        assert total in {7, 8}  # the cursor narrows the page, never the total
+        seen += [r.call_id for r in rows]
+        if len(rows) < 3:
+            break
+        if not seen[3:]:
+            # A newer decision arriving between pages must not shift the next page.
+            store.record(_decision(call_id="new", created_at=base + timedelta(days=1)))
+        after = (rows[-1].created_at, rows[-1].call_id)
+    assert seen == ["c6", "c5", "c4", "c3", "c2", "c1", "c0"]
+    asc, _ = store.query_decisions(limit=10, order="asc", after=(base, "c1"))
+    assert [r.call_id for r in asc][:2] == ["c2", "c3"]

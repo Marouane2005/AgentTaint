@@ -75,6 +75,7 @@ def client_address(request: Request) -> str:
 DEMO_RULES: list[tuple[str, str, Rule]] = [
     ("POST", "/api/v1/waitlist", Rule("waitlist", 5, 200, 3600)),
     ("GET", "/api/v1/admin/", Rule("admin", 10, 60, 60)),
+    ("GET", "/api/v1/billing/licenses", Rule("admin", 10, 60, 60)),
     ("POST", "/api/v1/demo/run", Rule("demo_run", 12, 240, 60)),
     ("POST", "/api/v1/demo/custom", Rule("demo_custom", 8, 160, 60)),
     ("DELETE", "/api/v1/admin/", Rule("admin_write", 10, 30, 60)),

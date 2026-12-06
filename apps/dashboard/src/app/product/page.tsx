@@ -1,18 +1,9 @@
 import Link from "next/link";
 import { SiteFooter, SiteHeader } from "@/components/site/SiteHeader";
-import { WaitlistForm } from "@/components/site/WaitlistForm";
-import { PaddleCheckout } from "@/components/site/PaddleCheckout";
+import { ProCta } from "@/components/site/ProCta";
 import { CodeBlock, CopyCommand } from "@/components/site/CopyCommand";
 import { TryIt } from "@/components/try/TryIt";
-import {
-  CHECKOUT_URL,
-  GITHUB_URL,
-  PADDLE_CLIENT_TOKEN,
-  PYPI_URL,
-  RESULTS_DOC_URL,
-  SUPPORT_EMAIL,
-  SUPPORT_PRICE,
-} from "@/lib/site";
+import { GITHUB_URL, PRO_PRICE, PYPI_URL, RESULTS_DOC_URL, SUPPORT_EMAIL } from "@/lib/site";
 
 const INSTALL_COMMAND = "pip install agenttaint";
 
@@ -506,9 +497,14 @@ export default function ProductPage() {
         </section>
 
         <section className="band" id="pricing" aria-labelledby="pricing-title">
-          <h2 id="pricing-title">Open source &amp; optional hosted support</h2>
-          <div className="pricing">
-            <article className="plan">
+          <h2 id="pricing-title">Free core, AgentTaint Pro for teams</h2>
+          <p className="section-lead">
+            Proxy, policies, enforcement, approvals and the local dashboard are free and stay free.
+            Pro adds searchable decision history, policy versioning, team reports and an offline
+            license key.
+          </p>
+          <div className="plan-cols">
+            <article className="plan-col">
               <h3>Self-Hosted (Apache-2.0)</h3>
               <p className="price">
                 Free <span>open source</span>
@@ -526,35 +522,23 @@ export default function ProductPage() {
                 Open the demo
               </Link>
             </article>
-            <article className="plan featured">
-              <h3>Hosted Support (Optional)</h3>
+            <article className="plan-col">
+              <h3>AgentTaint Pro</h3>
               <p className="price">
-                {SUPPORT_PRICE}
-                <span> USD/month</span>
+                {PRO_PRICE}
+                <span> USD/month per workspace</span>
               </p>
               <ul>
-                <li>Optional email support and configuration guidance</li>
-                <li>Help integrating Cedar policies and custom MCP servers</li>
-                <li>Managed demo &amp; setup assistance</li>
-                <li>The AgentTaint software itself stays free and Apache-2.0</li>
+                <li>Decision history with filters, CSV and JSON export</li>
+                <li>Policy versions with diffs, activate and rollback</li>
+                <li>Weekly and monthly team reports</li>
+                <li>Offline license key and priority email support</li>
+                <li>Enforcement is never gated: the free core keeps working without a key</li>
               </ul>
-              {PADDLE_CLIENT_TOKEN ? (
-                <PaddleCheckout />
-              ) : CHECKOUT_URL ? (
-                <a className="btn" href={CHECKOUT_URL} rel="noopener">
-                  Subscribe to Hosted Support · {SUPPORT_PRICE} USD/month
-                </a>
-              ) : (
-                <>
-                  <p className="fine">
-                    Hosted support checkout is not open yet. Join the waitlist and we&apos;ll email
-                    you.
-                  </p>
-                  <WaitlistForm source="pricing" />
-                </>
-              )}
+              <ProCta source="pricing" />
               <p className="fine">
-                Questions: <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+                <Link href="/pricing">Compare Free and Pro</Link> · Questions:{" "}
+                <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
               </p>
             </article>
           </div>

@@ -15,7 +15,7 @@ static dashboard build, which also contains the product site (`/product`,
 | `/api/v1/demo/run` | Runs one catalogued scenario twice: undefended (throwaway stores) and with AgentTaint (shared session). |
 | Approvals | Every `/api/v1/confirmations*` request returns 403, whatever token is sent. `session/clear` returns 403. |
 | Tokens | No operator token is configured or bundled. API auth is off for public reads. |
-| Rate limits | Per client and global sliding windows: reads 240/min, scenario runs 12/min, seeding 2/min, waitlist 5/hour, admin 10/min. 429 with `Retry-After`. |
+| Rate limits | Per client and global sliding windows: reads 240/min, scenario runs 12/min, seeding 2/min, waitlist 5/hour, admin 10/min (including the billing license list). 429 with `Retry-After`. |
 | `/` | Redirects to `/product/` (self-hosted installs redirect to `/overview/`). |
 
 ## Waitlist
@@ -43,7 +43,11 @@ support". If Paddle.js fails to load, fails to initialise, or reports
 `checkout.error`, the overlay is closed and that same email path is shown.
 While the token itself is unset, the card shows the waitlist instead.
 Client-side tokens are public by design; never put a Paddle API key in this
-variable. The Render blueprint leaves the checkout flag unset.
+variable (no Paddle API key is used anywhere). The Paddle account is live and
+approved for payments on this host. The Render blueprint leaves the checkout flag
+unset; set it to `true` once `PADDLE_WEBHOOK_SECRET` and
+`AGENTTAINT_LICENSE_SIGNING_KEY` are set and a Paddle simulator test passes
+(docs/pro.md), so no buyer pays without receiving a key.
 
 ## Free-plan caveats
 

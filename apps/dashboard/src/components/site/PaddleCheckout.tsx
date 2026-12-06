@@ -2,20 +2,23 @@
 
 import { useEffect, useState } from "react";
 import {
-  hostedSupportMailto,
   PADDLE_CHECKOUT_ENABLED,
   PADDLE_CLIENT_TOKEN,
   PADDLE_PRICE_ID,
-  SUPPORT_PRICE_LABEL,
+  PRO_PRICE_LABEL,
+  proMailto,
 } from "@/lib/site";
 
-type PaddleEvent = { name?: string };
+type PaddleEvent = { name?: string; data?: { transaction_id?: string } };
 
 type PaddleGlobal = {
   Initialize: (opts: { token: string; eventCallback?: (event: PaddleEvent) => void }) => void;
   Update?: (opts: { eventCallback?: (event: PaddleEvent) => void }) => void;
   Checkout: {
-    open: (opts: { items: { priceId: string; quantity: number }[] }) => void;
+    open: (opts: {
+      items: { priceId: string; quantity: number }[];
+      settings?: { successUrl?: string };
+    }) => void;
     close?: () => void;
   };
 };
@@ -28,7 +31,16 @@ declare global {
 
 const SCRIPT_SRC = "https://cdn.paddle.com/paddle/v2/paddle.js";
 const CHECKOUT_UNAVAILABLE =
-  "Checkout isn't available right now. Email us and we'll arrange hosted support.";
+  "Checkout isn't available right now. Email us and we'll arrange AgentTaint Pro.";
+
+/** Where Paddle sends the buyer after paying; the page claims the license key from here. */
+const SUCCESS_PATH = "/pricing/success/";
+
+function successUrl(transactionId?: string): string {
+  const url = new URL(SUCCESS_PATH, window.location.origin);
+  if (transactionId) url.searchParams.set("transaction_id", transactionId);
+  return url.toString();
+}
 
 let initialized = false;
 let loading: Promise<PaddleGlobal> | null = null;
@@ -61,8 +73,8 @@ function closeCheckout() {
 function PaddleFinePrint() {
   return (
     <p className="fine">
-      Optional hosted support processed by Paddle, our merchant of record. AgentTaint itself is
-      free open source (Apache-2.0). Cancel anytime; 14-day refund policy.
+      AgentTaint Pro is sold by Paddle, our merchant of record. AgentTaint itself is free open
+      source (Apache-2.0). Cancel anytime; 14-day refund policy.
     </p>
   );
 }
@@ -75,15 +87,15 @@ function EmailSupport({ notice }: { notice?: string }) {
           {notice}
         </p>
       ) : null}
-      <a className="btn" href={hostedSupportMailto()}>
-        Request hosted support
+      <a className="btn" href={proMailto()}>
+        Request AgentTaint Pro
       </a>
-      <p className="fine">Hosted support is arranged by email for now.</p>
+      <p className="fine">AgentTaint Pro is arranged by email for now.</p>
     </>
   );
 }
 
-/** Paddle.js overlay for optional hosted support, or email when checkout is off. */
+/** Paddle.js overlay for the AgentTaint Pro subscription, or email when checkout is off. */
 export function PaddleCheckout() {
   const [ready, setReady] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -92,6 +104,11 @@ export function PaddleCheckout() {
     if (!PADDLE_CHECKOUT_ENABLED || !PADDLE_CLIENT_TOKEN) return;
     let cancelled = false;
     const onEvent = (event: PaddleEvent) => {
+      if (event?.name === "checkout.completed") {
+        // Overlay checkout has no redirect of its own unless asked: carry the transaction id over.
+        window.location.assign(successUrl(event.data?.transaction_id));
+        return;
+      }
       if (event?.name !== "checkout.error") return;
       closeCheckout();
       setUnavailable(true);
@@ -146,6 +163,7 @@ export function PaddleCheckout() {
           try {
             window.Paddle?.Checkout.open({
               items: [{ priceId: PADDLE_PRICE_ID, quantity: 1 }],
+              settings: { successUrl: successUrl() },
             });
           } catch {
             closeCheckout();
@@ -153,7 +171,7 @@ export function PaddleCheckout() {
           }
         }}
       >
-        Subscribe to Hosted Support · {SUPPORT_PRICE_LABEL}
+        Subscribe to AgentTaint Pro · {PRO_PRICE_LABEL}
       </button>
       <PaddleFinePrint />
     </div>

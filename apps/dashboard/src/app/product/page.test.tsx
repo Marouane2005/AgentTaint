@@ -4,7 +4,7 @@ import ProductPage from "./page";
 import TermsPage from "../terms/page";
 import RefundsPage from "../refunds/page";
 
-const SUPPORT_MAILTO = "mailto:maroozi2018@gmail.com?subject=AgentTaint%20hosted%20support";
+const SUPPORT_MAILTO = "mailto:maroozi2018@gmail.com?subject=AgentTaint%20Pro";
 
 afterEach(() => {
   cleanup();
@@ -21,17 +21,17 @@ async function renderFreshProduct() {
 }
 
 describe("Product page", () => {
-  it("presents AgentTaint as free Apache-2.0 open source with optional hosted support waitlist", () => {
+  it("presents AgentTaint as free Apache-2.0 open source with an AgentTaint Pro waitlist", () => {
     render(<ProductPage />);
     expect(screen.getAllByText(/Free/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Apache[- ]2\.0/i).length).toBeGreaterThan(0);
     expect(screen.getByText("$15.00")).toBeInTheDocument();
     expect(screen.getByText(/USD\/month/)).toBeInTheDocument();
-    expect(screen.getByText(/Hosted Support \(Optional\)/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "AgentTaint Pro" })).toBeInTheDocument();
     // No PADDLE_CLIENT_TOKEN in tests: the waitlist replaces checkout.
     expect(screen.getAllByRole("button", { name: /Join waitlist/ }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: /Subscribe/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Request hosted support" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Request AgentTaint Pro" })).toBeNull();
     const pricing = within(document.getElementById("pricing") as HTMLElement);
     expect(pricing.queryByText(/merchant of record/i)).toBeNull();
     expect(pricing.queryByText(/14-day refund/i)).toBeNull();
@@ -81,7 +81,7 @@ describe("Product page", () => {
       "https://github.com/Marouane2005/AgentTaint/releases/tag/v1.0.0",
     );
     expect(
-      screen.getByRole("heading", { name: "Open source & optional hosted support" }),
+      screen.getByRole("heading", { name: "Free core, AgentTaint Pro for teams" }),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Copy pip install command" }));
@@ -164,22 +164,26 @@ describe("Product page", () => {
   it("reconciles terms and refund pages with Apache-2.0 open source", () => {
     render(<TermsPage />);
     expect(screen.getAllByText(/Apache License 2\.0/i).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/AgentTaint Pro/i)).toBeNull();
+    expect(screen.getByRole("heading", { name: "2. AgentTaint Pro subscription" })).toBeInTheDocument();
+    expect(screen.getAllByText(/merchant of record/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Enforcement is never\s+weakened/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/14 days/).length).toBeGreaterThan(0);
     cleanup();
     render(<RefundsPage />);
     expect(screen.getByText(/Apache License 2\.0/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Hosted Support/i).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/AgentTaint Pro/i)).toBeNull();
+    expect(screen.getAllByText(/AgentTaint Pro/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/within 14 days of that payment/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Hosted Support/i)).toBeNull();
   });
 
   it.each(["", "false", "TRUE"])(
-    "requests hosted support by email when checkout is not enabled (%j)",
+    "requests AgentTaint Pro by email when checkout is not enabled (%j)",
     async (flag) => {
       vi.stubEnv("NEXT_PUBLIC_PADDLE_CLIENT_TOKEN", "live_test_token");
       vi.stubEnv("NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED", flag);
       await renderFreshProduct();
       const pricing = within(document.getElementById("pricing") as HTMLElement);
-      const link = pricing.getByRole("link", { name: "Request hosted support" });
+      const link = pricing.getByRole("link", { name: "Request AgentTaint Pro" });
       expect(link).toHaveAttribute("href", SUPPORT_MAILTO);
       expect(link.className).toContain("btn");
       expect(pricing.getByText(/arranged by email for now/i)).toBeInTheDocument();
@@ -201,16 +205,17 @@ describe("Product page", () => {
     await renderFreshProduct();
     const pricing = within(document.getElementById("pricing") as HTMLElement);
     const button = await pricing.findByRole("button", {
-      name: "Subscribe to Hosted Support · $15.00 USD/month",
+      name: "Subscribe to AgentTaint Pro · $15.00 USD/month",
     });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     expect(open).toHaveBeenCalledWith({
       items: [{ priceId: "pri_01m7r7zmmk1g29rp2y6t6px3mq", quantity: 1 }],
+      settings: { successUrl: `${window.location.origin}/pricing/success/` },
     });
     expect(pricing.getByText(/merchant of record/i)).toBeInTheDocument();
     expect(pricing.getByText(/14-day refund/i)).toBeInTheDocument();
-    expect(pricing.queryByRole("link", { name: "Request hosted support" })).toBeNull();
+    expect(pricing.queryByRole("link", { name: "Request AgentTaint Pro" })).toBeNull();
     expect(pricing.queryByText(/arranged by email for now/i)).toBeNull();
   });
 });

@@ -18,6 +18,7 @@ from agenttaint_core.paths import PRESETS
 
 from agenttaint_cli import __version__, ui
 from agenttaint_cli.config import AgentTaintConfig, ConfigError, build_observers, load_config
+from agenttaint_cli.license_cmd import add_license_parser
 
 DEFAULT_CONFIG = "agenttaint.yaml"
 SECRET_KEYS = (
@@ -670,6 +671,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Print structured JSON lines (agenttaint.decision.v1)"
     )
     p_log.set_defaults(func=cmd_log)
+
+    add_license_parser(sub)
 
     p_ver = sub.add_parser("version", help="Print the version")
     p_ver.set_defaults(func=lambda _a: print(f"agenttaint {__version__}") or 0)
