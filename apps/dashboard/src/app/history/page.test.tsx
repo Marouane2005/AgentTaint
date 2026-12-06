@@ -40,6 +40,23 @@ describe("History page", () => {
     expect(await screen.findByText("1–2 of 51")).toBeInTheDocument();
   });
 
+  it("treats the To date as inclusive of the whole UTC day", async () => {
+    const api = mockApi({ "/api/v1/pro/history": page([1], null, 1) });
+    render(<HistoryPage />);
+    await screen.findByText("1–1 of 1");
+    fireEvent.change(screen.getByLabelText("From (UTC)"), { target: { value: "2026-12-30" } });
+    fireEvent.change(screen.getByLabelText("To (UTC)"), { target: { value: "2026-12-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+    await waitFor(() => {
+      const urls = api.mock.calls.map((c) => decodeURIComponent(String(c[0])));
+      expect(
+        urls.some(
+          (u) => u.includes("since=2026-12-30T00:00:00Z") && u.includes("until=2027-01-01T00:00:00Z"),
+        ),
+      ).toBe(true);
+    });
+  });
+
   it("shows a filtered empty state with a way back", async () => {
     mockApi({ "/api/v1/pro/history": { body: { demo: false, items: [], total: 0, limit: 50, next_cursor: null } } });
     render(<HistoryPage />);

@@ -26,6 +26,12 @@ const EMPTY: Draft = { q: "", tool: "", verdict: "", risk: "", from: "", to: "" 
 
 const isEmpty = (d: Draft) => JSON.stringify(d) === JSON.stringify(EMPTY);
 
+// The API's upper bound is exclusive, so "to" means the start of the following UTC day.
+function dayAfter(day: string): string {
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000);
+  return `${next.toISOString().slice(0, 10)}T00:00:00Z`;
+}
+
 function toQuery(d: Draft): Omit<HistoryQuery, "limit" | "cursor"> {
   return {
     q: d.q.trim(),
@@ -33,7 +39,7 @@ function toQuery(d: Draft): Omit<HistoryQuery, "limit" | "cursor"> {
     verdict: d.verdict,
     risk: d.risk,
     since: d.from ? `${d.from}T00:00:00Z` : "",
-    until: d.to ? `${d.to}T23:59:59Z` : "",
+    until: d.to ? dayAfter(d.to) : "",
   };
 }
 
