@@ -503,8 +503,8 @@ export default function ProductPage() {
             Pro adds searchable decision history, policy versioning, team reports and an offline
             license key.
           </p>
-          <div className="pricing">
-            <article className="plan">
+          <div className="plan-cols">
+            <article className="plan-col">
               <h3>Self-Hosted (Apache-2.0)</h3>
               <p className="price">
                 Free <span>open source</span>
@@ -522,7 +522,7 @@ export default function ProductPage() {
                 Open the demo
               </Link>
             </article>
-            <article className="plan featured">
+            <article className="plan-col">
               <h3>AgentTaint Pro</h3>
               <p className="price">
                 {PRO_PRICE}

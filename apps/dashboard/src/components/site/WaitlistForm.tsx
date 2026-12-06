@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { FormEvent } from "react";
 import { joinWaitlist } from "@/lib/api";
 
@@ -9,6 +9,7 @@ export function WaitlistForm({ source = "landing" }: { source?: string }) {
   const [website, setWebsite] = useState("");
   const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [message, setMessage] = useState("");
+  const emailId = useId();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -25,14 +26,17 @@ export function WaitlistForm({ source = "landing" }: { source?: string }) {
 
   return (
     <form className="waitlist" onSubmit={onSubmit} aria-label="Join the AgentTaint Pro waitlist">
+      <label className="waitlist-label" htmlFor={emailId}>
+        Email address
+      </label>
       <div className="waitlist-row">
         <input
+          id={emailId}
           type="email"
           required
           maxLength={254}
           autoComplete="email"
           placeholder="you@company.com"
-          aria-label="Email address"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
         />

@@ -95,48 +95,58 @@ function Group({ title, rows }: { title: string; rows: Row[] }) {
 
 export default function PricingPage() {
   return (
-    <div className="site">
-      <SiteHeader />
-      <main id="main">
+    <div className="site plain">
+      <SiteHeader quietCta />
+      <main id="main" className="pricing-page">
         <section className="price-intro" aria-labelledby="pricing-heading">
+          <h1 id="pricing-heading">Free to enforce. Pro for teams.</h1>
+          <p className="lead">
+            Everything that stops a tool call is free and open source under Apache-2.0, and it
+            keeps working without a key. AgentTaint Pro adds the history, policy and reporting
+            tools a team needs on top.
+          </p>
+        </section>
+
+        <section className="price-strip" aria-label="AgentTaint Pro subscription">
           <div>
-            <h1 id="pricing-heading">Free to enforce. Pro for teams.</h1>
-            <p className="lead">
-              Everything that stops a tool call is free and open source under Apache-2.0, and it
-              keeps working without a key. AgentTaint Pro adds the history, policy and reporting
-              tools a team needs on top.
-            </p>
-            <p className="fine">
-              Free needs no account: <code>pip install agenttaint</code>. See the{" "}
-              <Link href="/product#install">install steps</Link>.
-            </p>
-          </div>
-          <aside className="buy-panel" aria-label="AgentTaint Pro subscription">
             <h2>AgentTaint Pro</h2>
             <p className="buy-price">
               <strong>{PRO_PRICE}</strong> USD per month, per workspace
             </p>
-            <ProCta source="pricing-page" />
             <p className="fine">
               Billed by Paddle, our merchant of record. Cancel anytime. Refunds within 14 days:{" "}
               <Link href="/refunds">Refund Policy</Link>.
             </p>
-          </aside>
+          </div>
+          <div className="price-strip-action">
+            <ProCta source="pricing-page" />
+          </div>
         </section>
 
-        <section className="band" aria-labelledby="compare-title">
+        <section className="price-compare" aria-labelledby="compare-title">
           <h2 id="compare-title">Free and Pro compared</h2>
           <div className="table-wrap">
             <table className="table compare price-table">
               <caption className="sr-only">Features in Free and in AgentTaint Pro</caption>
+              <colgroup>
+                <col />
+                <col className="mark-col" />
+                <col className="mark-col pro-col" />
+              </colgroup>
               <thead>
                 <tr>
                   <th scope="col">Feature</th>
                   <th scope="col" className="mark-col">
                     Free
+                    <span className="col-price" aria-hidden>
+                      $0
+                    </span>
                   </th>
                   <th scope="col" className="mark-col">
                     Pro
+                    <span className="col-price" aria-hidden>
+                      {PRO_PRICE}/mo
+                    </span>
                   </th>
                 </tr>
               </thead>
@@ -144,9 +154,13 @@ export default function PricingPage() {
               <Group title="Team features" rows={PRO_ROWS} />
             </table>
           </div>
+          <p className="fine compare-note">
+            Free needs no account: <code>pip install agenttaint</code>. See the{" "}
+            <Link href="/product#install">install steps</Link>.
+          </p>
         </section>
 
-        <section className="band faq" aria-labelledby="faq-title">
+        <section className="price-faq" aria-labelledby="faq-title">
           <h2 id="faq-title">Questions</h2>
           <dl>
             <div>

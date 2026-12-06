@@ -8,8 +8,8 @@ export const metadata = {
 
 export default function PricingSuccessPage() {
   return (
-    <div className="site">
-      <SiteHeader />
+    <div className="site plain">
+      <SiteHeader quietCta />
       <main id="main" className="doc success-page">
         <h1>Thanks for subscribing</h1>
         <ClaimKey />

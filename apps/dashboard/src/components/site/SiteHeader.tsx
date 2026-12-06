@@ -2,7 +2,8 @@ import Link from "next/link";
 import { GITHUB_URL, PYPI_URL, SELLER, SUPPORT_EMAIL } from "@/lib/site";
 import { THEME_BOOT, ThemeToggle } from "./ThemeToggle";
 
-export function SiteHeader() {
+/** `quietCta` drops the filled demo button on pages that have their own primary action. */
+export function SiteHeader({ quietCta = false }: { quietCta?: boolean }) {
   return (
     <>
       <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
@@ -24,7 +25,7 @@ export function SiteHeader() {
           <a href={GITHUB_URL} rel="noopener">
             GitHub
           </a>
-          <Link href="/demo" className="site-cta">
+          <Link href="/demo" className={quietCta ? "site-cta quiet" : "site-cta"}>
             Live demo
           </Link>
         </nav>
