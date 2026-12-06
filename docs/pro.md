@@ -3,8 +3,9 @@
 AgentTaint stays free and fully functional: proxy, policies, enforcement,
 approvals, the local dashboard and the audit store. Pro ($15/month per
 workspace, sold through Paddle as merchant of record) adds team features on top.
-Checkout is off until `NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED=true`; until then the
-site shows a waitlist.
+The Paddle seller account is live and approved for payments. Checkout stays off
+until `NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED=true` is set (see "Paddle setup" for the
+switch-on steps); until then the site shows a waitlist.
 
 **Nothing that enforces policy is gated.** A missing, expired or revoked license
 only locks the Pro routes below. It can never weaken a decision.
@@ -42,8 +43,8 @@ It never calls a server to do so, so air-gapped installs work.
 - **Key sources.** `AGENTTAINT_LICENSE_KEY`, else `~/.config/agenttaint/license.key`
   (`agenttaint license activate <key>` writes it).
 - **Signing.** Only the license server holds the private key
-  (`AGENTTAINT_LICENSE_SIGNING_KEY`). `scripts/license_keygen.py` prints a new
-  keypair; store the private half as a secret and never commit it.
+  (`AGENTTAINT_LICENSE_SIGNING_KEY`). Never commit it. `scripts/license_keygen.py`
+  prints a new keypair; it is only needed when rotating keys.
 
 ```bash
 agenttaint license activate ATP1....   # verify and store
@@ -66,7 +67,7 @@ All optional; the feature is off without them.
 | `AGENTTAINT_PRO_PRICE_ID` | server | Price id that grants Pro. Default `pri_01m7r7zmmk1g29rp2y6t6px3mq`. Other prices are ignored. |
 | `AGENTTAINT_LICENSE_KEY` | client | The license key (alternative to the key file). |
 | `AGENTTAINT_LICENSE_SERVER` | client | Base URL used by `agenttaint license refresh`. |
-| `NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED` | site build | `true` opens Paddle checkout from the pricing page; anything else shows the waitlist. |
+| `NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED` | site build | Default off. `true` (together with `PADDLE_CLIENT_TOKEN`) opens Paddle checkout from the pricing page; anything else shows the waitlist. |
 
 The billing server also needs the site database (`AGENTTAINT_SITE_DB_URL`) and
 `AGENTTAINT_ADMIN_TOKEN` (24+ characters) for the admin list. In demo mode the
@@ -149,9 +150,12 @@ on any other server.
 1. In Paddle, create the product "AgentTaint Pro" with a $15.00 monthly price and
    copy its price id (`pri_...`). If it is not `pri_01m7r7zmmk1g29rp2y6t6px3mq`,
    set `AGENTTAINT_PRO_PRICE_ID`.
-2. Run `python scripts/license_keygen.py`. Store the private key as
-   `AGENTTAINT_LICENSE_SIGNING_KEY` on the server. The public key must match the
-   one in `agenttaint_pro/verify.py` (or be shipped as `AGENTTAINT_LICENSE_PUBLIC_KEY`).
+2. The public key embedded in `agenttaint_pro` (`verify.py`,
+   `GhQMoyFygztVSB5WYKb1ik/1E43+wEtW2ffaLRtHs88=`) already pairs with a private key
+   the owner keeps outside the repository. Set that private key as
+   `AGENTTAINT_LICENSE_SIGNING_KEY` on the server. Run `python scripts/license_keygen.py`
+   only when rotating keys; then ship the new public key as
+   `AGENTTAINT_LICENSE_PUBLIC_KEY` or in a new release.
 3. Paddle > Developer tools > Notifications > New destination:
    - URL: `https://<host>/api/v1/billing/paddle/webhook`
    - Events: `subscription.created`, `subscription.activated`, `subscription.updated`,
@@ -162,7 +166,14 @@ on any other server.
    Paddle's webhook simulator to send a `subscription.activated` event. It should
    appear in `GET /api/v1/billing/licenses`.
 6. After checkout the success page calls the claim route with the Paddle
-   transaction id. Only turn on `NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED=true` once
-   steps 1-5 work and your Paddle account is approved for live payments.
+   transaction id. The Paddle account is live, so the only gate is
+   `NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED` (default off). Set it to `true`, with
+   `PADDLE_CLIENT_TOKEN`, once `PADDLE_WEBHOOK_SECRET` and
+   `AGENTTAINT_LICENSE_SIGNING_KEY` are set and the simulator test in step 5
+   passes, so no buyer pays without receiving a key. The site build must be
+   redeployed for the flag to take effect.
 
-No outbound email is sent: the buyer receives the key from the claim route.
+No Paddle API key is needed: the server makes no calls to the Paddle API. It only
+verifies signed webhooks (`PADDLE_WEBHOOK_SECRET`), and the browser uses the public
+client-side token (`PADDLE_CLIENT_TOKEN`). No outbound email is sent: the buyer
+receives the key from the claim route.

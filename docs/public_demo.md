@@ -43,7 +43,11 @@ support". If Paddle.js fails to load, fails to initialise, or reports
 `checkout.error`, the overlay is closed and that same email path is shown.
 While the token itself is unset, the card shows the waitlist instead.
 Client-side tokens are public by design; never put a Paddle API key in this
-variable. The Render blueprint leaves the checkout flag unset.
+variable (no Paddle API key is used anywhere). The Paddle account is live and
+approved for payments on this host. The Render blueprint leaves the checkout flag
+unset; set it to `true` once `PADDLE_WEBHOOK_SECRET` and
+`AGENTTAINT_LICENSE_SIGNING_KEY` are set and a Paddle simulator test passes
+(docs/pro.md), so no buyer pays without receiving a key.
 
 ## Free-plan caveats
 

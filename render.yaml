@@ -44,8 +44,10 @@ services:
       # Optional: defaults to the AgentTaint Pro price in docs/pro.md when blank.
       - key: AGENTTAINT_PRO_PRICE_ID
         sync: false
-      # Leave unset (or set to anything other than "true") so the pricing
-      # card emails for hosted support instead of opening Paddle checkout.
+      # The Paddle account is live. Leave unset (default off) until
+      # PADDLE_WEBHOOK_SECRET and AGENTTAINT_LICENSE_SIGNING_KEY are set and a
+      # simulator test passes; then set "true" (with PADDLE_CLIENT_TOKEN) so no
+      # buyer pays without receiving a key.
       - key: NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED
         sync: false
 
