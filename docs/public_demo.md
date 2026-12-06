@@ -15,7 +15,7 @@ static dashboard build, which also contains the product site (`/product`,
 | `/api/v1/demo/run` | Runs one catalogued scenario twice: undefended (throwaway stores) and with AgentTaint (shared session). |
 | Approvals | Every `/api/v1/confirmations*` request returns 403, whatever token is sent. `session/clear` returns 403. |
 | Tokens | No operator token is configured or bundled. API auth is off for public reads. |
-| Rate limits | Per client and global sliding windows: reads 240/min, scenario runs 12/min, seeding 2/min, waitlist 5/hour, admin 10/min. 429 with `Retry-After`. |
+| Rate limits | Per client and global sliding windows: reads 240/min, scenario runs 12/min, seeding 2/min, waitlist 5/hour, admin 10/min (including the billing license list). 429 with `Retry-After`. |
 | `/` | Redirects to `/product/` (self-hosted installs redirect to `/overview/`). |
 
 ## Waitlist

@@ -100,14 +100,15 @@ shown.
 - `subscription.created|activated|updated|resumed` with status `active`/`trialing`
   and a matching price: issue or renew the key.
 - `subscription.canceled|paused`, or any subscription event whose status is
-  `canceled`/`paused`: revoke.
+  `canceled`/`paused`: revoke. A subscription we already hold whose items no longer
+  include the Pro price (plan change, item removed) is revoked too.
 - `subscription.past_due`: revoke only once `next_billed_at` + 14 days has passed.
 - `transaction.completed`: link the transaction (for claim) and, for an active
   license, extend `exp` to the paid period's end + 14 days.
 - Events older than the last one applied to a license are ignored, so a late
   `updated` cannot resurrect a canceled license.
-- Unknown events, other price ids and malformed items get `200` and are recorded
-  as ignored.
+- Unknown events, other price ids (for subscriptions we do not hold) and malformed
+  items get `200` and are recorded as ignored.
 
 ## Policy versions
 

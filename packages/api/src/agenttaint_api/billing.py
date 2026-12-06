@@ -260,15 +260,18 @@ def _handle_subscription(
     subscription_id = data.get("id")
     if not isinstance(subscription_id, str) or not subscription_id:
         return "ignored_malformed"
-    if expected_price_id() not in _item_prices(data):
-        return "ignored_price"
+    is_pro_price = expected_price_id() in _item_prices(data)
     now = _utcnow()
     row = _find(session, subscription_id)
+    if row is None and not is_pro_price:
+        return "ignored_price"
     if row is not None and _is_stale(row, occurred):
         return "ignored_stale"
     status = data.get("status")
 
-    if event_type in _REVOKING_EVENTS or status in {"canceled", "paused"}:
+    # A known subscription whose items no longer include the Pro price (plan change, item
+    # removed) is no longer entitled, so it is revoked rather than left active.
+    if not is_pro_price or event_type in _REVOKING_EVENTS or status in {"canceled", "paused"}:
         if row is None:
             return "ignored_unknown_subscription"
         row.status = STATUS_REVOKED
@@ -444,8 +447,13 @@ class RefreshRequest(BaseModel):
 def _signed_by_us(key: str) -> dict[str, Any]:
     """Check the signature only. Expiry is ignored: an expired key may still be renewed."""
     try:
+        public = private_key_from_base64(_signing_key()).public_key()
+    except LicenseError as exc:
+        # A bad server-side signing key is our fault, not the customer's.
+        raise HTTPException(status_code=503, detail="license signing is not configured") from exc
+    try:
         payload_bytes, payload, signature = decode_key(key)
-        private_key_from_base64(_signing_key()).public_key().verify(signature, payload_bytes)
+        public.verify(signature, payload_bytes)
     except (LicenseError, InvalidSignature) as exc:
         raise HTTPException(status_code=401, detail="license key is not valid") from exc
     return payload

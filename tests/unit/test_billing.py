@@ -401,6 +401,24 @@ def test_updated_event_with_canceled_status_revokes(client: TestClient) -> None:
     assert [r["status"] for r in licenses(client)] == ["revoked"]
 
 
+def test_cancel_without_the_pro_price_still_revokes_a_known_subscription(
+    client: TestClient,
+) -> None:
+    send(client, sub_event("evt_1", next_billed=in_days(30)))
+    lid = licenses(client)[0]["lid"]
+    key = stored_key()
+    send(client, sub_event("evt_2", "subscription.canceled", status="canceled", price="pri_other"))
+    assert [r["status"] for r in licenses(client)] == ["revoked"]
+    refreshed = client.post("/api/v1/billing/license/refresh", json={"lid": lid, "key": key})
+    assert refreshed.status_code == 410
+
+
+def test_plan_change_away_from_pro_revokes(client: TestClient) -> None:
+    send(client, sub_event("evt_1", next_billed=in_days(30)))
+    send(client, sub_event("evt_2", "subscription.updated", price="pri_other"))
+    assert [r["status"] for r in licenses(client)] == ["revoked"]
+
+
 def test_cancel_for_unknown_subscription_is_ignored(client: TestClient) -> None:
     reply = send(client, sub_event("evt_1", "subscription.canceled", status="canceled"))
     assert reply.status_code == 200
@@ -591,6 +609,15 @@ def test_refresh_is_503_without_signing_key(
 ) -> None:
     lid, key = _active(client)
     monkeypatch.delenv("AGENTTAINT_LICENSE_SIGNING_KEY")
+    reply = client.post("/api/v1/billing/license/refresh", json={"lid": lid, "key": key})
+    assert reply.status_code == 503
+
+
+def test_refresh_is_503_with_a_malformed_signing_key(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lid, key = _active(client)
+    monkeypatch.setenv("AGENTTAINT_LICENSE_SIGNING_KEY", "not-a-key")
     reply = client.post("/api/v1/billing/license/refresh", json={"lid": lid, "key": key})
     assert reply.status_code == 503
 
