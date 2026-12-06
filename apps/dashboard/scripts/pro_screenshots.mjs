@@ -112,7 +112,7 @@ for (const size of SIZES) {
   await snap(page, size, "policies");
 
   await go("/reports/");
-  await page.waitForSelector(".report-grid");
+  await page.waitForSelector(".report-summary");
   await snap(page, size, "reports");
   await page.getByRole("button", { name: "Month" }).click();
   await page.waitForTimeout(600);

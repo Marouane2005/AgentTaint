@@ -272,6 +272,14 @@ export function DestinationMap({
   );
 }
 
+/** A 1, 2 or 5 times power-of-ten step that splits `max` into at most four intervals. */
+function niceStep(max: number): number {
+  const raw = max / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const unit = [1, 2, 5, 10].find((m) => m * mag >= raw) ?? 10;
+  return Math.max(1, unit * mag);
+}
+
 export type TrendDay = { date: string; decisions: number; untrusted: number };
 
 /**
@@ -280,16 +288,23 @@ export type TrendDay = { date: string; decisions: number; untrusted: number };
  */
 export function UntrustedTrend({ days }: { days: TrendDay[] }) {
   const W = 640;
-  const H = 180;
-  const pad = { l: 34, r: 8, t: 10, b: 26 };
-  const max = Math.max(1, ...days.map((d) => d.decisions));
+  const H = 200;
+  const pad = { l: 30, r: 20, t: 10, b: 26 };
+  const step = niceStep(Math.max(1, ...days.map((d) => d.decisions)));
+  // The axis tops out at the next round step, so gridlines read 0/10/20/30, not 0/13/25.
+  const max = Math.ceil(Math.max(1, ...days.map((d) => d.decisions)) / step) * step;
   const slot = days.length ? (W - pad.l - pad.r) / days.length : 0;
-  const bw = Math.max(2, slot * 0.7);
+  const bw = Math.max(3, slot * 0.64);
   const plotH = H - pad.t - pad.b;
+  const base = H - pad.b;
   const y = (n: number) => (plotH * n) / max;
   const totalUntrusted = days.reduce((s, d) => s + d.untrusted, 0);
-  const labelAt = new Set([0, Math.floor((days.length - 1) / 2), days.length - 1]);
+  // Every day gets a slot (a stub on the baseline when it had no decisions); label all
+  // of them in a week, about seven in a month.
+  const every = days.length <= 10 ? 1 : Math.ceil(days.length / 7);
+  const labelled = (i: number) => i % every === 0 || i === days.length - 1;
   if (!days.length) return <div className="empty">No days in this period.</div>;
+  const ticks = Array.from({ length: max / step + 1 }, (_, i) => i * step);
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
@@ -297,10 +312,10 @@ export function UntrustedTrend({ days }: { days: TrendDay[] }) {
       role="img"
       aria-label={`Decisions per day, ${totalUntrusted} with untrusted influence`}
     >
-      {[0, Math.ceil(max / 2), max].map((t) => (
+      {ticks.map((t) => (
         <g key={t}>
-          <line x1={pad.l} x2={W - pad.r} y1={H - pad.b - y(t)} y2={H - pad.b - y(t)} stroke="#16243b" />
-          <text x={pad.l - 6} y={H - pad.b - y(t) + 3} textAnchor="end" className="axis">
+          <line x1={pad.l} x2={W - pad.r} y1={base - y(t)} y2={base - y(t)} stroke="#16243b" />
+          <text x={pad.l - 6} y={base - y(t) + 4} textAnchor="end" className="axis">
             {t}
           </text>
         </g>
@@ -310,12 +325,16 @@ export function UntrustedTrend({ days }: { days: TrendDay[] }) {
         return (
           <g key={d.date}>
             <title>{`${d.date}: ${d.decisions} decisions, ${d.untrusted} untrusted`}</title>
-            <rect x={x} y={H - pad.b - y(d.decisions)} width={bw} height={y(d.decisions)} fill="#4a6fa5" />
+            {d.decisions > 0 ? (
+              <rect x={x} y={base - y(d.decisions)} width={bw} height={y(d.decisions)} fill="#3d5f8f" />
+            ) : (
+              <rect x={x} y={base - 3} width={bw} height={3} fill="#3d5f8f" opacity="0.55" />
+            )}
             {d.untrusted > 0 ? (
-              <rect x={x} y={H - pad.b - y(d.untrusted)} width={bw} height={y(d.untrusted)} fill="#22d3ee" />
+              <rect x={x} y={base - y(d.untrusted)} width={bw} height={y(d.untrusted)} fill="#22d3ee" />
             ) : null}
-            {labelAt.has(i) ? (
-              <text x={x + bw / 2} y={H - 8} textAnchor="middle" className="axis">
+            {labelled(i) ? (
+              <text x={x + bw / 2} y={H - 6} textAnchor="middle" className="axis">
                 {d.date.slice(5)}
               </text>
             ) : null}
@@ -323,5 +342,34 @@ export function UntrustedTrend({ days }: { days: TrendDay[] }) {
         );
       })}
     </svg>
+  );
+}
+
+/** One 100% bar of the verdict split, in the semantic verdict colours. */
+export function VerdictBar({
+  allowed,
+  confirmed,
+  blocked,
+}: {
+  allowed: number;
+  confirmed: number;
+  blocked: number;
+}) {
+  const total = allowed + confirmed + blocked || 1;
+  const parts = [
+    { key: "allow", n: allowed },
+    { key: "confirm", n: confirmed },
+    { key: "block", n: blocked },
+  ].filter((p) => p.n > 0);
+  return (
+    <div
+      className="verdict-bar"
+      role="img"
+      aria-label={`Verdict mix: ${allowed} allowed, ${confirmed} confirmed, ${blocked} blocked`}
+    >
+      {parts.map((p) => (
+        <span key={p.key} className={p.key} style={{ flexGrow: p.n, flexBasis: `${(p.n / total) * 100}%` }} />
+      ))}
+    </div>
   );
 }

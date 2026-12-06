@@ -72,7 +72,7 @@ export default function LicensePage() {
               nothing can be changed.
             </DemoNote>
           ) : null}
-          <section className="card license-status" aria-label="License status">
+          <section className="license-status" aria-label="License status">
             {status.active ? (
               <>
                 <div className="license-state ok">
@@ -130,7 +130,7 @@ export default function LicensePage() {
             )}
           </section>
 
-          <section className="card" aria-label="Features">
+          <section className="pro-section" aria-label="Features">
             <header>
               <h2>What the key unlocks</h2>
             </header>
@@ -152,7 +152,7 @@ export default function LicensePage() {
           </section>
 
           {!status.active && !status.demo_preview ? (
-            <section className="card" aria-label="Activate a key">
+            <section className="pro-section" aria-label="Activate a key">
               <header>
                 <h2>Activate a key</h2>
               </header>

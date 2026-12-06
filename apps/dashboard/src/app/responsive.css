@@ -110,6 +110,22 @@
     border-left: 3px solid var(--accent);
     padding-left: 0.7rem;
   }
+  .nav-group {
+    display: block;
+  }
+  .nav-group-toggle {
+    display: none;
+  }
+  .nav-group-menu {
+    display: flex;
+    flex-direction: column;
+  }
+  .nav-group-heading {
+    display: block;
+    padding: 16px 6px 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
   .topnav .research-chip {
     order: 4;
     flex-basis: 100%;

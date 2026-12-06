@@ -150,7 +150,7 @@ export default function PoliciesPage() {
                 </StatePanel>
               ) : null}
 
-              <section className="card" aria-label="Policies">
+              <section className="pro-section" aria-label="Policies">
                 <header>
                   <h2>Policies</h2>
                   <span className="meta">{data.policies.length} stored</span>
@@ -208,7 +208,7 @@ export default function PoliciesPage() {
               </section>
 
               {name ? (
-                <section className="card" aria-label={`Versions of ${name}`}>
+                <section className="pro-section" aria-label={`Versions of ${name}`}>
                   <header>
                     <h2>
                       Versions of <span className="mono">{name}</span>
@@ -259,7 +259,7 @@ export default function PoliciesPage() {
                                   {!v.active ? (
                                     <button
                                       type="button"
-                                      className="btn"
+                                      className="btn secondary"
                                       disabled={readOnly || busy}
                                       onClick={() => setPending({ version: v, rollback })}
                                     >
@@ -347,7 +347,7 @@ export default function PoliciesPage() {
                 </section>
               ) : null}
 
-              <section className="card" id="new-version" aria-label="New version">
+              <section className="pro-section" id="new-version" aria-label="New version">
                 <header>
                   <h2>New version</h2>
                   <span className="meta">checked by the same loaders as the proxy</span>

@@ -213,8 +213,8 @@ export default function HistoryPage() {
         {(data) => {
           const start = (cursors.length - 1) * PAGE + 1;
           return (
-            <div className="audit-grid history-grid">
-              <section className="card" aria-label="Decisions">
+            <div className="history-grid">
+              <section className="pro-section" aria-label="Decisions">
                 <header>
                   <h2>Decisions</h2>
                   <span className="meta">
@@ -228,6 +228,7 @@ export default function HistoryPage() {
                     rows={data.items}
                     onSelect={setSelected}
                     selectedId={selected?.call_id}
+                    showDate
                   />
                 ) : (
                   <StatePanel kind="empty">
@@ -257,7 +258,7 @@ export default function HistoryPage() {
                   </button>
                 </nav>
               </section>
-              <section className="card audit-detail" aria-label="Decision detail">
+              <section className="history-detail audit-detail" aria-label="Decision detail">
                 {selected ? (
                   <>
                     <header>

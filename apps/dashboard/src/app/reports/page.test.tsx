@@ -43,7 +43,7 @@ describe("Reports page", () => {
     expect(decisions).toHaveTextContent("40");
     expect(screen.getByText("Blocked", { selector: ".kpi-label" }).parentElement).toHaveTextContent("4");
     expect(screen.getByRole("img", { name: /Decisions per day/ })).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "Risk tier mix" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /Verdict mix/ })).toBeInTheDocument();
     const tools = screen.getByRole("region", { name: "Top risky tools table" });
     expect(within(tools).getByText("email.send")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Policy changes" })).toHaveTextContent("default v2 activated by demo");

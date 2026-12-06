@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Download } from "lucide-react";
-import { BarList, DECISION_COLORS, Donut, UntrustedTrend } from "@/components/charts";
+import { UntrustedTrend, VerdictBar } from "@/components/charts";
 import { ProBody, ProHead } from "@/components/pro/ProPage";
 import { useProResource } from "@/components/pro/useProResource";
 import { StatePanel } from "@/components/StatePanel";
@@ -12,6 +12,12 @@ import { downloadText } from "@/lib/download";
 import { friendlyError } from "@/lib/errors";
 
 type Period = "week" | "month";
+
+const VERDICTS = [
+  { key: "allowed", label: "Allowed" },
+  { key: "confirmed", label: "Confirmed" },
+  { key: "blocked", label: "Blocked" },
+] as const;
 
 export default function ReportsPage() {
   const [period, setPeriod] = useState<Period>("week");
@@ -100,80 +106,54 @@ export default function ReportsPage() {
           const t = r.totals;
           const share = (n: number) => (t.decisions ? `${Math.round((n / t.decisions) * 100)}% of decisions` : "no decisions");
           const untrusted = r.untrusted_trend.reduce((s, d) => s + d.untrusted, 0);
+          const topRisk = Math.max(1, ...r.top_risky_tools.map((x) => x.blocked + x.confirmed));
           return (
             <>
               <p className="meta report-window">
-                {r.start} to {r.end} (UTC, inclusive) · generated {formatUtcDateTime(r.generated_at)}
+                {r.start} to {r.end}, UTC days inclusive. Generated {formatUtcDateTime(r.generated_at)}.
               </p>
               {r.truncated ? (
                 <div className="banner warn" role="status">
                   <strong>Partial period.</strong> Only the newest {t.decisions} decisions were counted.
                 </div>
               ) : null}
-              <div className="kpi-row report-kpis">
-                <div className="kpi cyan">
-                  <div className="kpi-label">Decisions</div>
-                  <div className="kpi-value">{t.decisions}</div>
-                  <div className="kpi-hint">{untrusted} with untrusted influence</div>
+              <section className="report-summary" aria-label="Summary">
+                <div className="report-stats">
+                  <div className="report-stat">
+                    <div className="kpi-label">Decisions</div>
+                    <div className="report-num">{t.decisions}</div>
+                    <div className="report-hint">{untrusted} with untrusted influence</div>
+                  </div>
+                  {VERDICTS.map((v) => (
+                    <div className={`report-stat ${v.key}`} key={v.key}>
+                      <div className="kpi-label">
+                        <i aria-hidden />
+                        {v.label}
+                      </div>
+                      <div className="report-num">{t[v.key]}</div>
+                      <div className="report-hint">{share(t[v.key])}</div>
+                    </div>
+                  ))}
                 </div>
-                <div className="kpi allow">
-                  <div className="kpi-label">Allowed</div>
-                  <div className="kpi-value">{t.allowed}</div>
-                  <div className="kpi-hint">{share(t.allowed)}</div>
-                </div>
-                <div className="kpi confirm">
-                  <div className="kpi-label">Confirmed</div>
-                  <div className="kpi-value">{t.confirmed}</div>
-                  <div className="kpi-hint">{share(t.confirmed)}</div>
-                </div>
-                <div className="kpi block">
-                  <div className="kpi-label">Blocked</div>
-                  <div className="kpi-value">{t.blocked}</div>
-                  <div className="kpi-hint">{share(t.blocked)}</div>
-                </div>
-              </div>
+                {t.decisions ? (
+                  <VerdictBar allowed={t.allowed} confirmed={t.confirmed} blocked={t.blocked} />
+                ) : (
+                  <StatePanel kind="empty">No decisions in this period.</StatePanel>
+                )}
+              </section>
 
-              <div className="report-grid">
-                <section className="card" aria-label="Decisions by verdict">
-                  <header>
-                    <h2>Verdicts</h2>
-                  </header>
-                  {t.decisions ? (
-                    <Donut
-                      data={{ ALLOW: t.allowed, CONFIRM: t.confirmed, BLOCK: t.blocked }}
-                      colors={DECISION_COLORS}
-                    />
-                  ) : (
-                    <StatePanel kind="empty">No decisions in this period.</StatePanel>
-                  )}
-                </section>
-                <section className="card" aria-label="Top risky tools">
-                  <header>
-                    <h2>Riskiest tools</h2>
-                    <span className="meta">blocked + confirmed</span>
-                  </header>
-                  {r.top_risky_tools.length ? (
-                    <BarList
-                      data={Object.fromEntries(
-                        r.top_risky_tools.map((x) => [x.tool, x.blocked + x.confirmed]),
-                      )}
-                      max={8}
-                    />
-                  ) : (
-                    <StatePanel kind="empty">No blocked, confirmed or high-risk calls.</StatePanel>
-                  )}
-                </section>
-                <section className="card span-all" aria-label="Untrusted influence by day">
+              <div className="report-cols">
+                <section className="pro-section" aria-label="Untrusted influence by day">
                   <header>
                     <h2>Untrusted influence by day</h2>
                     <span className="legend-inline">
                       <span>
-                        <i style={{ background: "#4a6fa5" }} />
+                        <i className="key-all" />
                         All decisions
                       </span>
                       <span>
-                        <i style={{ background: "#22d3ee" }} />
-                        Argument traced to untrusted content
+                        <i className="key-untrusted" />
+                        Traced to untrusted content
                       </span>
                     </span>
                   </header>
@@ -182,43 +162,49 @@ export default function ReportsPage() {
                   </div>
                   <p className="meta">Untrusted: {r.definitions.untrusted}.</p>
                 </section>
+
+                <section className="pro-section" aria-label="Top risky tools table">
+                  <header>
+                    <h2>Riskiest tools</h2>
+                    <span className="meta">by blocked + confirmed</span>
+                  </header>
+                  {r.top_risky_tools.length ? (
+                    <div className="table-wrap">
+                      <table className="data-table risky-table">
+                        <thead>
+                          <tr>
+                            <th>Tool</th>
+                            <th className="num">Calls</th>
+                            <th className="num">Blocked</th>
+                            <th className="num">Confirmed</th>
+                            <th className="num">High risk</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {r.top_risky_tools.map((x) => (
+                            <tr key={x.tool}>
+                              <td>
+                                <span className="mono">{x.tool}</span>
+                                <span className="risk-meter" aria-hidden>
+                                  <span style={{ width: `${((x.blocked + x.confirmed) / topRisk) * 100}%` }} />
+                                </span>
+                              </td>
+                              <td className="num mono">{x.calls}</td>
+                              <td className="num mono">{x.blocked}</td>
+                              <td className="num mono">{x.confirmed}</td>
+                              <td className="num mono">{x.high_risk_calls}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <StatePanel kind="empty">Nothing risky happened in this period.</StatePanel>
+                  )}
+                </section>
               </div>
 
-              <section className="card" aria-label="Top risky tools table">
-                <header>
-                  <h2>Tool detail</h2>
-                </header>
-                {r.top_risky_tools.length ? (
-                  <div className="table-wrap">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Tool</th>
-                          <th className="num">Calls</th>
-                          <th className="num">Blocked</th>
-                          <th className="num">Confirmed</th>
-                          <th className="num">High risk</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {r.top_risky_tools.map((x) => (
-                          <tr key={x.tool}>
-                            <td className="mono">{x.tool}</td>
-                            <td className="num mono">{x.calls}</td>
-                            <td className="num mono">{x.blocked}</td>
-                            <td className="num mono">{x.confirmed}</td>
-                            <td className="num mono">{x.high_risk_calls}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <StatePanel kind="empty">Nothing risky happened in this period.</StatePanel>
-                )}
-              </section>
-
-              <section className="card" aria-label="Policy changes">
+              <section className="pro-section" aria-label="Policy changes">
                 <header>
                   <h2>Policy changes</h2>
                   <span className="meta">{r.policy_changes.length} in this period</span>
@@ -227,13 +213,17 @@ export default function ReportsPage() {
                   <ul className="change-list">
                     {r.policy_changes.map((c, i) => (
                       <li key={`${c.at}-${i}`}>
-                        <span className="mono">
-                          {c.name} v{c.version}
-                        </span>{" "}
-                        {c.action}
-                        {c.author ? ` by ${c.author}` : ""}
-                        <span className="dim"> · {formatUtcDateTime(c.at)}</span>
-                        {c.note ? <span className="dim"> · {c.note}</span> : null}
+                        <time className="mono dim" dateTime={c.at}>
+                          {formatUtcDateTime(c.at)}
+                        </time>
+                        <span>
+                          <span className="mono">
+                            {c.name} v{c.version}
+                          </span>{" "}
+                          {c.action}
+                          {c.author ? ` by ${c.author}` : ""}
+                          {c.note ? <span className="dim">. {c.note}</span> : null}
+                        </span>
                       </li>
                     ))}
                   </ul>
