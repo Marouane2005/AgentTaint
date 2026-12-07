@@ -2,6 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockApi } from "@/test/mockApi";
 import { claimWithRetries, transactionIdFromSearch } from "./claim";
 
+vi.mock("@/lib/site", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/site")>()),
+  LICENSE_SERVER_URL: "https://license.example.test",
+}));
+
+
 afterEach(() => vi.unstubAllGlobals());
 
 const LICENSE = { key: "ATP1.payload.sig", lid: "lic_1", expires_at: "2027-01-10T00:00:00+00:00" };
@@ -38,7 +44,9 @@ describe("claimWithRetries", () => {
     expect(sleeps).toEqual([10, 20]);
     expect(waits).toEqual([1, 2]);
     expect(api).toHaveBeenCalledTimes(3);
-    expect(String(api.mock.calls[0][0])).toContain("transaction_id=txn_01hxyz1234567890");
+    expect(String(api.mock.calls[0][0])).toBe(
+      "https://license.example.test/api/v1/billing/license/claim?transaction_id=txn_01hxyz1234567890",
+    );
   });
 
   it("reports pending once the budget is spent", async () => {

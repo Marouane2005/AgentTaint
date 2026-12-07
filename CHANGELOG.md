@@ -4,6 +4,26 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 
 ## Unreleased
 
+### Changed: AgentTaint Pro is no longer part of this repository
+- The free edition has no dependency on any Pro package. `agenttaint-pro` was removed from
+  the dependencies of `agenttaint` and `agenttaint-api`, and nothing in the public packages
+  imports it. Free behaviour is unchanged; see [docs/editions.md](docs/editions.md).
+- Removed from the public packages: the Pro routes (`/api/v1/pro/*`, which now answer 404),
+  the license gate, the Paddle billing and license-claim routes (`/api/v1/billing/*`), the
+  `agenttaint license` command, the `packages/pro` license package and the Pro dashboard
+  pages. None of these were in a PyPI release.
+- New: `GET /api/v1/capabilities` reports the edition and the features a server offers; the
+  dashboard builds its menu from it. `GET /api/v1/license` remains for older dashboards and
+  always reports the free edition.
+- New: an explicit plugin mechanism (`AGENTTAINT_PLUGINS`). It is off by default, accepts
+  only known plugin ids, checks that the installed package really provides the module before
+  running any of its code, and never runs inside the MCP proxy.
+- Checkout on the pricing page now also requires `NEXT_PUBLIC_LICENSE_SERVER_URL`; the
+  public demo no longer runs billing.
+- Licensing note: the Pro code that was in this repository between 2026-12-06 and this
+  change was published under Apache-2.0, and those copies stay under that licence. AgentTaint
+  Pro is now developed and distributed separately under a commercial licence.
+
 ### Added
 - Trusted-value coverage (opt-in, `allow_trusted_authority` + `trusted_values` in the policy
   file): an authority argument whose exact value comes from the user's task, a TRUSTED_TOOL

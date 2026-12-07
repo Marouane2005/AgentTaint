@@ -12,13 +12,23 @@
 export const PADDLE_CLIENT_TOKEN = process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN || "";
 export const PADDLE_PRICE_ID = "pri_01m7r7zmmk1g29rp2y6t6px3mq";
 
-/** Live overlay. Only the exact string "true" opens Paddle; default is off. */
-export const PADDLE_CHECKOUT_ENABLED = process.env.NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED === "true";
+/**
+ * Origin of the separate AgentTaint license server that issues keys after checkout
+ * (e.g. https://license.example.com). This site never issues keys itself, so without
+ * it no checkout of any kind is offered: nobody can pay without receiving a key.
+ */
+export const LICENSE_SERVER_URL = (process.env.NEXT_PUBLIC_LICENSE_SERVER_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+/** Live overlay: the exact string "true" AND a license server. Default is off. */
+export const PADDLE_CHECKOUT_ENABLED =
+  process.env.NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED === "true" && LICENSE_SERVER_URL !== "";
 
 export const PRO_MAIL_SUBJECT = "AgentTaint Pro";
 
-/** Optional plain checkout link (e.g. a hosted checkout); used only without Paddle.js. */
-export const CHECKOUT_URL = process.env.NEXT_PUBLIC_CHECKOUT_URL || "";
+/** Optional plain checkout link, used only without Paddle.js and only with a license server. */
+export const CHECKOUT_URL = LICENSE_SERVER_URL ? process.env.NEXT_PUBLIC_CHECKOUT_URL || "" : "";
 
 export const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || "maroozi2018@gmail.com";
 

@@ -17,7 +17,6 @@ dependencies = [
   "agenttaint-mcp-proxy==1.0.0",
   "agenttaint-mock-email==1.0.0",
   "agenttaint-api==1.0.0",
-  "agenttaint-pro==1.0.0",
   "pyyaml>=6.0.2",
 ]
 

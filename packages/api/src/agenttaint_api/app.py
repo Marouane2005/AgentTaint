@@ -16,10 +16,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from agenttaint_api import demo as demo_mod
-from agenttaint_api.billing import router as billing_router
-from agenttaint_api.license import ProRequired, pro_required_handler
-from agenttaint_api.license import router as license_router
-from agenttaint_api.pro_api import router as pro_router
+from agenttaint_api import plugins as plugins_mod
 from agenttaint_api.ratelimit import SlidingWindowLimiter, client_address, rule_for
 from agenttaint_api.site import router as site_router
 from agenttaint_api.site import site_enabled
@@ -154,14 +151,9 @@ async def enforce_api_auth(request: Request, call_next):  # type: ignore[no-unty
     """When auth mode is required, gate every route except health."""
     path = request.url.path
     # Only the API is gated: the bundled static UI is public and asks for the
-    # token itself (it holds no data until the API answers).
-    # Billing routes are called by Paddle and by license clients, which hold no dashboard
-    # token; each one authenticates itself (webhook HMAC, signed key, admin token).
-    if (
-        not path.startswith("/api/")
-        or path == "/api/v1/health"
-        or path.startswith("/api/v1/billing/")
-    ):
+    # token itself (it holds no data until the API answers). Plugin routes live under
+    # /api/v1/pro and are gated like every other API route.
+    if not path.startswith("/api/") or path == "/api/v1/health":
         return await call_next(request)
     mode = _auth_mode()
     needs_auth = mode == "required" or (
@@ -585,10 +577,32 @@ def demo_custom(body: DemoCustomRun) -> dict[str, Any]:
 
 
 app.include_router(site_router)
-app.include_router(license_router)
-app.include_router(billing_router)
-app.include_router(pro_router)
-app.add_exception_handler(ProRequired, pro_required_handler)
+
+
+# --- Optional plugins (explicit opt-in; see plugins.py) ---------------------------
+
+PLUGINS = plugins_mod.load_plugins()
+plugins_mod.apply_to_app(app, PLUGINS)
+
+
+@app.get("/api/v1/capabilities")
+def capabilities() -> dict[str, Any]:
+    """Edition and features this server offers. The dashboard builds its menu from this."""
+    return plugins_mod.capabilities(PLUGINS)
+
+
+@app.get("/api/v1/license")
+def license_status() -> dict[str, Any]:
+    """Kept for older dashboards. The free edition holds no license and needs none."""
+    return {
+        "active": False,
+        "edition": "free",
+        "plan": None,
+        "features": [],
+        "expires_at": None,
+        "days_left": 0,
+        "reason": "free_edition",
+    }
 
 
 @app.get("/", include_in_schema=False, response_model=None)

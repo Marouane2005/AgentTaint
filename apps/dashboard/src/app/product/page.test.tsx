@@ -197,6 +197,7 @@ describe("Product page", () => {
   it("keeps Paddle checkout and the refund wording when the flag is true", async () => {
     vi.stubEnv("NEXT_PUBLIC_PADDLE_CLIENT_TOKEN", "live_test_token");
     vi.stubEnv("NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED", "true");
+    vi.stubEnv("NEXT_PUBLIC_LICENSE_SERVER_URL", "https://license.example.test");
     const open = vi.fn();
     window.Paddle = {
       Initialize: vi.fn(),
