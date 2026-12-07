@@ -27,7 +27,9 @@ SECRET_ASSIGNMENT = re.compile(
     rb"(AGENTTAINT_LICENSE_SIGNING_KEY|PADDLE_WEBHOOK_SECRET|PADDLE_API_KEY)"
     rb"""\s*["']?\s*[:=]\s*["']?[A-Za-z0-9+/_\-]{16,}"""
 )
-PRO_REQUIREMENT = re.compile(r"^Requires-Dist:\s*agenttaint[-_.]pro\b", re.IGNORECASE | re.MULTILINE)
+PRO_REQUIREMENT = re.compile(
+    r"^Requires-Dist:\s*agenttaint[-_.]pro\b", re.IGNORECASE | re.MULTILINE
+)
 TEXT_SUFFIXES = (".py", ".js", ".html", ".txt", ".json", ".css", ".toml", ".cfg", ".md", ".yaml")
 
 
