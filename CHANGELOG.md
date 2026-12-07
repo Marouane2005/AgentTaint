@@ -24,6 +24,31 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   change was published under Apache-2.0, and those copies stay under that licence. AgentTaint
   Pro is now developed and distributed separately under a commercial licence.
 
+### Security
+- Policy files and trust registries now reject unknown keys, with a "did you mean" hint
+  (for example `denylist_tool` or `defualt_risk`). Before, a misspelled rule was silently
+  ignored and the proxy started without it. Keys starting with `x-` are accepted for notes
+  and extensions. List entries must be non-empty strings: `denylist_tools: [null]` used to
+  become the tool name `"None"` and is now an error. A `version` other than `1` is rejected.
+- `agenttaint.yaml` reports unknown keys (such as `polcy:`, which dropped the policy file
+  silently) as warnings on stderr and as failed `agenttaint doctor` checks.
+  `AGENTTAINT_STRICT_CONFIG=1` makes them errors; a later release will make that the default.
+- Rate limiting no longer trusts client-supplied `X-Forwarded-For`, `CF-Connecting-IP` or
+  `True-Client-IP` headers, which let one client rotate addresses past the per-client limits.
+  By default the socket peer is the client. Behind reverse proxies set
+  `AGENTTAINT_TRUSTED_PROXY_HOPS` to their number (the public demo uses `1`), or name one
+  edge-set header with `AGENTTAINT_CLIENT_IP_HEADER`. See
+  [docs/operations.md](docs/operations.md#client-addresses-behind-a-proxy).
+
+### Upgrade notes
+- A custom policy file or trust registry with a misspelled or unsupported key now stops the
+  proxy at startup (fail closed). Run `agenttaint doctor` before upgrading; fix the key it
+  names, or rename it with an `x-` prefix if it is a note. Files written by `agenttaint init`
+  in 1.0.0 and the shipped presets load unchanged.
+- If you enabled rate limiting (`AGENTTAINT_RATE_LIMIT=on`) behind a reverse proxy, set
+  `AGENTTAINT_TRUSTED_PROXY_HOPS`; otherwise all clients share the proxy's address and one
+  per-client budget.
+
 ### Added
 - Trusted-value coverage (opt-in, `allow_trusted_authority` + `trusted_values` in the policy
   file): an authority argument whose exact value comes from the user's task, a TRUSTED_TOOL

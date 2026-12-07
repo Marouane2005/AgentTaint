@@ -86,6 +86,38 @@ class AgentTaintConfig:
     json_log: str = ""
     otel: bool = False
     otel_service_name: str = "agenttaint"
+    # Problems that do not stop the config from loading (for now): unknown keys.
+    warnings: list[str] = field(default_factory=list)
+
+
+# Keys agenttaint.yaml may hold, per section. Unknown keys are reported as warnings
+# (errors with AGENTTAINT_STRICT_CONFIG=1, and by default in a later release) so a typo
+# such as `polcy:` is visible instead of silently dropping the policy file.
+CONFIG_KEYS: dict[str, frozenset[str]] = {
+    "": frozenset(
+        {"version", "agent_id", "policy", "storage", "backend", "dashboard", "observability"}
+    ),
+    "policy": frozenset({"file", "trust_registry"}),
+    "storage": frozenset({"database_url", "security_database_url"}),
+    "backend": frozenset({"command"}),
+    "dashboard": frozenset({"host", "port", "auth"}),
+    "observability": frozenset({"json_log", "otel", "service_name"}),
+}
+STRICT_CONFIG_ENV = "AGENTTAINT_STRICT_CONFIG"
+
+
+def _unknown_key_problems(raw: dict[str, Any]) -> list[str]:
+    from agenttaint_core.keys import describe_unknown, unknown_keys
+
+    problems: list[str] = []
+    for section, allowed in CONFIG_KEYS.items():
+        mapping = raw if section == "" else raw.get(section)
+        if not isinstance(mapping, dict):
+            continue  # absent, or a type error reported by _section
+        keys = unknown_keys(mapping, allowed)
+        if keys:
+            problems.append(describe_unknown(keys, allowed, section or "agenttaint.yaml"))
+    return problems
 
 
 _TRUE = frozenset({"true", "yes", "on", "1"})
@@ -155,6 +187,9 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
         raise ConfigError(
             f"unsupported config version: {raw.get('version')!r}; this release reads `version: 1`"
         )
+    key_problems = _unknown_key_problems(raw)
+    if key_problems and os.environ.get(STRICT_CONFIG_ENV, "").strip().lower() in _TRUE:
+        raise ConfigError(f"{'; '.join(key_problems)} ({STRICT_CONFIG_ENV} is on)")
     data = _expand(raw)
     base = cfg_path.parent
     policy = _section(data, "policy", "file, trust_registry")
@@ -206,6 +241,7 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
         json_log=json_log,
         otel=_as_bool(observability.get("otel", False), "observability.otel"),
         otel_service_name=str(observability.get("service_name") or "agenttaint"),
+        warnings=key_problems,
     )
 
 

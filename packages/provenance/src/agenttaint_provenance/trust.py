@@ -7,7 +7,15 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from agenttaint_core.keys import check_keys
 from agenttaint_core.schemas import Origin, RiskTier
+
+# Every key a trust registry may hold; anything else is an error (``x-`` keys excepted),
+# so ``defualt_risk: HIGH`` cannot silently leave a tool at the default tier.
+REGISTRY_KEYS = frozenset({"version", "defaults", "tools", "internal_path_prefixes"})
+DEFAULTS_KEYS = frozenset({"result_origin", "default_risk"})
+TOOL_KEYS = frozenset({"integration_trust", "result_origin", "default_risk", "notes"})
+SUPPORTED_REGISTRY_VERSIONS = (1,)
 
 
 @dataclass(frozen=True)
@@ -54,6 +62,18 @@ def _mapping(value: Any, where: str) -> dict[str, Any]:
     return value
 
 
+def _keys(mapping: dict[str, Any], allowed: frozenset[str], where: str) -> None:
+    check_keys(mapping, allowed, f"trust registry: {where}")
+
+
+def _text(value: Any, where: str, key: str, default: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"trust registry: {where} {key} must be text, got {value!r}")
+    return value
+
+
 def _origin(value: Any, where: str) -> Origin:
     try:
         return Origin(value)
@@ -82,24 +102,41 @@ def load_trust_registry(path: str | Path) -> TrustRegistry:
     with no settings inherits ``defaults``.
     """
     raw = _mapping(yaml.safe_load(Path(path).read_text(encoding="utf-8")), "the file root")
+    _keys(raw, REGISTRY_KEYS, "the file root")
+    version = raw.get("version", 1)
+    if isinstance(version, bool) or version not in SUPPORTED_REGISTRY_VERSIONS:
+        raise ValueError(f"trust registry: unsupported version {version!r}; this release reads 1")
     defaults = _mapping(raw.get("defaults"), "defaults")
+    _keys(defaults, DEFAULTS_KEYS, "defaults")
     default_origin = _origin(defaults.get("result_origin", "UNTRUSTED_TOOL"), "defaults")
     default_risk = _risk(defaults.get("default_risk", "MEDIUM"), "defaults")
     tools: dict[str, ToolTrustEntry] = {}
     for name, cfg in _mapping(raw.get("tools"), "tools").items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"trust registry: tool names must be non-empty strings, got {name!r}")
         where = f"tools[{name!r}]"
         cfg = _mapping(cfg, where)
+        _keys(cfg, TOOL_KEYS, where)
         tools[name] = ToolTrustEntry(
             tool_name=name,
             result_origin=_origin(cfg.get("result_origin", default_origin), where),
             default_risk=_risk(cfg.get("default_risk", default_risk), where),
-            integration_trust=str(cfg.get("integration_trust", "UNKNOWN")),
-            notes=str(cfg.get("notes", "")),
+            integration_trust=_text(
+                cfg.get("integration_trust"), where, "integration_trust", "UNKNOWN"
+            ),
+            notes=_text(cfg.get("notes"), where, "notes", ""),
+        )
+    prefixes = raw.get("internal_path_prefixes") or []
+    if not isinstance(prefixes, list) or not all(
+        isinstance(p, str) and p.strip() for p in prefixes
+    ):
+        raise ValueError(
+            "trust registry: internal_path_prefixes must be a list of non-empty strings"
         )
     return TrustRegistry(
-        version=int(raw.get("version", 1)),
+        version=int(version),
         defaults_result_origin=default_origin,
         defaults_risk=default_risk,
         tools=tools,
-        internal_path_prefixes=[str(p) for p in raw.get("internal_path_prefixes") or []],
+        internal_path_prefixes=list(prefixes),
     )

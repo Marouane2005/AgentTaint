@@ -263,11 +263,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         checks.append((ok, label, fix))
 
     try:
-        cfg = _load(args)
+        cfg = _load(args, report_warnings=False)
     except ConfigError as exc:
         _err(str(exc), _config_fix(exc))
         return 1
     check(True, f"config loads: {cfg.path}")
+    for warning in cfg.warnings:
+        check(False, warning, "fix or remove the key (it is ignored)")
     for label, path in (("policy file", cfg.policy_file), ("trust registry", cfg.trust_registry)):
         check(
             path is not None and path.is_file(),
@@ -439,8 +441,13 @@ def cmd_demo(args: argparse.Namespace) -> int:
 # --- proxy ------------------------------------------------------------------------
 
 
-def _load(args: argparse.Namespace) -> AgentTaintConfig:
-    return load_config(args.config)
+def _load(args: argparse.Namespace, *, report_warnings: bool = True) -> AgentTaintConfig:
+    cfg = load_config(args.config)
+    if report_warnings:
+        for warning in cfg.warnings:
+            # stderr only: stdout carries the MCP protocol for `agenttaint proxy`.
+            print(f"agenttaint: warning: {warning}", file=sys.stderr)
+    return cfg
 
 
 def cmd_proxy(args: argparse.Namespace) -> int:
