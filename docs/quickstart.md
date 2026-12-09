@@ -38,6 +38,11 @@ bundled wheels instead: `pip install --no-index --find-links wheels agenttaint`
 GUI clients (Claude Desktop, Cursor) do not inherit your virtualenv's `PATH`.
 `agenttaint connect` therefore prints the absolute path of the installed script.
 
+Dify does not launch stdio servers. `agenttaint proxy --transport http` listens
+for streamable HTTP (`/mcp`) and SSE (`/sse`) while the protected server stays
+a stdio child. Loopback needs no extra token; any other address needs
+`AGENTTAINT_HTTP_TOKEN`. Details: [dify.md](dify.md).
+
 ## 2. Create a configuration
 
 ```bash

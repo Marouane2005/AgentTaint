@@ -65,6 +65,13 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 - GitHub issue templates, a code of conduct, and draft good-first-issue notes
   under `docs/good-first-issues/` (not opened as issues).
 - Social preview image at `docs/media/social-preview.png` (1280×640).
+- `agenttaint proxy --transport http` serves the same protocol proxy over
+  streamable HTTP (`/mcp`) and SSE (`/sse`) so a Dify workflow can connect.
+  The downstream server stays stdio. A non-loopback bind requires
+  `AGENTTAINT_HTTP_TOKEN`. See [docs/dify.md](docs/dify.md).
+- Scheduled workflow `.github/workflows/demo-keepalive.yml` GETs the public
+  demo's `/healthz` every 10 minutes so the free Render service is less likely
+  to sleep. It does not deploy anything.
 
 - Trusted-value coverage (opt-in, `allow_trusted_authority` + `trusted_values` in the policy
   file): an authority argument whose exact value comes from the user's task, a TRUSTED_TOOL

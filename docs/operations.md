@@ -43,6 +43,7 @@ with `--build-arg WITH_NODE=0` if you do not need it.
 | Container | Docker `HEALTHCHECK` built into the image (same endpoint) | `docker compose ps` shows `healthy` |
 | Postgres | `pg_isready` healthcheck in compose | `healthy` |
 | Proxy | Your MCP client lists the protected server's tools plus `agenttaint.preview` and `agenttaint.audit_summary` | tools listed |
+| HTTP proxy | `GET http://127.0.0.1:8091/healthz` while `agenttaint proxy --transport http` is running | `{"status": "ok"}` |
 | Approvals | `agenttaint approve --config agenttaint.yaml list` | exits 0 |
 
 `status: "degraded"` means the provenance or audit store is unreachable. The

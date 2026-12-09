@@ -62,7 +62,9 @@ that server exists the pricing page keeps the email/waitlist path.
   and [cron-job.org](https://cron-job.org/). Point either at
   `https://agenttaint-demo.onrender.com/healthz`. This repository does not create
   an account with either of them. A GitHub Actions schedule that `curl`s the same
-  URL is the same idea, using Actions minutes you already have.
+  URL is what [`.github/workflows/demo-keepalive.yml`](../.github/workflows/demo-keepalive.yml)
+  does every 10 minutes from the default branch. It only GETs `/healthz` (and
+  `/api/v1/health` if that path is not deployed yet).
 * Render's free Postgres expires 30 days after creation. Export the waitlist
   (`/admin/waitlist` → Export CSV) before then, and move to a paid or Neon
   database by setting `AGENTTAINT_SITE_DB_URL`.

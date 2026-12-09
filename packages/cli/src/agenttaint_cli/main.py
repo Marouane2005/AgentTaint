@@ -476,6 +476,47 @@ def cmd_proxy(args: argparse.Namespace) -> int:
         _err(str(exc), "pip install 'agenttaint[otel]', or set observability.otel: false")
         return 2
 
+    if args.transport == "http":
+        import asyncio
+        import sys
+
+        from agenttaint_mcp_proxy.http_transport import HttpBindError, run_http_proxy
+
+        backend = (
+            [sys.executable, "-m", "agenttaint_mock_email"]
+            if args.demo_backend
+            else cfg.backend_command
+        )
+        if not backend:
+            _err(
+                "backend.command is empty in the config",
+                "set it to the MCP server to protect, or pass --demo-backend for the mock inbox",
+            )
+            return 2
+        token = os.environ.get("AGENTTAINT_HTTP_TOKEN", "").strip() or None
+        try:
+            asyncio.run(
+                run_http_proxy(
+                    list(backend),
+                    host=args.host,
+                    port=args.port,
+                    token=token,
+                    trust_registry_path=cfg.trust_registry,
+                    policy_path=cfg.policy_file,
+                    database_url=cfg.database_url,
+                    security_database_url=cfg.security_database_url,
+                    agent_id=cfg.agent_id,
+                    observers=observers,
+                )
+            )
+        except HttpBindError as exc:
+            _err(
+                str(exc),
+                "bind to 127.0.0.1, or set AGENTTAINT_HTTP_TOKEN to a long random secret",
+            )
+            return 2
+        return 0
+
     if args.demo_backend:
         from agenttaint_mcp_proxy.server import create_proxy_with_mock_email
 
@@ -632,12 +673,29 @@ def build_parser(*, load_plugins: bool = False) -> argparse.ArgumentParser:
     )
     p_init.set_defaults(func=cmd_init)
 
-    p_proxy = sub.add_parser("proxy", help="Run the MCP proxy on stdio in front of a server")
+    p_proxy = sub.add_parser("proxy", help="Run the MCP proxy in front of a server")
     p_proxy.add_argument("--config", default=DEFAULT_CONFIG)
     p_proxy.add_argument(
         "--demo-backend",
         action="store_true",
         help="Protect the built-in mock email server instead of backend.command",
+    )
+    p_proxy.add_argument(
+        "--transport",
+        choices=["stdio", "http"],
+        default="stdio",
+        help="stdio for desktop clients; http (streamable HTTP and SSE) for Dify",
+    )
+    p_proxy.add_argument(
+        "--host",
+        default=os.environ.get("AGENTTAINT_HTTP_HOST", "127.0.0.1"),
+        help="Listen address (default 127.0.0.1; other hosts need AGENTTAINT_HTTP_TOKEN)",
+    )
+    p_proxy.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("AGENTTAINT_HTTP_PORT", "8091")),
+        help="HTTP listen port (default 8091)",
     )
     p_proxy.set_defaults(func=cmd_proxy)
 

@@ -1,0 +1,29 @@
+# Keep the free public demo from sleeping. Render's own health check does not
+# count as traffic. This job only GETs the liveness URL; it does not deploy,
+# write, or call any other host. It runs from the default branch on a public
+# repository, so it uses the minutes GitHub already gives that repository.
+name: Demo keepalive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Ping the public demo
+        run: |
+          curl --retry 6 --retry-all-errors --retry-delay 15 --max-time 40 \
+            -fsS "https://agenttaint-demo.onrender.com/healthz" \
+            || curl --retry 4 --retry-all-errors --retry-delay 15 --max-time 40 \
+              -fsS "https://agenttaint-demo.onrender.com/api/v1/health"

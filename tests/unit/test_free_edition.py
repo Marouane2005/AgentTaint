@@ -84,7 +84,8 @@ def _routes(client: TestClient) -> set[tuple[str, str]]:
 
 
 def test_api_surface_is_1_0_0_plus_edition_routes(client: TestClient) -> None:
-    assert _routes(client) == API_1_0_0 | EDITION_ROUTES
+    # /healthz is the liveness check added for the public demo. It is outside /api.
+    assert _routes(client) == API_1_0_0 | EDITION_ROUTES | {("GET", "/healthz")}
 
 
 def test_capabilities_report_free(client: TestClient) -> None:
