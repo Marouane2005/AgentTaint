@@ -40,6 +40,24 @@ def demo_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_health_reports_demo(demo_client: TestClient) -> None:
     body = demo_client.get("/api/v1/health").json()
     assert body["demo_mode"] is True and body["site_enabled"] is True
+    assert body["version"] == "1.0.1"
+
+
+def test_healthz_is_lightweight(demo_client: TestClient) -> None:
+    res = demo_client.get("/healthz")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok"}
+
+
+def test_healthz_open_when_auth_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agenttaint_api.app import app
+
+    monkeypatch.setenv("AGENTTAINT_API_AUTH", "required")
+    monkeypatch.setenv("AGENTTAINT_DASHBOARD_TOKEN", "c" * 32)
+    monkeypatch.delenv("AGENTTAINT_DEMO_MODE", raising=False)
+    client = TestClient(app)
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/api/v1/decisions").status_code == 401
 
 
 def test_root_redirects_to_product(demo_client: TestClient) -> None:
@@ -88,9 +106,15 @@ def test_demo_run_rate_limited(demo_client: TestClient) -> None:
 
 
 def test_waitlist_store_dedupe_and_admin(demo_client: TestClient) -> None:
-    ok = demo_client.post("/api/v1/waitlist", json={"email": "Alice@Example.com"})
+    ok = demo_client.post(
+        "/api/v1/waitlist",
+        json={"email": "Alice@Example.com", "protecting": "  MCP file server  "},
+    )
     assert ok.status_code == 200
-    again = demo_client.post("/api/v1/waitlist", json={"email": "alice@example.com"})
+    again = demo_client.post(
+        "/api/v1/waitlist",
+        json={"email": "alice@example.com", "protecting": "something else"},
+    )
     assert again.json() == ok.json()
     assert demo_client.post("/api/v1/waitlist", json={"email": "bad"}).status_code == 422
     bot = demo_client.post("/api/v1/waitlist", json={"email": "bot@example.com", "website": "x"})
@@ -100,13 +124,32 @@ def test_waitlist_store_dedupe_and_admin(demo_client: TestClient) -> None:
     assert wrong.status_code == 401
     listed = demo_client.get("/api/v1/admin/waitlist", headers={"X-AgentTaint-Admin": ADMIN})
     assert listed.json()["count"] == 1
-    assert listed.json()["entries"][0]["email"] == "alice@example.com"
-    assert listed.json()["entries"][0]["plan"] == "hosted-support"
+    row = listed.json()["entries"][0]
+    assert row["email"] == "alice@example.com"
+    assert row["plan"] == "hosted-support"
+    assert row["protecting"] == "MCP file server"
     csv = demo_client.get(
         "/api/v1/admin/waitlist?format=csv", headers={"X-AgentTaint-Admin": ADMIN}
     )
     assert csv.headers["content-type"].startswith("text/csv")
     assert "alice@example.com" in csv.text
+    assert "MCP file server" in csv.text
+    assert "protecting" in csv.text.splitlines()[0]
+
+
+def test_waitlist_protecting_optional_and_bounded(demo_client: TestClient) -> None:
+    blank = demo_client.post(
+        "/api/v1/waitlist", json={"email": "bob@example.com", "protecting": "   "}
+    )
+    assert blank.status_code == 200
+    too_long = demo_client.post(
+        "/api/v1/waitlist",
+        json={"email": "long@example.com", "protecting": "x" * 201},
+    )
+    assert too_long.status_code == 422
+    listed = demo_client.get("/api/v1/admin/waitlist", headers={"X-AgentTaint-Admin": ADMIN})
+    assert listed.json()["count"] == 1
+    assert listed.json()["entries"][0]["protecting"] is None
 
 
 def test_waitlist_rate_limited(demo_client: TestClient) -> None:
@@ -133,6 +176,45 @@ def test_site_disabled_outside_demo(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENTTAINT_API_AUTH", "off")
     client = TestClient(app)
     assert client.post("/api/v1/waitlist", json={"email": "a@example.com"}).status_code == 404
+
+
+def test_waitlist_adds_protecting_column_on_existing_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agenttaint_api import app as appmod
+    from agenttaint_api import site
+    from sqlalchemy import create_engine, text
+
+    db = tmp_path / "old.db"
+    old = create_engine(f"sqlite+pysqlite:///{db}", future=True)
+    with old.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE agenttaint_waitlist ("
+                "id INTEGER PRIMARY KEY, email VARCHAR(254) UNIQUE NOT NULL, "
+                "plan VARCHAR(32) NOT NULL, source VARCHAR(64) NOT NULL, "
+                "created_at DATETIME NOT NULL)"
+            )
+        )
+    old.dispose()
+    monkeypatch.setenv("AGENTTAINT_DEMO_MODE", "1")
+    monkeypatch.setenv("AGENTTAINT_API_AUTH", "off")
+    monkeypatch.setenv("AGENTTAINT_SITE_DB_URL", f"sqlite+pysqlite:///{db}")
+    monkeypatch.setenv("AGENTTAINT_ADMIN_TOKEN", ADMIN)
+    site.reset_engine_for_tests()
+    appmod.LIMITER.reset()
+    try:
+        with TestClient(appmod.app) as client:
+            res = client.post(
+                "/api/v1/waitlist",
+                json={"email": "old@example.com", "protecting": "an internal API"},
+            )
+            assert res.status_code == 200, res.text
+            listed = client.get("/api/v1/admin/waitlist", headers={"X-AgentTaint-Admin": ADMIN})
+            assert listed.json()["entries"][0]["protecting"] == "an internal API"
+    finally:
+        site.reset_engine_for_tests()
+        appmod.LIMITER.reset()
 
 
 def test_normalize_provider_postgres_url() -> None:

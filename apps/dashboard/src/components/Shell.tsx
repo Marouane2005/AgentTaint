@@ -86,6 +86,7 @@ const SITE_PREFIXES = [
   "/terms",
   "/privacy",
   "/refunds",
+  "/challenge",
 ];
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -126,7 +127,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </span>
         ) : (
           <span className="research-chip" title="Synthetic + adversarial evidence only">
-            AgentTaint 1.0
+            AgentTaint 1.0.1
           </span>
         )}
       </header>

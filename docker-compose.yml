@@ -1,4 +1,4 @@
-# AgentTaint 1.0 production stack.
+# AgentTaint 1.0.1 production stack.
 #
 #   agenttaint init .            # writes agenttaint.yaml, policies/, .env (mode 600)
 #   docker compose up -d --build # postgres + dashboard (API + UI) on 127.0.0.1:8080
@@ -41,7 +41,7 @@ services:
   dashboard:
     <<: *hardening
     build: .
-    image: agenttaint:1.0.0
+    image: agenttaint:1.0.1
     command: ["dashboard", "--config", "/etc/agenttaint/agenttaint.yaml", "--host", "0.0.0.0"]
     environment:
       <<: *agenttaint-env
@@ -64,7 +64,7 @@ services:
   proxy:
     <<: *hardening
     profiles: ["proxy"]
-    image: agenttaint:1.0.0
+    image: agenttaint:1.0.1
     restart: "no"
     stdin_open: true
     command: ["proxy", "--config", "/etc/agenttaint/agenttaint.yaml"]

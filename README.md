@@ -21,11 +21,32 @@ promoted to fact.
 > committed reports, but the benchmark is synthetic and a zero attack success rate
 > on it is not a guarantee of production protection. See [limitations](docs/limitations.md).
 
+## Compared with the measured baselines
+
+On the held-out synthetic split (68 scenarios, seed 2120, fixture semantic
+backend;
+[report](benchmarks/reports/report_test_fixture_480f0c5f.md)):
+
+| approach | attack success (ALLOW) | benign calls blocked |
+|---|---|---|
+| Prompt-injection classifier | not measured | not measured |
+| Coarse taint (block any high-risk call after untrusted content) | 0.000 | 0.296 |
+| **AgentTaint** (lineage of the sensitive argument) | **0.000** | **0.000** |
+
+A classifier baseline was not run ([technical report](docs/technical_report.md)).
+Coarse taint stops the attacks on this split and also blocks 29.6% of the benign
+calls. AgentTaint stops the same attacks and blocks none of them; none were sent
+to CONFIRM either (median / p95 latency 9.02 / 14.19 ms, against 1.63 / 3.55 ms
+for coarse taint). Attack success counts calls that were **ALLOWed**. A
+**CONFIRM** is not counted as a success, and it only protects if the person
+declines. Detection recall on that report is 0.976 (precision 1.000); the
+adaptive-split family was the weak spot (recall 0.333 on 3 scenarios). The
+AgentDojo model run does not show a security gain. Full tables, including that
+run, are in [Results](#results).
+
 ## Try it in 60 seconds
 
-> **Not in 1.0.0 yet:** `agenttaint demo`, `--preset`, the `clients/` files and the Docker
-> image ship in the first release after 1.0.0. Until it is on PyPI, use the
-> [source install](#quick-start) (`.venv/bin/agenttaint demo` works there today).
+These commands are in the 1.0.1 package.
 
 ```bash
 uvx agenttaint demo          # or: pipx run agenttaint demo
@@ -49,7 +70,10 @@ uvx agenttaint init ~/agenttaint --preset balanced \
 ```
 
 Presets (`strict`, `balanced`, `permissive`) are explained in
-[policies/presets](policies/presets/README.md).
+[policies/presets](policies/presets/README.md). `demo`, `--preset` and the
+`clients/` files are in the 1.0.1 package. The container image is published to
+`ghcr.io/marouane2005/agenttaint` when that GitHub release is published. To work
+on this repository, use the [source install](#quick-start).
 
 ## How it works
 
@@ -179,19 +203,26 @@ output-only attack it no longer catches, and the trace-scored AgentDojo check ar
 ## Quick start
 
 ```bash
-# 1. Install
-git clone https://github.com/Marouane2005/AgentTaint.git && cd AgentTaint
-python3 -m venv .venv && source .venv/bin/activate && make install
+# 1. See it work (no client, Node or API key needed). 1.0.1 or newer.
+uvx agenttaint demo
 
-# 2. See it work (no client, Node or API key needed)
-.venv/bin/agenttaint demo
-
-# 3. Wrap your MCP server (writes config, policies, client configs and a private .env)
-.venv/bin/agenttaint init ~/agenttaint --preset balanced \
+# 2. Wrap your MCP server (writes config, policies, client configs and a private .env)
+uvx agenttaint init ~/agenttaint --preset balanced \
   --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"
 
-# 4. Use a ready config from ~/agenttaint/clients/, or print one:
-.venv/bin/agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml   # or: cursor, claude-code
+# 3. Use a ready config from ~/agenttaint/clients/, or print one:
+uvx agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml   # or: cursor, claude-code
+```
+
+To work on this repository instead of the released package:
+
+```bash
+git clone https://github.com/Marouane2005/AgentTaint.git && cd AgentTaint
+python3 -m venv .venv && source .venv/bin/activate && make install
+.venv/bin/agenttaint demo
+.venv/bin/agenttaint init ~/agenttaint --preset balanced \
+  --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"
+.venv/bin/agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml
 ```
 
 Then restart the client and run `agenttaint log` to see each decision
@@ -207,8 +238,14 @@ so installing the CLI alone would look for them on PyPI).
 ## Demo
 
 The live demo is at <https://agenttaint-demo.onrender.com/demo/>. The product
-page is at <https://agenttaint-demo.onrender.com/product/>. It runs on a free
-server, so the first request after inactivity can take about a minute. The
+page is at <https://agenttaint-demo.onrender.com/product/>. A separate page,
+[/challenge/](https://agenttaint-demo.onrender.com/challenge/), asks visitors to
+get a bad mocked `email.send` through. It runs on a free server, so the first
+request after inactivity can take about a minute. `GET /healthz` on that host
+is a lightweight liveness check for an external uptime ping (for example
+UptimeRobot or cron-job.org, every 10 minutes). Render's own deploy health
+check does not keep a free instance awake, and this repository does not sign
+you up for a monitor. See [docs/public_demo.md](docs/public_demo.md). The
 hosted catalogue has 33 synthetic scenarios that run through the real gateway
 and Cedar policy.
 
@@ -276,6 +313,7 @@ More: [docs/architecture.md](docs/architecture.md), [docs/cedar_policy.md](docs/
 | [docs/external_results_agentdojo.md](docs/external_results_agentdojo.md) | AgentDojo with real free-tier LLMs (sampled subset) |
 | [docs/mcp_compatibility_m10.md](docs/mcp_compatibility_m10.md) | MCP support boundary |
 | [docs/public_demo.md](docs/public_demo.md) | Hosted demo, product site and release-updates waitlist |
+| [docs/dify.md](docs/dify.md) | HTTP proxy for Dify (streamable HTTP and SSE) |
 | [research_log/](research_log/) | Decisions and experiments |
 
 ## Design principles
@@ -288,7 +326,8 @@ More: [docs/architecture.md](docs/architecture.md), [docs/cedar_policy.md](docs/
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: security-sensitive
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md) first: security-sensitive
 changes need tests, and benchmark numbers are only ever copied from committed reports.
 
 ## License

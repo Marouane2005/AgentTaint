@@ -12,6 +12,7 @@ services:
       pip install -r deploy/render-requirements.txt &&
       cd apps/dashboard && npm ci --no-audit --no-fund && npm run build:static
     startCommand: python -m agenttaint_api
+    # Deploy check. This does not keep a free instance awake; see docs/public_demo.md.
     healthCheckPath: /api/v1/health
     envVars:
       - key: PYTHON_VERSION

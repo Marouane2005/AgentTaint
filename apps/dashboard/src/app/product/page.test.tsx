@@ -44,7 +44,7 @@ describe("Product page", () => {
     );
   });
 
-  it("shows the PyPI install command, 1.0.0 badge, doctor check, and proxy config", async () => {
+  it("shows the PyPI install command, 1.0.1 badge, doctor check, and proxy config", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     render(<ProductPage />);
@@ -58,9 +58,9 @@ describe("Product page", () => {
     const section = document.getElementById("install");
     expect(section).not.toBeNull();
     expect(section?.textContent).toContain("pip install agenttaint");
-    expect(section?.textContent).toContain("1.0.0");
+    expect(section?.textContent).toContain("1.0.1");
     expect(section?.textContent).toContain(
-      'agenttaint init ~/agenttaint --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"',
+      'agenttaint init ~/agenttaint --preset balanced --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"',
     );
     expect(section?.textContent).toContain(
       "agenttaint doctor --config ~/agenttaint/agenttaint.yaml",
@@ -94,7 +94,7 @@ describe("Product page", () => {
     expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining('"files-protected"'));
   });
 
-  it("covers the features merged since 1.0.0 and how to get them before the next release", () => {
+  it("covers the 1.0.1 features and how to install them", () => {
     render(<ProductPage />);
     const features = within(document.getElementById("features") as HTMLElement);
     for (const title of [
@@ -112,7 +112,8 @@ describe("Product page", () => {
     expect(source.textContent).toContain("make install");
     expect(source.textContent).toContain("agenttaint demo");
     expect(source.textContent).toContain("--preset balanced");
-    expect(source.textContent).toContain("After the next release");
+    expect(source.textContent).toContain("uvx agenttaint demo");
+    expect(source.textContent).toContain("Work on this repository");
     const explain = document.getElementById("explain") as HTMLElement;
     expect(explain.textContent).toContain("rule block-inferred-untrusted-influence");
     expect(explain.textContent).toContain("agenttaint report");

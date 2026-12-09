@@ -2,7 +2,8 @@
 
 Enabled when ``AGENTTAINT_DEMO_MODE=1`` or ``AGENTTAINT_SITE_DB_URL`` is set.
 Emails are stored in ``AGENTTAINT_SITE_DB_URL`` (Postgres in the hosted demo).
-Only the email, a timestamp and the signup source are kept: no IP addresses.
+The email, a timestamp, the signup source and an optional short answer
+("What are you protecting?") are kept. No IP addresses.
 The admin list needs ``X-AgentTaint-Admin: $AGENTTAINT_ADMIN_TOKEN``.
 """
 
@@ -21,7 +22,7 @@ from agenttaint_core.crypto import constant_time_equals
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, Integer, String, create_engine, select
+from sqlalchemy import DateTime, Integer, String, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -43,6 +44,7 @@ class WaitlistEntry(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True, nullable=False)
     plan: Mapped[str] = mapped_column(String(32), nullable=False, default="hosted-support")
     source: Mapped[str] = mapped_column(String(64), nullable=False, default="landing")
+    protecting: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
@@ -80,7 +82,22 @@ def engine() -> Engine:
         if _ENGINE is None:
             _ENGINE = create_engine(_db_url(), pool_pre_ping=True, future=True)
             Base.metadata.create_all(_ENGINE)
+            _ensure_protecting_column(_ENGINE)
         return _ENGINE
+
+
+def _ensure_protecting_column(eng: Engine) -> None:
+    """Add the optional answer column on databases created before 1.0.1."""
+    names = {col["name"] for col in inspect(eng).get_columns(WaitlistEntry.__tablename__)}
+    if "protecting" in names:
+        return
+    with eng.begin() as conn:
+        conn.execute(text("ALTER TABLE agenttaint_waitlist ADD COLUMN protecting VARCHAR(200)"))
+
+
+def clean_protecting(value: str) -> str | None:
+    text_value = " ".join(value.split())
+    return text_value[:200] or None
 
 
 def reset_engine_for_tests() -> None:
@@ -94,6 +111,8 @@ def reset_engine_for_tests() -> None:
 class WaitlistSignup(BaseModel):
     email: str = Field(max_length=254)
     source: str = Field(default="landing", max_length=64)
+    # Optional. Empty means the visitor skipped the question.
+    protecting: str = Field(default="", max_length=200)
     # Honeypot: real visitors never see or fill this field.
     website: str = Field(default="", max_length=200)
 
@@ -122,7 +141,14 @@ def join_waitlist(body: WaitlistSignup) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="Please enter a valid email address.")
     source = re.sub(r"[^a-z0-9_-]", "", body.source.lower())[:64] or "landing"
     with Session(engine()) as session:
-        session.add(WaitlistEntry(email=email, source=source, created_at=datetime.now(UTC)))
+        session.add(
+            WaitlistEntry(
+                email=email,
+                source=source,
+                protecting=clean_protecting(body.protecting),
+                created_at=datetime.now(UTC),
+            )
+        )
         try:
             session.commit()
         except IntegrityError:
@@ -152,13 +178,16 @@ def list_waitlist(
                 "email": r.email,
                 "plan": r.plan,
                 "source": r.source,
+                "protecting": r.protecting,
                 "created_at": r.created_at.isoformat(),
             }
             for r in rows
         ]
     if format == "csv":
         buf = io.StringIO()
-        writer = csv.DictWriter(buf, fieldnames=["email", "plan", "source", "created_at"])
+        writer = csv.DictWriter(
+            buf, fieldnames=["email", "plan", "source", "protecting", "created_at"]
+        )
         writer.writeheader()
         writer.writerows(entries)
         return PlainTextResponse(

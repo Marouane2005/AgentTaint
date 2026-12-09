@@ -1,6 +1,6 @@
 [project]
 name = "agenttaint-workspace"
-version = "1.0.0"
+version = "1.0.1"
 description = "Evidence-based information-flow enforcement for AI agents and MCP systems"
 readme = "README.md"
 license = "Apache-2.0"

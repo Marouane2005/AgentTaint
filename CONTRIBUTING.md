@@ -2,6 +2,10 @@
 
 ## Principles
 
+Read [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before participating. Bug reports and
+feature requests use the templates in `.github/ISSUE_TEMPLATE/`. Vulnerability
+reports stay private: see [SECURITY.md](SECURITY.md).
+
 1. Prefer correctness and tests over feature volume.
 2. Never invent benchmark numbers or citations.
 3. Do not upgrade INFERRED provenance to KNOWN.

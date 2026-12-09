@@ -5,7 +5,7 @@ export const metadata = { title: "AgentTaint · Privacy Policy" };
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="5 December 2026">
+    <LegalPage title="Privacy Policy" updated="9 December 2026">
       <p>
         This policy explains what personal data the AgentTaint website, demo and the optional
         AgentTaint Pro subscription collect, and why. The data controller is {SELLER}, {SELLER_COUNTRY} (
@@ -14,9 +14,10 @@ export default function PrivacyPage() {
       <h2>What we collect</h2>
       <ul>
         <li>
-          <strong>Waitlist:</strong> the email address you submit, the signup time and which form
-          you used. Used only to tell you about AgentTaint releases and when AgentTaint Pro
-          checkout is available. Kept until you ask us to delete it.
+          <strong>Waitlist:</strong> the email address you submit, the signup time, which form
+          you used, and your answer to &quot;What are you protecting?&quot; if you choose to give
+          one. Used only to tell you about AgentTaint releases and when AgentTaint Pro checkout
+          is available. Kept until you ask us to delete it.
         </li>
         <li>
           <strong>Purchases:</strong> Paddle, our merchant of record, collects your name, email,

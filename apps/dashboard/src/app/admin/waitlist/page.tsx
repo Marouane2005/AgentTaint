@@ -93,6 +93,7 @@ export default function WaitlistAdminPage() {
                     <th>Email</th>
                     <th>Plan</th>
                     <th>Source</th>
+                    <th>Protecting</th>
                     <th>Joined (UTC)</th>
                   </tr>
                 </thead>
@@ -102,6 +103,7 @@ export default function WaitlistAdminPage() {
                       <td className="mono">{e.email}</td>
                       <td>{e.plan}</td>
                       <td>{e.source}</td>
+                      <td>{e.protecting || "—"}</td>
                       <td className="mono">{e.created_at.replace("T", " ").slice(0, 19)}</td>
                     </tr>
                   ))}

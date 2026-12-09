@@ -30,7 +30,7 @@ SDK version, or optional capability.
 | Prompts | **Not proxied** | — |
 | Sampling / roots / elicitation | **Not claimed** | — |
 | Cancellation | Partial | Pre-forward cancel check; mid-flight backend may complete |
-| Streamable HTTP / SSE transports | **Untested** | Stdio only in CI |
+| Streamable HTTP / SSE (upstream) | Supported / tested | `agenttaint proxy --transport http`; downstream server stays stdio. See [docs/dify.md](dify.md) |
 | Multi-process stdio client↔proxy↔server | Supported / tested | `test_m10_multiprocess_proxy.py` |
 
 ## `_agenttaint` metadata object
