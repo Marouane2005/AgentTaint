@@ -198,9 +198,9 @@ export default function PricingPage() {
             <div>
               <dt>How do I get my key?</dt>
               <dd>
-                After checkout you land on a page that shows the key once, with the command to
-                activate it. No email is sent, so copy it then. Lost it? Write to{" "}
-                <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a> with your Paddle receipt.
+                AgentTaint Pro is arranged by email for now. Write to{" "}
+                <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a> and we will reply with how
+                to get your key and the command to activate it.
               </dd>
             </div>
           </dl>
