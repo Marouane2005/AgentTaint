@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# AgentTaint 1.0 production image (built from source).
+# AgentTaint production image (built from source).
 # One image, two roles:
 #   agenttaint dashboard   control-plane API + dashboard UI on :8080
 #   agenttaint proxy       MCP proxy on stdio in front of your MCP server

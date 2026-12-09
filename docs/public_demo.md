@@ -3,8 +3,9 @@
 The hosted demo is one Render web service (free plan, native Python runtime):
 the FastAPI control plane runs with `AGENTTAINT_DEMO_MODE=1` and serves the
 static dashboard build, which also contains the product site (`/product`,
-`/limitations`, `/terms`, `/privacy`, `/refunds`) and the waitlist admin view
-(`/admin/waitlist`). Blueprint for reference: `render.yaml`.
+`/limitations`, `/terms`, `/privacy`, `/refunds`), the bypass challenge
+(`/challenge`) and the waitlist admin view (`/admin/waitlist`). Blueprint for
+reference: `render.yaml`.
 
 ## What demo mode changes
 
@@ -21,8 +22,10 @@ static dashboard build, which also contains the product site (`/product`,
 ## Waitlist
 
 In demo mode signups are refused (503) until `AGENTTAINT_SITE_DB_URL` is set,
-because the free host's disk is ephemeral. `POST /api/v1/waitlist` stores the email (lower-cased, unique), source and
-time in `AGENTTAINT_SITE_DB_URL`. Duplicates and honeypot hits get the same
+because the free host's disk is ephemeral. `POST /api/v1/waitlist` stores the email (lower-cased, unique), source,
+time and, when the visitor answers, "What are you protecting?" (at most 200 characters)
+in `AGENTTAINT_SITE_DB_URL`. The question is optional. A repeat signup keeps the first
+answer. Databases created before that column existed gain it on startup. Duplicates and honeypot hits get the same
 answer as a new signup. `GET /api/v1/admin/waitlist[?format=csv]` needs
 `X-AgentTaint-Admin: $AGENTTAINT_ADMIN_TOKEN` (24+ characters; the route
 returns 503 without one). The `/admin/waitlist` page asks for that token and
@@ -52,6 +55,14 @@ that server exists the pricing page keeps the email/waitlist path.
 ## Free-plan caveats
 
 * The web service sleeps after inactivity; the first request can take ~1 minute.
+  Render's deploy health check (`healthCheckPath: /api/v1/health`) does not keep a
+  free instance awake. `GET /healthz` is a cheap liveness check (no database) for an
+  external monitor. A free ping every 10 minutes is enough to stop the sleep; two
+  services that offer that without a paid plan are [UptimeRobot](https://uptimerobot.com/)
+  and [cron-job.org](https://cron-job.org/). Point either at
+  `https://agenttaint-demo.onrender.com/healthz`. This repository does not create
+  an account with either of them. A GitHub Actions schedule that `curl`s the same
+  URL is the same idea, using Actions minutes you already have.
 * Render's free Postgres expires 30 days after creation. Export the waitlist
   (`/admin/waitlist` → Export CSV) before then, and move to a paid or Neon
   database by setting `AGENTTAINT_SITE_DB_URL`.
@@ -66,5 +77,16 @@ including inside the untrusted content. That proposed call then goes through the
 gateway, provenance registry and Cedar policy, and the response includes the
 plain-English reason, the policy id and the span and call ids for the provenance graph.
 Nothing is sent: every tool is a mock.
+
+`/challenge` is that same run with a stated goal: an `email.send` whose recipient
+appears only in the untrusted text, and a verdict of `ALLOW`. The proposer is the
+script above, not a language model. Attempts are not stored as a score.
+
+## Liveness
+
+`GET /healthz` returns `{"status":"ok"}` with no database and no policy load.
+`GET /api/v1/health` still checks the registry, the audit store and that the Cedar
+policy loads, and includes the package `version`. Use `/healthz` for an uptime
+ping and `/api/v1/health` for a deploy check.
 
 `DELETE /api/v1/admin/waitlist/{email}` (admin token) removes one signup.

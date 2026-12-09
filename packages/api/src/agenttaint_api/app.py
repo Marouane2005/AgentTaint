@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from agenttaint_api import __version__
 from agenttaint_api import demo as demo_mod
 from agenttaint_api import plugins as plugins_mod
 from agenttaint_api.ratelimit import SlidingWindowLimiter, client_address, rule_for
@@ -89,7 +90,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="AgentTaint Control Plane",
-    version="1.0.0",
+    version="1.0.1",
     description=(
         "Read-only + demo-seed API over real provenance/audit stores. "
         "Does not bypass the MCP SecurityGateway. Local-trust by default; "
@@ -178,6 +179,17 @@ def _policy_engine_ok() -> bool:
     return True
 
 
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    """Liveness only. Does not touch the database, so an uptime ping stays cheap.
+
+    A free Render service still sleeps after inactivity: this route answers only
+    while the process is awake. Point an external monitor at it; Render's deploy
+    health check does not keep a free instance awake.
+    """
+    return {"status": "ok"}
+
+
 @app.get("/api/v1/health")
 def health() -> dict[str, Any]:
     state = get_state()
@@ -197,6 +209,7 @@ def health() -> dict[str, Any]:
     status = "ok" if registry_ok and audit_ok and policy_ok else "degraded"
     return {
         "status": status,
+        "version": __version__,
         "registry_ok": registry_ok,
         "audit_ok": audit_ok,
         "policy_ok": policy_ok,

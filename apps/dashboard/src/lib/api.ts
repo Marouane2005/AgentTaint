@@ -324,11 +324,16 @@ export function runDemoCustom(instruction: string, content: string) {
   });
 }
 
-export async function joinWaitlist(email: string, website: string, source = "landing") {
+export async function joinWaitlist(
+  email: string,
+  website: string,
+  source = "landing",
+  protecting = "",
+) {
   const res = await fetch("/api/v1/waitlist", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ email, website, source }),
+    body: JSON.stringify({ email, website, source, protecting }),
   });
   const data = (await res.json().catch(() => ({}))) as { message?: string; detail?: unknown };
   if (!res.ok) {
@@ -339,7 +344,13 @@ export async function joinWaitlist(email: string, website: string, source = "lan
   return data.message || "Thanks, you're on the list.";
 }
 
-export type WaitlistEntry = { email: string; plan: string; source: string; created_at: string };
+export type WaitlistEntry = {
+  email: string;
+  plan: string;
+  source: string;
+  protecting?: string | null;
+  created_at: string;
+};
 
 /** Admin token is typed by the operator and kept in component memory only. */
 export function fetchWaitlist(adminToken: string) {

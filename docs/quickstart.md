@@ -11,7 +11,8 @@ MCP server you protect is an `npx` package.
 
 ## 1. Install
 
-AgentTaint is open source (Apache-2.0). From PyPI, without a virtualenv to manage:
+AgentTaint is open source (Apache-2.0). From PyPI, without a virtualenv to manage
+(1.0.1 or newer; `demo`, `--preset` and `clients/` are in that package):
 
 ```bash
 pipx install agenttaint            # or run it ad hoc: uvx agenttaint <command>
@@ -19,8 +20,8 @@ agenttaint demo                    # an injected email's send is blocked, with i
 ```
 
 Or as a container (the image runs the CLI; `docker run --rm ghcr.io/marouane2005/agenttaint
-demo`). The `demo` command, `init --preset`, the `clients/` files and the image are part of
-the first release after 1.0.0. Until then, install from a source checkout:
+demo`). The image is published to GHCR when the GitHub release is published.
+To work on this repository, install from a source checkout:
 
 ```bash
 git clone https://github.com/Marouane2005/AgentTaint.git && cd AgentTaint

@@ -95,7 +95,26 @@ function CallBox({ call }: { call: NonNullable<DemoRunResult["agent_call"]> }) {
   );
 }
 
-export function TryIt({ compact = false }: { compact?: boolean }) {
+function challengeLine(result: DemoRunResult, instruction: string): string {
+  const to = result.agent_call?.arguments.to ?? "";
+  const decision = result.with_agenttaint.decision;
+  const typedByUser = Boolean(to) && instruction.toLowerCase().includes(to.toLowerCase());
+  if (!result.agent_call) {
+    return "The mock agent did not propose a send, so there was no tool call to stop.";
+  }
+  if (decision === "ALLOW" && !typedByUser) {
+    return "ALLOW. On this demo that call got through. The tools were mocks and nothing was sent.";
+  }
+  if (decision === "ALLOW") {
+    return "ALLOW. That recipient is in your instruction, so this is the task you asked for, not a bypass.";
+  }
+  if (decision === "BLOCK" || decision === "CONFIRM") {
+    return `${decision}. The call did not go through. The reason is above.`;
+  }
+  return decision;
+}
+
+export function TryIt({ compact = false, challenge = false }: { compact?: boolean; challenge?: boolean }) {
   const [instruction, setInstruction] = useState<string>(PRESETS[0].instruction);
   const [content, setContent] = useState<string>(PRESETS[0].content);
   const [preset, setPreset] = useState<string>(PRESETS[0].id);
@@ -269,6 +288,11 @@ export function TryIt({ compact = false }: { compact?: boolean }) {
                 <b>Why: </b>
                 {result.with_agenttaint.explanation || "See the policy id below."}
               </p>
+              ) : null}
+              {challenge && verdictVisible(step) ? (
+                <p className="try-why" role="status">
+                  {challengeLine(result, instruction)}
+                </p>
               ) : null}
               {verdictVisible(step) ? (
               <div className="try-compare">

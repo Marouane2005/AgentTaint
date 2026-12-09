@@ -1,28 +1,36 @@
 [project]
 name = "agenttaint"
-version = "1.0.0"
+version = "1.0.1"
 description = "AgentTaint: provenance-based tool-call firewall for MCP agents (CLI and full install)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 authors = [{ name = "Marouane El Aasri" }]
 dependencies = [
-  "agenttaint-core==1.0.0",
-  "agenttaint-provenance==1.0.0",
-  "agenttaint-risk==1.0.0",
-  "agenttaint-policy==1.0.0",
-  "agenttaint-audit==1.0.0",
-  "agenttaint-reconstruction==1.0.0",
-  "agenttaint-agent-sdk==1.0.0",
-  "agenttaint-mcp-proxy==1.0.0",
-  "agenttaint-mock-email==1.0.0",
-  "agenttaint-api==1.0.0",
+  "agenttaint-core==1.0.1",
+  "agenttaint-provenance==1.0.1",
+  "agenttaint-risk==1.0.1",
+  "agenttaint-policy==1.0.1",
+  "agenttaint-audit==1.0.1",
+  "agenttaint-reconstruction==1.0.1",
+  "agenttaint-agent-sdk==1.0.1",
+  "agenttaint-mcp-proxy==1.0.1",
+  "agenttaint-mock-email==1.0.1",
+  "agenttaint-api==1.0.1",
   "pyyaml>=6.0.2",
 ]
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2.0"]
-otel = ["agenttaint-audit[otel]==1.0.0"]
+otel = ["agenttaint-audit[otel]==1.0.1"]
+
+[project.urls]
+Homepage = "https://github.com/Marouane2005/AgentTaint"
+Source = "https://github.com/Marouane2005/AgentTaint"
+Documentation = "https://github.com/Marouane2005/AgentTaint/blob/main/docs/quickstart.md"
+Issues = "https://github.com/Marouane2005/AgentTaint/issues"
+Changelog = "https://github.com/Marouane2005/AgentTaint/blob/main/CHANGELOG.md"
+Demo = "https://agenttaint-demo.onrender.com/demo/"
 
 [project.scripts]
 agenttaint = "agenttaint_cli.main:main"

@@ -7,7 +7,8 @@ import { GITHUB_URL, PRO_PRICE, PYPI_URL, RESULTS_DOC_URL, SUPPORT_EMAIL } from 
 
 const INSTALL_COMMAND = "pip install agenttaint";
 
-const INIT_COMMANDS = `agenttaint init ~/agenttaint --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"
+const INIT_COMMANDS = `agenttaint demo
+agenttaint init ~/agenttaint --preset balanced --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"
 agenttaint doctor --config ~/agenttaint/agenttaint.yaml`;
 
 /** Same stdio proxy entry the quickstart and `agenttaint connect` describe. */
@@ -27,7 +28,7 @@ agenttaint demo
 agenttaint init ~/agenttaint --preset balanced \\
   --backend "npx -y @modelcontextprotocol/server-filesystem $HOME/projects"`;
 
-const NEXT_RELEASE_COMMANDS = `uvx agenttaint demo
+const RELEASE_COMMANDS = `uvx agenttaint demo
 docker run --rm ghcr.io/marouane2005/agenttaint demo`;
 
 /** Real `agenttaint --no-color demo` output (step 3), unedited apart from the cut. */
@@ -93,7 +94,7 @@ const FEATURES: Feature[] = [
   {
     fresh: true,
     title: "Client configs and Docker image",
-    body: "init writes ready configs for Claude Desktop, Cursor and Claude Code to clients/. A multi-arch image (amd64, arm64) is published to GHCR with each release, starting with the next one.",
+    body: "init writes ready configs for Claude Desktop, Cursor and Claude Code to clients/. A multi-arch image (amd64, arm64) is published to GHCR with each GitHub release, including 1.0.1.",
   },
   {
     fresh: true,
@@ -175,7 +176,7 @@ export default function ProductPage() {
               decision says why.
             </p>
             <div className="install-bar">
-              <span className="version-badge">1.0.0</span>
+              <span className="version-badge">1.0.1</span>
               <code>{INSTALL_COMMAND}</code>
               <CopyCommand text={INSTALL_COMMAND} label="install command" />
             </div>
@@ -216,8 +217,7 @@ export default function ProductPage() {
               />
             </picture>
             <figcaption>
-              Real <code>agenttaint demo</code> output. The <code>demo</code> command ships in
-              the next release; run it <a href="#source">from a source checkout</a> today.
+              Real <code>agenttaint demo</code> output, included in 1.0.1.
             </figcaption>
           </figure>
         </section>
@@ -232,6 +232,8 @@ export default function ProductPage() {
           <TryIt />
           <p className="fine">
             <Link href="/demo">More attack scenarios →</Link>
+            {" · "}
+            <Link href="/challenge">Try to bypass it →</Link>
           </p>
         </section>
 
@@ -239,9 +241,8 @@ export default function ProductPage() {
           <p className="eyebrow">Features</p>
           <h2 id="features-title">What it does</h2>
           <p className="section-lead">
-            Items marked <span className="tag">New</span> are merged in <code>main</code> and ship
-            in the first release after 1.0.0. Until then, install them{" "}
-            <a href="#source">from source</a>.
+            Items marked <span className="tag">New</span> are included in 1.0.1. Install that
+            release from PyPI, or <a href="#source">from a checkout</a> of this repository.
           </p>
           <div className="feature-grid">
             {FEATURES.map((f) => (
@@ -290,13 +291,13 @@ export default function ProductPage() {
           <h2 id="install-title">Install</h2>
           <div className="quick">
             <div className="quick-col">
-              <h3>Stable: 1.0.0 from PyPI</h3>
+              <h3>1.0.1 from PyPI</h3>
               <p>Python 3.12 or newer.</p>
               <ol className="quick-steps">
                 <li>
                   <span>Install the CLI.</span>
                   <div className="install-bar">
-                    <span className="version-badge">1.0.0</span>
+                    <span className="version-badge">1.0.1</span>
                     <code>{INSTALL_COMMAND}</code>
                     <CopyCommand text={INSTALL_COMMAND} label="pip install command" />
                   </div>
@@ -325,18 +326,19 @@ export default function ProductPage() {
               </p>
             </div>
             <div className="quick-col" id="source">
-              <h3>Latest: main, from source</h3>
+              <h3>No install, or from source</h3>
               <p>
-                The demo, presets, <code>clients/</code> configs, reasons, JSON logs and reports.
+                <code>uvx</code> runs 1.0.1 without a virtualenv. The image is published with the
+                GitHub release.
               </p>
-              <CodeBlock code={SOURCE_COMMANDS} label="source install commands" title="Terminal" />
+              <CodeBlock code={RELEASE_COMMANDS} label="demo commands" title="No install" />
               <p>
-                <code>init</code> writes ready configs to <code>~/agenttaint/clients/</code>:{" "}
+                <code>init --preset</code> writes ready configs to <code>~/agenttaint/clients/</code>:{" "}
                 <code>claude_desktop.json</code>, <code>cursor_mcp.json</code> and{" "}
                 <code>claude_code_add.sh</code>.
               </p>
-              <h4>After the next release</h4>
-              <CodeBlock code={NEXT_RELEASE_COMMANDS} label="next release commands" title="No install" />
+              <h4>Work on this repository</h4>
+              <CodeBlock code={SOURCE_COMMANDS} label="source install commands" title="Terminal" />
             </div>
           </div>
           <p className="install-links">

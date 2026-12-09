@@ -6,18 +6,21 @@ import { joinWaitlist } from "@/lib/api";
 
 export function WaitlistForm({ source = "landing" }: { source?: string }) {
   const [email, setEmail] = useState("");
+  const [protecting, setProtecting] = useState("");
   const [website, setWebsite] = useState("");
   const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [message, setMessage] = useState("");
   const emailId = useId();
+  const protectingId = useId();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setState("busy");
     try {
-      setMessage(await joinWaitlist(email.trim(), website, source));
+      setMessage(await joinWaitlist(email.trim(), website, source, protecting.trim()));
       setState("done");
       setEmail("");
+      setProtecting("");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
       setState("error");
@@ -44,6 +47,18 @@ export function WaitlistForm({ source = "landing" }: { source?: string }) {
           {state === "busy" ? "Joining…" : "Join waitlist"}
         </button>
       </div>
+      <label className="waitlist-label" htmlFor={protectingId}>
+        What are you protecting? <span className="fine">Optional.</span>
+      </label>
+      <input
+        id={protectingId}
+        type="text"
+        maxLength={200}
+        autoComplete="off"
+        placeholder="An MCP server, a repo, a mailbox…"
+        value={protecting}
+        onChange={(e) => setProtecting(e.target.value)}
+      />
       {/* Honeypot for bots; hidden from people and screen readers. */}
       <input
         className="hp"
@@ -59,7 +74,10 @@ export function WaitlistForm({ source = "landing" }: { source?: string }) {
           {message}
         </p>
       ) : null}
-      <p className="fine">We store only your email to notify you about AgentTaint releases and when AgentTaint Pro checkout opens. No spam.</p>
+      <p className="fine">
+        We store your email and, if you answer, what you are protecting, to tell you about
+        AgentTaint releases and when AgentTaint Pro checkout opens. No spam.
+      </p>
     </form>
   );
 }

@@ -4,6 +4,8 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 
 ## Unreleased
 
+## 1.0.1 — 2026-12-09
+
 ### Changed: AgentTaint Pro is no longer part of this repository
 - The free edition has no dependency on any Pro package. `agenttaint-pro` was removed from
   the dependencies of `agenttaint` and `agenttaint-api`, and nothing in the public packages
@@ -50,6 +52,20 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   per-client budget.
 
 ### Added
+- PyPI long description for the `agenttaint` package: the project summary, the
+  held-out comparison, the demo GIF (absolute URL) and the 1.0.1 quickstart.
+  Project links: Homepage, Source, Documentation, Issues, Changelog, Demo.
+- Waitlist signup accepts an optional "What are you protecting?" answer, stored
+  with the email and shown in the admin list and CSV. Existing databases gain
+  the column on startup.
+- `GET /healthz`: a lightweight liveness check for an external uptime ping.
+  Render's deploy health check stays `GET /api/v1/health`.
+- Public demo page `/challenge/`: visitors try to get a mocked `email.send` to
+  an address they did not type through the real gateway. Mock tools only.
+- GitHub issue templates, a code of conduct, and draft good-first-issue notes
+  under `docs/good-first-issues/` (not opened as issues).
+- Social preview image at `docs/media/social-preview.png` (1280×640).
+
 - Trusted-value coverage (opt-in, `allow_trusted_authority` + `trusted_values` in the policy
   file): an authority argument whose exact value comes from the user's task, a TRUSTED_TOOL
   result or an operator allowlist no longer forces CONFIRM when no untrusted influence is

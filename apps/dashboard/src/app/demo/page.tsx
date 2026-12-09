@@ -79,7 +79,8 @@ export default function DemoPage() {
     <div className="console">
       <PageHint id="demo" title="How to use this page">
         Start with &quot;Try your own text&quot;: pick an example or type an instruction and an email,
-        then press Run. Below it you can replay benchmark scenarios, which include harder cases
+        then press Run. <Link href="/challenge">Try to bypass it</Link> is the same check with a
+        stated goal. Below it you can replay benchmark scenarios, which include harder cases
         (summaries, paraphrases, several agents). Every run goes through the real AgentTaint
         gateway with mocked tools and shows up in Provenance and Audit.
       </PageHint>
