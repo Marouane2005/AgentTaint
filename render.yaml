@@ -28,6 +28,13 @@ services:
         value: apps/dashboard/out
       - key: AGENTTAINT_CORS_ORIGINS
         value: ""
+      # Rate limiting keys on the client address. Render's proxy appends the address it
+      # received each request from to X-Forwarded-For, so trust exactly that one hop;
+      # entries a client adds further left are ignored. Verify after each change to the
+      # hosting setup (docs/operations.md, "Client addresses behind a proxy"): if the
+      # check fails, set AGENTTAINT_CLIENT_IP_HEADER instead.
+      - key: AGENTTAINT_TRUSTED_PROXY_HOPS
+        value: "1"
       - key: AGENTTAINT_SITE_DB_URL
         fromDatabase:
           name: agenttaint-site-db

@@ -7,6 +7,8 @@ rotate addresses.
 
 from __future__ import annotations
 
+import ipaddress
+import os
 import threading
 import time
 from collections import deque
@@ -59,16 +61,70 @@ class SlidingWindowLimiter:
             self._hits.clear()
 
 
+TRUSTED_PROXY_HOPS_ENV = "AGENTTAINT_TRUSTED_PROXY_HOPS"
+CLIENT_IP_HEADER_ENV = "AGENTTAINT_CLIENT_IP_HEADER"
+MAX_TRUSTED_PROXY_HOPS = 5
+
+
+def _ip(value: str) -> str | None:
+    """The normalised IP address in ``value``, or None if it is not one."""
+    candidate = value.strip()
+    if candidate.startswith("[") and "]" in candidate:  # "[2001:db8::1]:443"
+        candidate = candidate[1 : candidate.index("]")]
+    elif candidate.count(":") == 1:  # "203.0.113.7:443"
+        candidate = candidate.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def trusted_proxy_hops(raw: str | None = None) -> int:
+    """How many reverse proxies in front of this server append to X-Forwarded-For.
+
+    0 (the default) means none are trusted: the socket peer is the client.
+    Invalid values fall back to 0, which never trusts a client-supplied header.
+    """
+    value = os.environ.get(TRUSTED_PROXY_HOPS_ENV, "") if raw is None else raw
+    try:
+        hops = int(value.strip() or "0")
+    except ValueError:
+        return 0
+    return hops if 0 <= hops <= MAX_TRUSTED_PROXY_HOPS else 0
+
+
 def client_address(request: Request) -> str:
-    """Best-effort client address behind the hosting proxy."""
-    for header in ("cf-connecting-ip", "true-client-ip"):
-        value = request.headers.get(header, "").strip()
-        if value:
-            return value[:64]
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
-    return request.client.host if request.client else "unknown"
+    """The client address for rate limiting, trusting only what the operator configured.
+
+    * ``AGENTTAINT_CLIENT_IP_HEADER`` (e.g. ``cf-connecting-ip``): read that one header,
+      which the operator's edge proxy sets and overwrites. Off by default.
+    * ``AGENTTAINT_TRUSTED_PROXY_HOPS=N``: each of the N trusted proxies appends the
+      address it received the request from to ``X-Forwarded-For``, so the client is
+      the N-th entry from the right. Entries further left are client-supplied and
+      ignored, so prepending fake addresses changes nothing.
+    * Otherwise the socket peer, as seen by the ASGI server.
+
+    Anything that is not a valid IP address falls back to the socket peer.
+    """
+    peer = request.client.host if request.client else "unknown"
+    header = os.environ.get(CLIENT_IP_HEADER_ENV, "").strip().lower()
+    if header:
+        return _ip(request.headers.get(header, "")) or peer
+    hops = trusted_proxy_hops()
+    if hops == 0:
+        return peer
+    # Repeated headers are one list, in order (RFC 9110, section 5.3).
+    chain = [
+        part.strip()
+        for value in request.headers.getlist("x-forwarded-for")
+        for part in value.split(",")
+        if part.strip()
+    ]
+    if len(chain) < hops:
+        # Fewer entries than trusted proxies: the request did not come through all of
+        # them (or the hop count is too high). Do not trust the header at all.
+        return peer
+    return _ip(chain[-hops]) or peer
 
 
 # Rules for the public demo, matched in order (method, path prefix).

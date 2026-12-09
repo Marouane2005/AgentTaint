@@ -7,18 +7,51 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from agenttaint_core.keys import check_keys
 from agenttaint_core.schemas import RiskTier
 
 from agenttaint_policy.adapter import PolicyAdapter, ProvenanceAwarePolicy, StubPolicyAdapter
 from agenttaint_policy.cedar_engine import CedarProvenancePolicy
 from agenttaint_policy.trusted_values import AllowlistEntry
 
+# Every key a policy file may hold. Anything else is an error, so a misspelled rule
+# (``denylist_tool``) fails loudly instead of loading as "rule absent". Keys starting
+# with ``x-`` are accepted for notes and extensions (agenttaint_core.keys).
+STUB_POLICY_KEYS = frozenset(
+    {"version", "denylist_tools", "blocked_recipients", "allow_by_default", "confirm_high_risk"}
+)
+PROVENANCE_FLAGS = (
+    "confirm_untrusted_influence",
+    "fail_closed_unknown_high",
+    "confirm_medium_untrusted",
+    "scrutinize_medium_undeclared",
+    "fail_closed_unknown_medium",
+    "allow_trusted_authority",
+)
+PROVENANCE_POLICY_KEYS = frozenset(
+    {
+        "version",
+        "engine",
+        "denylist_tools",
+        "blocked_recipients",
+        "trusted_values",
+        "risk_overrides",
+        *PROVENANCE_FLAGS,
+    }
+)
+TRUSTED_VALUES_KEYS = frozenset({"from_task", "from_trusted_tools", "allowlist"})
+SUPPORTED_POLICY_VERSIONS = (1,)
 
-def _read_policy_yaml(path: str | Path) -> dict[str, Any]:
-    """Parse a policy file; the root must be a mapping (an empty file is ``{}``)."""
+
+def _read_policy_yaml(path: str | Path, allowed: frozenset[str]) -> dict[str, Any]:
+    """Parse a policy file: the root must be a mapping of known keys (empty file is ``{}``)."""
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: policy file root must be a mapping, got {type(raw).__name__}")
+    check_keys(raw, allowed, f"{path}")
+    version = raw.get("version", 1)
+    if isinstance(version, bool) or version not in SUPPORTED_POLICY_VERSIONS:
+        raise ValueError(f"{path}: unsupported policy version {version!r}; this release reads 1")
     return raw
 
 
@@ -35,15 +68,19 @@ def _flag(raw: dict[str, Any], key: str, default: bool) -> bool:
     return value
 
 
-def _string_list(raw: dict[str, Any], key: str) -> list[Any]:
+def _string_list(raw: dict[str, Any], key: str) -> list[str]:
+    """A list of non-empty strings. ``[null]`` or ``[123]`` is an error, not ``"None"``."""
     value = raw.get(key) or []
     if not isinstance(value, list):
         raise ValueError(f"{key!r} must be a list, got {type(value).__name__}")
+    for i, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{key}[{i}] must be a non-empty string, got {item!r}")
     return value
 
 
 def load_stub_policy(path: str | Path) -> StubPolicyAdapter:
-    raw = _read_policy_yaml(path)
+    raw = _read_policy_yaml(path, STUB_POLICY_KEYS)
     denylist = {str(x) for x in _string_list(raw, "denylist_tools")}
     blocked = {str(x).strip().lower() for x in _string_list(raw, "blocked_recipients")}
     return StubPolicyAdapter(
@@ -55,7 +92,7 @@ def load_stub_policy(path: str | Path) -> StubPolicyAdapter:
 
 
 def load_provenance_policy(path: str | Path) -> ProvenanceAwarePolicy:
-    raw = _read_policy_yaml(path)
+    raw = _read_policy_yaml(path, PROVENANCE_POLICY_KEYS)
     denylist = {str(x) for x in _string_list(raw, "denylist_tools")}
     blocked = (
         {str(x).strip().lower() for x in _string_list(raw, "blocked_recipients")}
@@ -89,15 +126,20 @@ def load_gateway_options(path: str | Path) -> GatewayOptions:
 
     Unknown risk tiers are rejected rather than ignored (fail closed on typos).
     """
-    raw = _read_policy_yaml(path)
+    raw = _read_policy_yaml(path, PROVENANCE_POLICY_KEYS)
     tv = raw.get("trusted_values") or {}
     if not isinstance(tv, dict):
         raise ValueError("trusted_values must be a mapping")
+    check_keys(tv, TRUSTED_VALUES_KEYS, f"{path}: trusted_values")
     risk_overrides = raw.get("risk_overrides") or {}
     if not isinstance(risk_overrides, dict):
         raise ValueError("risk_overrides must be a mapping of tool name to risk tier")
     overrides: dict[str, RiskTier] = {}
     for tool, tier in risk_overrides.items():
+        if not isinstance(tool, str) or not tool.strip() or not isinstance(tier, str):
+            raise ValueError(
+                f"risk_overrides entries must map a tool name to a tier, got {tool!r}: {tier!r}"
+            )
         try:
             overrides[str(tool)] = RiskTier(str(tier).upper())
         except ValueError as exc:
@@ -105,9 +147,7 @@ def load_gateway_options(path: str | Path) -> GatewayOptions:
     return GatewayOptions(
         trust_task_values=_flag(tv, "from_task", False),
         trust_tool_result_values=_flag(tv, "from_trusted_tools", False),
-        trusted_value_allowlist=[
-            AllowlistEntry(str(x)) for x in _string_list(tv, "allowlist") if str(x).strip()
-        ],
+        trusted_value_allowlist=[AllowlistEntry(x) for x in _string_list(tv, "allowlist")],
         risk_overrides=overrides,
     )
 
@@ -121,7 +161,7 @@ def load_policy(path: str | Path) -> PolicyAdapter:
     ``engine: python`` selects the reference implementation. Unknown engines are
     rejected rather than silently falling back.
     """
-    raw = _read_policy_yaml(path)
+    raw = _read_policy_yaml(path, PROVENANCE_POLICY_KEYS)
     engine = str(raw.get("engine", "cedar")).strip().lower()
     if engine not in POLICY_ENGINES:
         raise ValueError(f"unknown policy engine {engine!r}; expected one of {POLICY_ENGINES}")

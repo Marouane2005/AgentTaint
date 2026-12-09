@@ -41,6 +41,12 @@ observability:
 | `observability.otel` | `false` | Export decisions as OpenTelemetry spans and metrics over OTLP/HTTP, configured by the standard `OTEL_EXPORTER_OTLP_*` variables. Needs `pip install 'agenttaint[otel]'`; the proxy refuses to start if it is on and the extra is missing. |
 | `observability.service_name` | `agenttaint` | OpenTelemetry `service.name`. |
 
+Unknown keys in `agenttaint.yaml` (for example `polcy:` instead of `policy:`) are
+reported with a "did you mean" hint: the proxy and dashboard print a warning to stderr
+and `agenttaint doctor` reports a failed check. Set `AGENTTAINT_STRICT_CONFIG=1` to make
+them errors; a later release will make that the default. Keys starting with `x-` are
+always accepted, for notes and extensions.
+
 ## Environment variables
 
 Secrets live only in the environment (or `.env`, mode 600). Never put them in
@@ -57,6 +63,10 @@ Secrets live only in the environment (or `.env`, mode 600). Never put them in
 | `AGENTTAINT_POLICY_DIR` | all | Optional directory overriding where default policy files are looked up. |
 | `AGENTTAINT_UI_DIR` | dashboard | Optional path to a static dashboard build; the packaged one is used otherwise. |
 | `AGENTTAINT_CORS_ORIGINS` | dashboard | Comma-separated origins allowed to call the API from another origin. Empty when the UI is served by the dashboard itself. |
+| `AGENTTAINT_STRICT_CONFIG` | all | `1` turns unknown `agenttaint.yaml` keys from warnings into errors. |
+| `AGENTTAINT_RATE_LIMIT` | dashboard | `on` enables per-client rate limits (always on in demo mode); `off` disables them. |
+| `AGENTTAINT_TRUSTED_PROXY_HOPS` | dashboard | Number of reverse proxies in front of the server that append to `X-Forwarded-For` (default `0`: none trusted, the socket peer is the client). See [operations.md](operations.md#client-addresses-behind-a-proxy). |
+| `AGENTTAINT_CLIENT_IP_HEADER` | dashboard | Optional single header set and overwritten by your edge proxy (e.g. `cf-connecting-ip`). Takes precedence over the hop count. Leave unset unless every request passes through that edge. |
 
 The proxy strips every `AGENTTAINT_*` secret and database URL from the
 environment it hands to the protected MCP server.
@@ -67,6 +77,11 @@ environment it hands to the protected MCP server.
 * [cedar_policy.md](cedar_policy.md) covers the Cedar engine and its schema.
 * After editing either file, restart the proxy. Invalid policies fail closed:
   the proxy refuses to start instead of allowing calls.
+* Policy files and trust registries accept only the keys documented here. A misspelled
+  key (`denylist_tool`, `defualt_risk`) is an error with a "did you mean" hint, never a
+  silently missing rule. Keys starting with `x-` are accepted for notes and extensions.
+  List entries must be non-empty strings (`[null]` is rejected), and `version`, when
+  present, must be `1`.
 * Ready-made policy files live in [`policies/presets/`](../policies/presets/).
 
 ### Trusted values (`allow_trusted_authority`, `trusted_values`)

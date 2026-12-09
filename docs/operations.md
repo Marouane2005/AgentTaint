@@ -47,6 +47,30 @@ with `--build-arg WITH_NODE=0` if you do not need it.
 `status: "degraded"` means the provenance or audit store is unreachable. The
 proxy fails closed in that state: HIGH-risk calls are blocked, not allowed.
 
+## Client addresses behind a proxy
+
+Rate limits (on in demo mode, or with `AGENTTAINT_RATE_LIMIT=on`) are counted per
+client address. AgentTaint never takes that address from a header a client can write
+unless you say which one to trust:
+
+| Setup | Setting |
+|-------|---------|
+| Clients connect directly, or through a proxy on the same host that uvicorn already trusts (`FORWARDED_ALLOW_IPS`) | nothing (`AGENTTAINT_TRUSTED_PROXY_HOPS=0`, the default) |
+| N reverse proxies, each appending to `X-Forwarded-For` (Render, a load balancer) | `AGENTTAINT_TRUSTED_PROXY_HOPS=N`: the client is the N-th entry from the right; entries further left are ignored |
+| An edge that sets its own header on every request (Cloudflare `cf-connecting-ip`) | `AGENTTAINT_CLIENT_IP_HEADER=cf-connecting-ip`, only if the origin cannot be reached around that edge |
+
+Do not set both a hop count and uvicorn's `FORWARDED_ALLOW_IPS` for the same proxy, or
+the proxy is counted twice. A hop count that is too high lets clients choose their
+address again, so check it after any change to the hosting setup:
+
+1. From one machine, send more requests than a per-client limit allows, each with a
+   different fake `X-Forwarded-For` (`curl -H "X-Forwarded-For: 198.51.100.$i" ...`).
+   Expected: `429` once the limit is reached. If every request succeeds, the header is
+   still trusted: the hop count is too high.
+2. From a second network, send one request right after. Expected: `200`. A `429` means
+   all clients share one address: the hop count is too low (or the proxy is not adding
+   the header).
+
 ## Backups
 
 All state is in the two databases from `storage` (often the same one).
