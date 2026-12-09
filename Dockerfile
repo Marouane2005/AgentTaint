@@ -20,7 +20,7 @@ COPY --from=ui /ui/out ./packages/api/src/agenttaint_api/ui
 RUN pip wheel --no-cache-dir --wheel-dir /wheels \
       ./packages/core ./packages/provenance ./packages/risk ./packages/policy \
       ./packages/audit ./packages/reconstruction "./packages/agent_sdk[postgres]" \
-      ./integrations/mock_email ./packages/mcp_proxy ./packages/pro ./packages/api ./packages/cli \
+      ./integrations/mock_email ./packages/mcp_proxy ./packages/api ./packages/cli \
       "psycopg[binary]>=3.2.0"
 
 FROM python:3.12-slim

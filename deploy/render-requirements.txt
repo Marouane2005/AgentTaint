@@ -10,5 +10,4 @@
 -e ./integrations/mock_email
 -e ./packages/mcp_proxy
 -e ./packages/benchmark
--e ./packages/pro
 -e ./packages/api

@@ -44,10 +44,10 @@ support". If Paddle.js fails to load, fails to initialise, or reports
 While the token itself is unset, the card shows the waitlist instead.
 Client-side tokens are public by design; never put a Paddle API key in this
 variable (no Paddle API key is used anywhere). The Paddle account is live and
-approved for payments on this host. The Render blueprint leaves the checkout flag
-unset; set it to `true` once `PADDLE_WEBHOOK_SECRET` and
-`AGENTTAINT_LICENSE_SIGNING_KEY` are set and a Paddle simulator test passes
-(docs/pro.md), so no buyer pays without receiving a key.
+approved for payments. Checkout opens only when the flag is `true` **and**
+`NEXT_PUBLIC_LICENSE_SERVER_URL` points at the separate license server, which issues
+the keys. This public demo never runs billing or holds license-signing secrets; until
+that server exists the pricing page keeps the email/waitlist path.
 
 ## Free-plan caveats
 

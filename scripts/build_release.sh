@@ -29,7 +29,7 @@ echo "==> Building wheels"
 "$PY" -m pip wheel --quiet --wheel-dir "$OUT/wheels" \
   ./packages/core ./packages/provenance ./packages/risk ./packages/policy \
   ./packages/audit ./packages/reconstruction "./packages/agent_sdk[postgres]" \
-  ./integrations/mock_email ./packages/mcp_proxy ./packages/pro ./packages/api ./packages/cli \
+  ./integrations/mock_email ./packages/mcp_proxy ./packages/api ./packages/cli \
   "psycopg[binary]>=3.2.0"
 rm -rf packages/api/src/agenttaint_api/ui
 

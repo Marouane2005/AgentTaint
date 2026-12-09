@@ -12,10 +12,11 @@ afterEach(() => {
   document.head.querySelectorAll('script[src*="paddle"]').forEach((node) => node.remove());
 });
 
-function prepare(flag: string, token = "live_test_token") {
+function prepare(flag: string, token = "live_test_token", licenseServer = "https://license.example.test") {
   vi.resetModules();
   vi.stubEnv("NEXT_PUBLIC_PADDLE_CLIENT_TOKEN", token);
   vi.stubEnv("NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED", flag);
+  vi.stubEnv("NEXT_PUBLIC_LICENSE_SERVER_URL", licenseServer);
 }
 
 async function renderCheckout() {
@@ -57,6 +58,16 @@ describe("Paddle checkout", () => {
     expect(screen.queryByText(/merchant of record/i)).toBeNull();
     expect(screen.queryByText(/14-day refund/i)).toBeNull();
     expect(screen.queryByText(/isn't available right now/i)).toBeNull();
+    expect(window.Paddle.Initialize).not.toHaveBeenCalled();
+    expect(document.querySelector(`script[src="${SCRIPT_SRC}"]`)).toBeNull();
+  });
+
+  it("stays on email without a license server, even when the flag is true", async () => {
+    prepare("true", "live_test_token", "");
+    window.Paddle = { Initialize: vi.fn(), Checkout: { open: vi.fn(), close: vi.fn() } };
+    await renderCheckout();
+    expect(screen.getByRole("link", { name: "Request AgentTaint Pro" })).toHaveAttribute("href", MAILTO);
+    expect(screen.queryByRole("button", { name: /Subscribe/ })).toBeNull();
     expect(window.Paddle.Initialize).not.toHaveBeenCalled();
     expect(document.querySelector(`script[src="${SCRIPT_SRC}"]`)).toBeNull();
   });

@@ -1,0 +1,24 @@
+[project]
+name = "agenttaint-pro"
+version = "0.0.1"
+description = "Placeholder: AgentTaint Pro is not distributed on PyPI"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+authors = [{ name = "Marouane El Aasri" }]
+dependencies = []
+classifiers = ["Development Status :: 7 - Inactive"]
+
+[project.urls]
+Homepage = "https://github.com/Marouane2005/AgentTaint"
+Editions = "https://github.com/Marouane2005/AgentTaint/blob/main/docs/editions.md"
+
+[build-system]
+requires = ["setuptools>=75.0.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]

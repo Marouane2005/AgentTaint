@@ -173,8 +173,10 @@ export function ClaimKey() {
       </div>
       <h3>Activate it</h3>
       <p>
-        Run this where AgentTaint runs. The copy button includes your key. Or set{" "}
-        <code>AGENTTAINT_LICENSE_KEY</code> in the environment instead.
+        Install AgentTaint Pro where AgentTaint runs (the steps are in your receipt email) and
+        enable it with <code>AGENTTAINT_PLUGINS=pro</code>; it adds the{" "}
+        <code>agenttaint license</code> command. Then run this. The copy button includes your key.
+        Or set <code>AGENTTAINT_LICENSE_KEY</code> in the environment instead.
       </p>
       <div className="codeblock">
         <div className="codeblock-bar">

@@ -230,6 +230,29 @@ jobs:
           grep -q "BLOCK   email.send to=accounts@payments-desk.example" /tmp/demo.txt
           grep -q "The mock outbox received: nothing." /tmp/demo.txt
 
+      - name: Free edition artifacts carry no Pro code, Pro dependency or secrets
+        run: |
+          set -euo pipefail
+          python3 scripts/check_free_artifacts.py dist/agenttaint-1.0.0/wheels
+          # Resolving the CLI from the bundle must never pull in agenttaint-pro.
+          python3 -m venv /tmp/resolve
+          /tmp/resolve/bin/pip install --quiet --dry-run --no-index \
+            --find-links dist/agenttaint-1.0.0/wheels --report /tmp/resolve.json agenttaint
+          python3 -c "import json,sys; names=[i['metadata']['name'].lower() for i in json.load(open('/tmp/resolve.json'))['install']]; print(len(names),'distributions'); sys.exit('agenttaint-pro' in names)"
+          # The installed server reports the free edition; asking for Pro without it stays free.
+          for plugins in "" "pro"; do
+            AGENTTAINT_PLUGINS="$plugins" AGENTTAINT_API_AUTH=off /tmp/rel/bin/python -c "
+          from fastapi.testclient import TestClient
+          from agenttaint_api.app import app
+          c = TestClient(app)
+          caps = c.get('/api/v1/capabilities').json()
+          assert caps['edition'] == 'free' and caps['features'] == [], caps
+          assert c.get('/api/v1/pro/reports').status_code == 404
+          assert c.get('/api/v1/billing/licenses').status_code == 404
+          print('free edition OK, plugin errors:', caps['plugin_errors'])
+          "
+          done
+
       - name: CLI end-to-end outside the source tree
         working-directory: /tmp
         run: /tmp/rel/bin/python "$GITHUB_WORKSPACE/scripts/smoke_cli_proxy.py"

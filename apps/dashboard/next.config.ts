@@ -12,6 +12,7 @@ const staticExport = process.env.AGENTTAINT_STATIC_EXPORT === "1";
 const env = {
   NEXT_PUBLIC_PADDLE_CLIENT_TOKEN: process.env.PADDLE_CLIENT_TOKEN || "",
   NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED: process.env.NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED || "",
+  NEXT_PUBLIC_LICENSE_SERVER_URL: process.env.NEXT_PUBLIC_LICENSE_SERVER_URL || "",
 };
 
 const nextConfig: NextConfig = staticExport

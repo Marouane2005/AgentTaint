@@ -3,6 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockApi } from "@/test/mockApi";
 import { ClaimKey } from "./ClaimKey";
 
+vi.mock("@/lib/site", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/site")>()),
+  LICENSE_SERVER_URL: "https://license.example.test",
+}));
+
+
 const KEY = "ATP1.eyJsaWQiOiJsaWNfMSJ9.c2lnbmF0dXJl";
 const LICENSE = { key: KEY, lid: "lic_1", expires_at: "2027-01-10T00:00:00+00:00" };
 

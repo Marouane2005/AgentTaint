@@ -23,6 +23,10 @@ promoted to fact.
 
 ## Try it in 60 seconds
 
+> **Not in 1.0.0 yet:** `agenttaint demo`, `--preset`, the `clients/` files and the Docker
+> image ship in the first release after 1.0.0. Until it is on PyPI, use the
+> [source install](#quick-start) (`.venv/bin/agenttaint demo` works there today).
+
 ```bash
 uvx agenttaint demo          # or: pipx run agenttaint demo
                              # or: docker run --rm ghcr.io/marouane2005/agenttaint demo
@@ -45,9 +49,7 @@ uvx agenttaint init ~/agenttaint --preset balanced \
 ```
 
 Presets (`strict`, `balanced`, `permissive`) are explained in
-[policies/presets](policies/presets/README.md). `demo`, `--preset`, the `clients/` files and
-the Docker image ship from the first release after 1.0.0; until then use the
-[source install](#quick-start).
+[policies/presets](policies/presets/README.md).
 
 ## How it works
 

@@ -273,7 +273,6 @@ def test_limiter_rejected_hits_do_not_extend_the_window() -> None:
     ("method", "path", "name"),
     [
         ("GET", "/api/v1/admin/waitlist", "admin"),
-        ("GET", "/api/v1/billing/licenses", "admin"),
         ("DELETE", "/api/v1/admin/waitlist", "admin_write"),
         ("POST", "/api/v1/demo/custom", "demo_custom"),
         ("GET", "/api/v1/decisions", "api_read"),

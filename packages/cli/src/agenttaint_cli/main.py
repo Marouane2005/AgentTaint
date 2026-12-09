@@ -18,7 +18,6 @@ from agenttaint_core.paths import PRESETS
 
 from agenttaint_cli import __version__, ui
 from agenttaint_cli.config import AgentTaintConfig, ConfigError, build_observers, load_config
-from agenttaint_cli.license_cmd import add_license_parser
 
 DEFAULT_CONFIG = "agenttaint.yaml"
 SECRET_KEYS = (
@@ -306,6 +305,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             check(True, f"python module `{module}` importable")
         except ImportError:
             check(False, f"python module `{module}` importable", f"pip install {module} ({why})")
+    from agenttaint_api.plugins import (  # type: ignore[import-untyped]
+        PLUGINS_ENV,
+        check_requested_plugins,
+    )
+
+    for plugin_id, ok, detail in check_requested_plugins():
+        check(
+            ok,
+            f"plugin {plugin_id!r} ({PLUGINS_ENV}): {detail}",
+            f"install the plugin or remove {plugin_id!r} from {PLUGINS_ENV}",
+        )
     failed = 0
     for ok, label, fix in checks:
         mark = ui.paint("OK  ", "green") if ok else ui.paint("FAIL", "red")
@@ -584,7 +594,7 @@ def _positive_int(value: str) -> int:
     return number
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, load_plugins: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agenttaint",
         description="Provenance-based tool-call firewall for MCP agents.",
@@ -672,15 +682,51 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_log.set_defaults(func=cmd_log)
 
-    add_license_parser(sub)
-
     p_ver = sub.add_parser("version", help="Print the version")
     p_ver.set_defaults(func=lambda _a: print(f"agenttaint {__version__}") or 0)
+    if load_plugins:
+        _add_plugin_commands(sub)
     return parser
 
 
+def _add_plugin_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Subcommands from plugins the operator enabled in AGENTTAINT_PLUGINS (plugins.py)."""
+    from agenttaint_api.plugins import load_plugins
+
+    builtin = frozenset(sub.choices)
+    for loaded in load_plugins(builtin_commands=builtin).loaded:
+        for name, configure in loaded.context.cli_commands.items():
+            if name in sub.choices:
+                continue
+            try:
+                configure(sub)
+            except Exception as exc:  # noqa: BLE001 - a plugin must not break the CLI
+                _err(f"plugin {loaded.plugin_id!r} could not add `{name}`: {exc}")
+
+
+def _command_name(argv: list[str]) -> str | None:
+    for token in argv:
+        if token == "--no-color":
+            continue
+        return None if token.startswith("-") else token
+    return None
+
+
+def builtin_commands() -> frozenset[str]:
+    """Names of the subcommands this package defines (no plugins loaded)."""
+    for action in build_parser()._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return frozenset(action.choices)
+    return frozenset()
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    command = _command_name(arguments)
+    # Built-in commands (proxy included) never load plugin code; only an unknown
+    # command name makes the CLI look at the plugins the operator enabled.
+    wants_plugins = command is not None and command not in builtin_commands()
+    args = build_parser(load_plugins=wants_plugins).parse_args(arguments)
     ui.set_no_color(bool(args.no_color))
     return int(args.func(args) or 0)
 

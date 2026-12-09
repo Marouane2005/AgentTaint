@@ -36,19 +36,14 @@ services:
         sync: false
       - key: PADDLE_CLIENT_TOKEN
         sync: false
-      # AgentTaint Pro billing server (docs/pro.md). Inert until both secrets are set.
-      - key: PADDLE_WEBHOOK_SECRET
-        sync: false
-      - key: AGENTTAINT_LICENSE_SIGNING_KEY
-        sync: false
-      # Optional: defaults to the AgentTaint Pro price in docs/pro.md when blank.
-      - key: AGENTTAINT_PRO_PRICE_ID
-        sync: false
-      # The Paddle account is live. Leave unset (default off) until
-      # PADDLE_WEBHOOK_SECRET and AGENTTAINT_LICENSE_SIGNING_KEY are set and a
-      # simulator test passes; then set "true" (with PADDLE_CLIENT_TOKEN) so no
-      # buyer pays without receiving a key.
+      # Billing and license signing do not run on this public demo. They belong to the
+      # separate, private license server. Never add license-signing or Paddle webhook
+      # secrets to this service.
+      # Checkout opens only when this is "true" AND NEXT_PUBLIC_LICENSE_SERVER_URL
+      # points at that license server; otherwise the pricing page shows email/waitlist.
       - key: NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED
+        sync: false
+      - key: NEXT_PUBLIC_LICENSE_SERVER_URL
         sync: false
 
 databases:

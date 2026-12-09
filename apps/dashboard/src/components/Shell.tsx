@@ -2,24 +2,21 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Activity,
-  ChartColumn,
-  ChevronDown,
-  FileDiff,
   FlaskConical,
-  History,
-  KeyRound,
   LayoutDashboard,
   Radio,
   ScrollText,
   Search,
   Share2,
   ShieldCheck,
+  Sparkles,
   Waypoints,
 } from "lucide-react";
 import { TokenGate } from "@/components/TokenGate";
+import { fetchCapabilities } from "@/lib/api";
 import { useDemoMode } from "@/lib/useDemoMode";
 
 type Tab = { href: string; label: string; icon: typeof Activity };
@@ -36,14 +33,6 @@ const TABS: Tab[] = [
   { href: "/benchmarks", label: "Benchmarks", icon: FlaskConical },
 ];
 
-// The AgentTaint Pro pages sit behind one menu so the bar stays a single row.
-const PRO_TABS: Tab[] = [
-  { href: "/history", label: "Decision history", icon: History },
-  { href: "/policies", label: "Policy versions", icon: FileDiff },
-  { href: "/reports", label: "Team reports", icon: ChartColumn },
-  { href: "/license", label: "License", icon: KeyRound },
-];
-
 function TabLink({ tab, pathname }: { tab: Tab; pathname: string }) {
   const active = pathname.startsWith(tab.href);
   const Icon = tab.icon;
@@ -58,54 +47,34 @@ function TabLink({ tab, pathname }: { tab: Tab; pathname: string }) {
   );
 }
 
-/** Disclosure menu on wide screens; a plain labelled group inside the phone menu. */
-function ProGroup({ pathname }: { pathname: string }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const inGroup = PRO_TABS.some((t) => pathname.startsWith(t.href));
-  useEffect(() => setOpen(false), [pathname]);
+/**
+ * One "Pro" entry. The server's /api/v1/capabilities decides where it points: the Pro
+ * plugin's own UI when a plugin is loaded there, otherwise the public pricing page.
+ * It only links; it unlocks nothing (Pro routes do not exist on a free server).
+ */
+function ProLink({ pathname }: { pathname: string }) {
+  const [uiPath, setUiPath] = useState<string | null>(null);
   useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!root.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setOpen(false);
-        button.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
+    let live = true;
+    fetchCapabilities()
+      .then((caps) => {
+        if (live && typeof caps.ui === "string" && caps.ui.startsWith("/pro/")) setUiPath(caps.ui);
+      })
+      .catch(() => {
+        /* capabilities unavailable (auth not entered yet, older server): link to pricing */
+      });
     return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      live = false;
     };
-  }, [open]);
-  return (
-    <div className={open ? "nav-group open" : "nav-group"} ref={root}>
-      <button
-        ref={button}
-        type="button"
-        className={inGroup ? "nav-group-toggle active" : "nav-group-toggle"}
-        aria-expanded={open}
-        aria-controls="pro-nav"
-        onClick={() => setOpen((v) => !v)}
-      >
-        Pro
-        <ChevronDown size={14} aria-hidden />
-      </button>
-      <div id="pro-nav" className="nav-group-menu" role="group" aria-label="AgentTaint Pro">
-        <span className="nav-group-heading" aria-hidden>
-          AgentTaint Pro
-        </span>
-        {PRO_TABS.map((t) => (
-          <TabLink key={t.href} tab={t} pathname={pathname} />
-        ))}
-      </div>
-    </div>
-  );
+  }, []);
+  if (uiPath) {
+    return (
+      <a href={uiPath}>
+        <Sparkles size={15} aria-hidden /> Pro
+      </a>
+    );
+  }
+  return <TabLink tab={{ href: "/pricing", label: "Pro", icon: Sparkles }} pathname={pathname} />;
 }
 
 // Product site pages render without the console frame.
@@ -149,7 +118,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {TABS.map((t) => (
             <TabLink key={t.href} tab={t} pathname={pathname} />
           ))}
-          <ProGroup pathname={pathname} />
+          <ProLink pathname={pathname} />
         </nav>
         {demo ? (
           <span className="research-chip" title="Mock tools and synthetic scenarios only">

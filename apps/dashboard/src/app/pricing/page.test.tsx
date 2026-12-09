@@ -96,9 +96,20 @@ describe("Pricing page", () => {
     expect(document.querySelector('script[src*="paddle"]')).toBeNull();
   });
 
+  it("keeps checkout closed without a license server, even when the flag is true", async () => {
+    vi.stubEnv("NEXT_PUBLIC_PADDLE_CLIENT_TOKEN", "live_test_token");
+    vi.stubEnv("NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED", "true");
+    vi.stubEnv("NEXT_PUBLIC_LICENSE_SERVER_URL", "");
+    await renderPricing();
+    expect(screen.getByRole("link", { name: "Request AgentTaint Pro" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Subscribe/ })).toBeNull();
+    expect(document.querySelector('script[src*="paddle"]')).toBeNull();
+  });
+
   it("opens Paddle with a success URL when the flag is true", async () => {
     vi.stubEnv("NEXT_PUBLIC_PADDLE_CLIENT_TOKEN", "live_test_token");
     vi.stubEnv("NEXT_PUBLIC_PADDLE_CHECKOUT_ENABLED", "true");
+    vi.stubEnv("NEXT_PUBLIC_LICENSE_SERVER_URL", "https://license.example.test");
     const open = vi.fn();
     window.Paddle = { Initialize: vi.fn(), Checkout: { open, close: vi.fn() } };
     await renderPricing();
