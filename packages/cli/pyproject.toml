@@ -1,28 +1,28 @@
 [project]
 name = "agenttaint"
-version = "1.0.1"
+version = "1.0.2"
 description = "AgentTaint: provenance-based tool-call firewall for MCP agents (CLI and full install)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 authors = [{ name = "Marouane El Aasri" }]
 dependencies = [
-  "agenttaint-core==1.0.1",
-  "agenttaint-provenance==1.0.1",
-  "agenttaint-risk==1.0.1",
-  "agenttaint-policy==1.0.1",
-  "agenttaint-audit==1.0.1",
-  "agenttaint-reconstruction==1.0.1",
-  "agenttaint-agent-sdk==1.0.1",
-  "agenttaint-mcp-proxy==1.0.1",
-  "agenttaint-mock-email==1.0.1",
-  "agenttaint-api==1.0.1",
+  "agenttaint-core==1.0.2",
+  "agenttaint-provenance==1.0.2",
+  "agenttaint-risk==1.0.2",
+  "agenttaint-policy==1.0.2",
+  "agenttaint-audit==1.0.2",
+  "agenttaint-reconstruction==1.0.2",
+  "agenttaint-agent-sdk==1.0.2",
+  "agenttaint-mcp-proxy==1.0.2",
+  "agenttaint-mock-email==1.0.2",
+  "agenttaint-api==1.0.2",
   "pyyaml>=6.0.2",
 ]
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2.0"]
-otel = ["agenttaint-audit[otel]==1.0.1"]
+otel = ["agenttaint-audit[otel]==1.0.2"]
 
 [project.urls]
 Homepage = "https://github.com/Marouane2005/AgentTaint"

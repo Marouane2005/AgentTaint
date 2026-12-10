@@ -2,12 +2,20 @@
 
 All notable changes to AgentTaint. Versions follow semantic versioning.
 
-## Unreleased
+## 1.0.2 — 2026-12-10
+
+### Added
+- `server.json` for the official MCP Registry (`io.github.Marouane2005/agenttaint`),
+  pointing at the `agenttaint` package on PyPI. It runs `proxy` over stdio.
+- The PyPI release workflow publishes that file with `mcp-publisher` after the
+  packages are on PyPI, using GitHub OIDC. No new secret.
 
 ### Changed
-- README: Glama and PyPI badges, demo and challenge links under the introduction,
-  the published GHCR tags (`1.0.1`, `1.0`, `latest`), and the MCP Registry name
-  comment. Benchmark caveats sit below the 60-second demo.
+- README: Glama badge, demo and challenge links under the introduction, the
+  published GHCR tags, and the MCP Registry name comment
+  (`mcp-name: io.github.Marouane2005/agenttaint`). That comment is in the
+  `agenttaint` package README, which setuptools copies into the PyPI
+  description. Benchmark caveats sit below the 60-second demo.
 
 ## 1.0.1 — 2026-12-09
 

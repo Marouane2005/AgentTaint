@@ -20,7 +20,7 @@ agenttaint demo                    # an injected email's send is blocked, with i
 ```
 
 Or as a container (the image runs the CLI; `docker run --rm ghcr.io/marouane2005/agenttaint
-demo`). The image is published at `ghcr.io/marouane2005/agenttaint` (tags `1.0.1`, `1.0`
+demo`). The image is published at `ghcr.io/marouane2005/agenttaint` (tags `1.0.2`, `1.0.1`, `1.0`
 and `latest`).
 To work on this repository, install from a source checkout:
 

@@ -34,7 +34,7 @@ model run does not show a security gain. Full tables:
 
 ## Try it
 
-Requires Python 3.12+. These commands are in the 1.0.1 package.
+Requires Python 3.12+. These commands are in the 1.0.2 package.
 
 ```bash
 uvx agenttaint demo          # or: pipx run agenttaint demo
@@ -60,7 +60,7 @@ uvx agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml
 ```
 
 Presets are `strict`, `balanced` and `permissive`. The container image is
-published at `ghcr.io/marouane2005/agenttaint` (tags `1.0.1`, `1.0` and `latest`).
+published at `ghcr.io/marouane2005/agenttaint` (tags `1.0.2`, `1.0.1`, `1.0` and `latest`).
 
 Live demo (free host; the first request after inactivity can take about a minute):
 <https://agenttaint-demo.onrender.com/demo/>

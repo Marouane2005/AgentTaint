@@ -90,7 +90,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="AgentTaint Control Plane",
-    version="1.0.1",
+    version="1.0.2",
     description=(
         "Read-only + demo-seed API over real provenance/audit stores. "
         "Does not bypass the MCP SecurityGateway. Local-trust by default; "

@@ -4,7 +4,7 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/agenttaint)](https://pypi.org/project/agenttaint/)
-[![Marouane2005/AgentTaint MCP server](https://glama.ai/mcp/servers/Marouane2005/AgentTaint/badges/score.svg)](https://glama.ai/mcp/servers/Marouane2005/AgentTaint)
+[![AgentTaint MCP server on Glama](https://glama.ai/mcp/servers/Marouane2005/AgentTaint/badges/score.svg)](https://glama.ai/mcp/servers/Marouane2005/AgentTaint)
 [![M8ven Score](https://m8ven.ai/badge/mcp/marouane2005-agenttaint-n3z737?v=844c1cc5e72c2b8e4909e772b1ff5add)](https://m8ven.ai/mcp/marouane2005-agenttaint-n3z737?s=readme)
 [![AgentTaint · Provenance firewall for MCP tool calls on LaunchNest](https://launchnest.io/badge/agenttaint-provenance-firewall-for-mcp-tool-calls.svg?variant=listed)](https://launchnest.io/p/agenttaint-provenance-firewall-for-mcp-tool-calls)
 
@@ -36,7 +36,7 @@ The hosted pages run on a free server, so the first request after inactivity can
 
 ## Try it in 60 seconds
 
-These commands are in the 1.0.1 package.
+These commands are in the 1.0.2 package.
 
 ```bash
 uvx agenttaint demo          # or: pipx run agenttaint demo
@@ -72,7 +72,7 @@ freely):
     "agenttaint-protected": {
       "command": "/home/you/.local/bin/uvx",
       "args": [
-        "agenttaint@1.0.1",
+        "agenttaint@1.0.2",
         "proxy",
         "--config",
         "/home/you/agenttaint/agenttaint.yaml"
@@ -85,8 +85,8 @@ freely):
 Cursor gets the same command in `cursor_mcp.json`. Claude Code gets
 `claude_code_add.sh`. Presets (`strict`, `balanced`, `permissive`) are explained in
 [policies/presets](policies/presets/README.md). `demo`, `--preset` and the
-`clients/` files are in the 1.0.1 package. The container image is published at
-`ghcr.io/marouane2005/agenttaint` (tags `1.0.1`, `1.0` and `latest`). To work
+`clients/` files are in the 1.0.2 package. The container image is published at
+`ghcr.io/marouane2005/agenttaint` (tags `1.0.2`, `1.0.1`, `1.0` and `latest`). To work
 on this repository, use the [source install](#quick-start).
 
 ## How it works

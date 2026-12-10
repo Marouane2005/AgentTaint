@@ -222,9 +222,9 @@ jobs:
       - name: Install from the bundle only (no package index)
         run: |
           python3 -m venv /tmp/rel
-          /tmp/rel/bin/pip install --no-index --find-links dist/agenttaint-1.0.1/wheels \
+          /tmp/rel/bin/pip install --no-index --find-links dist/agenttaint-1.0.2/wheels \
             agenttaint "agenttaint-agent-sdk[postgres]"
-          /tmp/rel/bin/agenttaint --version | grep -x "agenttaint 1.0.1"
+          /tmp/rel/bin/agenttaint --version | grep -x "agenttaint 1.0.2"
           /tmp/rel/bin/python -c "import agenttaint_api.app as a; assert a.ui_directory()"
           /tmp/rel/bin/agenttaint --no-color demo | tee /tmp/demo.txt
           grep -q "BLOCK   email.send to=accounts@payments-desk.example" /tmp/demo.txt
@@ -233,11 +233,11 @@ jobs:
       - name: Free edition artifacts carry no Pro code, Pro dependency or secrets
         run: |
           set -euo pipefail
-          python3 scripts/check_free_artifacts.py dist/agenttaint-1.0.1/wheels
+          python3 scripts/check_free_artifacts.py dist/agenttaint-1.0.2/wheels
           # Resolving the CLI from the bundle must never pull in agenttaint-pro.
           python3 -m venv /tmp/resolve
           /tmp/resolve/bin/pip install --quiet --dry-run --no-index \
-            --find-links dist/agenttaint-1.0.1/wheels --report /tmp/resolve.json agenttaint
+            --find-links dist/agenttaint-1.0.2/wheels --report /tmp/resolve.json agenttaint
           python3 -c "import json,sys; names=[i['metadata']['name'].lower() for i in json.load(open('/tmp/resolve.json'))['install']]; print(len(names),'distributions'); sys.exit('agenttaint-pro' in names)"
           # The installed server reports the free edition; asking for Pro without it stays free.
           for plugins in "" "pro"; do
@@ -267,7 +267,7 @@ jobs:
         run: |
           set -euo pipefail
           STACK=/tmp/stack
-          cp -R dist/agenttaint-1.0.1 "$STACK"
+          cp -R dist/agenttaint-1.0.2 "$STACK"
           cd "$STACK"
           /tmp/rel/bin/agenttaint init . >/dev/null
           docker compose up -d --build --wait
@@ -278,6 +278,6 @@ jobs:
           echo "::add-mask::$TOKEN"
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "X-AgentTaint-Token: $TOKEN" \
             http://127.0.0.1:8080/api/v1/decisions)" = 200
-          docker compose run --rm -T proxy version | grep "agenttaint 1.0.1"
+          docker compose run --rm -T proxy version | grep "agenttaint 1.0.2"
           docker compose exec -T dashboard id -u | grep -x 10001
           docker compose down -v
