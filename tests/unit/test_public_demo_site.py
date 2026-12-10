@@ -40,7 +40,7 @@ def demo_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_health_reports_demo(demo_client: TestClient) -> None:
     body = demo_client.get("/api/v1/health").json()
     assert body["demo_mode"] is True and body["site_enabled"] is True
-    assert body["version"] == "1.0.1"
+    assert body["version"] == "1.0.2"
 
 
 def test_healthz_is_lightweight(demo_client: TestClient) -> None:
