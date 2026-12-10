@@ -7,6 +7,8 @@
 [![AgentTaint MCP server on Glama](https://glama.ai/mcp/servers/Marouane2005/AgentTaint/badges/score.svg)](https://glama.ai/mcp/servers/Marouane2005/AgentTaint)
 [![M8ven Score](https://m8ven.ai/badge/mcp/marouane2005-agenttaint-n3z737?v=844c1cc5e72c2b8e4909e772b1ff5add)](https://m8ven.ai/mcp/marouane2005-agenttaint-n3z737?s=readme)
 [![AgentTaint · Provenance firewall for MCP tool calls on LaunchNest](https://launchnest.io/badge/agenttaint-provenance-firewall-for-mcp-tool-calls.svg?variant=listed)](https://launchnest.io/p/agenttaint-provenance-firewall-for-mcp-tool-calls)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-marouane2005-agenttaint-ff6403a4/badge.svg)](https://www.tensorblock.co/mcp/servers/github-marouane2005-agenttaint-ff6403a4)
+
 
 <!-- mcp-name: io.github.Marouane2005/agenttaint -->
 
