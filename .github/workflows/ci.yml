@@ -28,7 +28,7 @@ jobs:
         run: make lint
 
       - name: Ruff format check
-        run: python3 -m ruff format --check packages integrations tests scripts
+        run: python3 -m ruff format --check packages integrations tests scripts examples/sentry-agent
 
       - name: Typecheck
         run: make typecheck

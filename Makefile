@@ -1,6 +1,6 @@
 .PHONY: install test lint typecheck benchmark benchmark-bge benchmark-experiment \
 	eval-m13 api dashboard dashboard-install dashboard-test dashboard-lint test-all \
-	demo demo-compose
+	demo demo-compose sentry-agent
 
 PYTHON ?= python3
 API_PORT ?= 8080
@@ -26,7 +26,10 @@ test:
 	$(PYTHON) -m pytest -q
 
 lint:
-	$(PYTHON) -m ruff check packages integrations tests scripts
+	$(PYTHON) -m ruff check packages integrations tests scripts examples/sentry-agent
+
+sentry-agent:
+	bash examples/sentry-agent/run_matrix.sh
 
 benchmark:
 	$(PYTHON) -m agenttaint_benchmark run --split test --seed 2120 --semantic-backend fixture
