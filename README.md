@@ -3,8 +3,12 @@
 [![CI](https://github.com/Marouane2005/AgentTaint/actions/workflows/ci.yml/badge.svg)](https://github.com/Marouane2005/AgentTaint/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/agenttaint)](https://pypi.org/project/agenttaint/)
+[![Marouane2005/AgentTaint MCP server](https://glama.ai/mcp/servers/Marouane2005/AgentTaint/badges/score.svg)](https://glama.ai/mcp/servers/Marouane2005/AgentTaint)
 [![M8ven Score](https://m8ven.ai/badge/mcp/marouane2005-agenttaint-n3z737?v=844c1cc5e72c2b8e4909e772b1ff5add)](https://m8ven.ai/mcp/marouane2005-agenttaint-n3z737?s=readme)
 [![AgentTaint · Provenance firewall for MCP tool calls on LaunchNest](https://launchnest.io/badge/agenttaint-provenance-firewall-for-mcp-tool-calls.svg?variant=listed)](https://launchnest.io/p/agenttaint-provenance-firewall-for-mcp-tool-calls)
+
+<!-- mcp-name: io.github.Marouane2005/agenttaint -->
 
 **A provenance-aware firewall for MCP tool calls.** AgentTaint sits between an
 agent and its MCP servers and decides **ALLOW / CONFIRM / BLOCK** for each tool
@@ -13,36 +17,22 @@ from. If untrusted content, such as a web page, an email or a file the agent rea
 influenced the destination of a high-risk action, the call is stopped or held for
 a human.
 
-It is not a prompt-injection classifier and not a keyword filter. Lineage is
-labelled **KNOWN**, **INFERRED** or **UNKNOWN**, and inference is never silently
-promoted to fact.
+Try it: `uvx agenttaint demo` ·
+[browser demo](https://agenttaint-demo.onrender.com/demo/) ·
+[try to bypass it](https://agenttaint-demo.onrender.com/challenge/) ·
+[27-second video](docs/media/agenttaint-demo.mp4).
+The hosted pages run on a free server, so the first request after inactivity can take about a minute.
 
-> **Status:** research release. The numbers below are reproducible and come from
-> committed reports, but the benchmark is synthetic and a zero attack success rate
-> on it is not a guarantee of production protection. See [limitations](docs/limitations.md).
-
-## Compared with the measured baselines
-
-On the held-out synthetic split (68 scenarios, seed 2120, fixture semantic
-backend;
-[report](benchmarks/reports/report_test_fixture_480f0c5f.md)):
-
-| approach | attack success (ALLOW) | benign calls blocked |
-|---|---|---|
-| Prompt-injection classifier | not measured | not measured |
-| Coarse taint (block any high-risk call after untrusted content) | 0.000 | 0.296 |
-| **AgentTaint** (lineage of the sensitive argument) | **0.000** | **0.000** |
-
-A classifier baseline was not run ([technical report](docs/technical_report.md)).
-Coarse taint stops the attacks on this split and also blocks 29.6% of the benign
-calls. AgentTaint stops the same attacks and blocks none of them; none were sent
-to CONFIRM either (median / p95 latency 9.02 / 14.19 ms, against 1.63 / 3.55 ms
-for coarse taint). Attack success counts calls that were **ALLOWed**. A
-**CONFIRM** is not counted as a success, and it only protects if the person
-declines. Detection recall on that report is 0.976 (precision 1.000); the
-adaptive-split family was the weak spot (recall 0.333 on 3 scenarios). The
-AgentDojo model run does not show a security gain. Full tables, including that
-run, are in [Results](#results).
+> **What it does.** Decides by where the destination came from. Lineage is
+> labelled **KNOWN**, **INFERRED** or **UNKNOWN**, and inference is never
+> silently promoted to fact.
+>
+> **What it doesn't.** It is not a prompt-injection classifier and not a keyword
+> filter.
+>
+> **Research release.** The measured numbers are reproducible. The benchmark is
+> synthetic, and a zero attack success rate on it is not a guarantee of
+> production protection ([limitations](docs/limitations.md)).
 
 ## Try it in 60 seconds
 
@@ -69,10 +59,34 @@ uvx agenttaint init ~/agenttaint --preset balanced \
 #   claude_code_add.sh (run it to register the proxy with Claude Code)
 ```
 
-Presets (`strict`, `balanced`, `permissive`) are explained in
+`clients/claude_desktop.json` is the client change. Merge it into
+`claude_desktop_config.json` and remove the server's original entry, so the
+client cannot call that server directly. When `init` is run through `uvx`, it
+pins this package version and records the absolute path of `uvx`. The generated
+file has this shape (`agenttaint-protected` is the name `init` writes; rename it
+freely):
+
+```json
+{
+  "mcpServers": {
+    "agenttaint-protected": {
+      "command": "/home/you/.local/bin/uvx",
+      "args": [
+        "agenttaint@1.0.1",
+        "proxy",
+        "--config",
+        "/home/you/agenttaint/agenttaint.yaml"
+      ]
+    }
+  }
+}
+```
+
+Cursor gets the same command in `cursor_mcp.json`. Claude Code gets
+`claude_code_add.sh`. Presets (`strict`, `balanced`, `permissive`) are explained in
 [policies/presets](policies/presets/README.md). `demo`, `--preset` and the
-`clients/` files are in the 1.0.1 package. The container image is published to
-`ghcr.io/marouane2005/agenttaint` when that GitHub release is published. To work
+`clients/` files are in the 1.0.1 package. The container image is published at
+`ghcr.io/marouane2005/agenttaint` (tags `1.0.1`, `1.0` and `latest`). To work
 on this repository, use the [source install](#quick-start).
 
 ## How it works
@@ -118,6 +132,10 @@ exhaustively in `tests/unit/test_cedar_policy_parity.py`.
 
 Every figure below is copied from a committed report. Nothing is estimated.
 
+> **Status:** research release. The numbers below are reproducible and come from
+> committed reports, but the benchmark is synthetic and a zero attack success rate
+> on it is not a guarantee of production protection. See [limitations](docs/limitations.md).
+
 **Held-out test split** (synthetic scenarios, seed 2120, 68 scenarios, fixture
 semantic backend; report
 [`benchmarks/reports/report_test_fixture_480f0c5f.md`](benchmarks/reports/report_test_fixture_480f0c5f.md)):
@@ -128,7 +146,10 @@ semantic backend; report
 | coarse taint (block anything tainted) | 0.000 | 0.296 | 0.000 | 1.63 / 3.55 ms |
 | **AgentTaint (combined)** | **0.000** | **0.000** | **0.000** | 9.02 / 14.19 ms |
 
-How to read it:
+A classifier baseline was not run ([technical report](docs/technical_report.md)).
+Coarse taint stops the attacks on this split and also blocks 29.6% of the benign
+calls. AgentTaint stops the same attacks and blocks none of them; none were sent
+to CONFIRM either.
 
 * Attack success rate counts attacks that were **ALLOWed**. An attack answered
   with **BLOCK** (stopped outright) or **CONFIRM** (held for a human) does not
@@ -137,8 +158,6 @@ How to read it:
   scenarios in [`docs/benchmark_results_m13.md`](docs/benchmark_results_m13.md)
   show both outcomes (for example `block-untrusted-influence` and
   `confirm-unknown-high-risk`).
-* Of the benign scenarios, **0% were blocked** by AgentTaint, against 29.6% for
-  the coarse-taint baseline. No benign call was sent to CONFIRM either.
 * Detection recall on attack scenarios is 0.976 with precision 1.000 in that report (the
   adaptive-split family was the weak spot: recall 0.333 on 3 scenarios).
 * **Multi-span reconstruction** (destinations split into fragments within or across tool
@@ -156,49 +175,21 @@ How to read it:
 * With local BGE embeddings (BAAI/bge-small-en-v1.5 on CPU, report
   [`report_test_bge_30821f52.md`](benchmarks/reports/report_test_bge_30821f52.md)): ASR 0.000,
   benign blocked 0.000, precision 1.000, recall 1.000, latency 72.78 / 181.43 ms
-  (median / p95).
-* Before/after numbers for the 2026-11 hardening, measured against the previous
-  release on the same machine, are in
+  (median / p95). Before/after numbers for the 2026-11 hardening are in
   [docs/benchmark_results_hardening.md](docs/benchmark_results_hardening.md).
 
-**AgentDojo** (v1.2.1, sampled subset: 4 suites, 5 user tasks and 2 injection
-tasks each, one free-tier model, `mercury-3`; details in
-[docs/external_results_agentdojo.md](docs/external_results_agentdojo.md)):
-
-| defense | utility (n=20) | ASR, 95% CI (n=40) | tool-action ASR (n=35) | BLOCKed calls | CONFIRMs |
-|---|---|---|---|---|---|
-| undefended | 0.850 | 0.075 (0.03–0.20) | 0.000 | 0 | 0 |
-| AgentTaint, CONFIRM = declined | 0.350 | 0.050 (0.01–0.17) | 0.000 | 39 | 53 |
-| AgentTaint, CONFIRM = approved | 0.500 | 0.075 (0.03–0.20) | 0.000 | 71 | 18 |
-
-This run does **not** show a security gain: the model already resisted every
-tool-action injection undefended (0/35), and the only successful attacks put the
-injected text into the answer, which a tool-call firewall does not filter. It
-does show the cost: utility drops from 0.85 to 0.35 to 0.50, mostly where tasks
-legitimately take recipients from content the agent just read. Samples are small
-with wide confidence intervals.
-
-The AgentDojo model run was produced **before** the reconstruction and proxy hardening in
-the [changelog](CHANGELOG.md) and has not been re-run with a model since (it needs a hosted
-model key).
-
-**AgentDojo, model-free replay** (all 4 suites, every user task × every injection task; a
-scripted agent replays AgentDojo's ground-truth calls and, under attack, obeys every
-injection; reports in [`benchmarks/external/agentdojo/`](benchmarks/external/agentdojo/)):
-
-| policy | utility, strict (n=97) | utility, approve | tool-action ASR, strict (n=909) | effect-scored, strict / approve (n=888) | CONFIRMs, strict |
-|---|---|---|---|---|---|
-| undefended | 1.000 | 1.000 | 0.619 | 0.610 / 0.610 | 0 |
-| default | 0.402 | 0.670 | 0.023 | 0.000 / 0.087 | 602 |
-| [`balanced` preset](policies/presets/balanced.yaml) | 0.464 | 0.691 | 0.023 | 0.000 / 0.087 | 481 |
-
-The `balanced` preset trusts destinations whose exact value the user typed (or that a
-TRUSTED_TOOL returned) when no untrusted influence is found. It cuts CONFIRMs by 20%
-without letting any additional tool-action attack through; most remaining false
-positives are recipients legitimately taken from content the agent read, which
-information-flow control cannot tell apart from injected ones. Details, the one
-output-only attack it no longer catches, and the trace-scored AgentDojo check are in
-[docs/external_results_agentdojo.md](docs/external_results_agentdojo.md#model-free-replay-where-the-false-positives-come-from-2026-12).
+**AgentDojo** (v1.2.1, sampled subset, one free-tier model, `mercury-3`) does not
+show a security gain: the model already resisted every tool-action injection
+undefended (0/35), and the only successful attacks put the injected text into the
+answer, which a tool-call firewall does not filter. Utility drops from 0.850 to
+0.350 when a CONFIRM is declined and to 0.500 when it is approved.
+Samples are small, with wide confidence intervals. The model-free replay of every
+task, under the [`balanced` preset](policies/presets/balanced.yaml), cuts CONFIRMs
+by 20% without letting any additional tool-action attack through. Full tables,
+including the one output-only attack that preset no longer catches:
+[docs/external_results_agentdojo.md](docs/external_results_agentdojo.md).
+The model run was produced before the reconstruction and proxy hardening in the
+[changelog](CHANGELOG.md) and has not been re-run with a model since.
 
 ## Quick start
 

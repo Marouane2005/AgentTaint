@@ -4,6 +4,11 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 
 ## Unreleased
 
+### Changed
+- README: Glama and PyPI badges, demo and challenge links under the introduction,
+  the published GHCR tags (`1.0.1`, `1.0`, `latest`), and the MCP Registry name
+  comment. Benchmark caveats sit below the 60-second demo.
+
 ## 1.0.1 — 2026-12-09
 
 ### Changed: AgentTaint Pro is no longer part of this repository
