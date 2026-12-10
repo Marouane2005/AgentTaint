@@ -14,7 +14,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from agenttaint_core.paths import PRESETS
+from agenttaint_core.paths import PRESETS, packaged_preset
 
 from agenttaint_cli import __version__, ui
 from agenttaint_cli.config import AgentTaintConfig, ConfigError, build_observers, load_config
@@ -244,6 +244,18 @@ def _policy_file_problem(path: Path) -> str | None:
     return None
 
 
+def _policy_preset_name(path: Path) -> str | None:
+    """Return the packaged preset the policy file matches byte for byte, if any."""
+    try:
+        body = path.read_bytes()
+    except OSError:
+        return None
+    for name in PRESETS:
+        if packaged_preset(name).read_bytes() == body:
+            return name
+    return None
+
+
 def _trust_registry_problem(path: Path) -> str | None:
     import yaml
     from agenttaint_provenance.trust import load_trust_registry
@@ -279,6 +291,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if cfg.policy_file is not None and cfg.policy_file.is_file():
         problem = _policy_file_problem(cfg.policy_file)
         check(problem is None, f"policy file valid{f': {problem}' if problem else ''}", _POLICY_FIX)
+        preset = _policy_preset_name(cfg.policy_file)
+        check(True, f"policy preset: {preset or 'custom policy (does not match a preset)'}")
     if cfg.trust_registry is not None and cfg.trust_registry.is_file():
         problem = _trust_registry_problem(cfg.trust_registry)
         check(

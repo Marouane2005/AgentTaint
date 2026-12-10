@@ -214,6 +214,25 @@ def test_doctor_validates_policy_and_trust_registry_contents(
     assert "[FAIL] trust registry valid: trust registry: tools['email.send']" in out
 
 
+def test_doctor_names_the_policy_preset_or_custom(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["init", str(tmp_path), "--preset", "balanced", "--backend", "python3 -m http.server"])
+    capsys.readouterr()
+    config = str(tmp_path / "agenttaint.yaml")
+    assert main(["doctor", "--config", config]) == 0
+    assert "policy preset: balanced" in capsys.readouterr().out
+
+    policy = tmp_path / "policies" / "provenance_policy.yaml"
+    body = policy.read_bytes().replace(b"# Balanced preset:", b"# balanced preset:", 1)
+    policy.write_bytes(body)
+    assert main(["doctor", "--config", config]) == 0
+    out = capsys.readouterr().out
+    assert "policy preset: custom policy (does not match a preset)" in out
+    assert "policy preset: balanced" not in out
+    assert policy.read_bytes() == body  # doctor is read-only
+
+
 def test_report_rejects_out_of_range_since(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
