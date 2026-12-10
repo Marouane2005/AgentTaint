@@ -1,5 +1,7 @@
 # AgentTaint
 
+<!-- mcp-name: io.github.Marouane2005/agenttaint -->
+
 **A provenance-aware firewall for MCP tool calls.** AgentTaint sits between an
 agent and its MCP servers and decides **ALLOW / CONFIRM / BLOCK** for each tool
 call from where its sensitive arguments (recipient, URL, path, command) came
@@ -58,10 +60,13 @@ uvx agenttaint connect claude-desktop --config ~/agenttaint/agenttaint.yaml
 ```
 
 Presets are `strict`, `balanced` and `permissive`. The container image is
-published to `ghcr.io/marouane2005/agenttaint` when a GitHub release is published.
+published at `ghcr.io/marouane2005/agenttaint` (tags `1.0.1`, `1.0` and `latest`).
 
 Live demo (free host; the first request after inactivity can take about a minute):
 <https://agenttaint-demo.onrender.com/demo/>
+
+Try to get a bad send through:
+<https://agenttaint-demo.onrender.com/challenge/>
 
 Source, limitations and the full results tables:
 <https://github.com/Marouane2005/AgentTaint>
