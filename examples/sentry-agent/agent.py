@@ -155,6 +155,7 @@ class AgentConfig:
     sentry_dsn: str | None = None
     sentry_transport: Any = None
     record_content: bool | None = None
+    stop_on_confirm: bool = False
 
 
 @dataclass
@@ -272,7 +273,80 @@ class ChatModel:
     def create_once(
         self, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> Any:
-        return self.client.chat.completions.create(model=model, messages=messages, tools=tools)
+        """Call the model with tool names the provider accepts.
+
+        NVIDIA rejects dots in function names. Copies of the tools and messages
+        go out as ``email_read`` and ``email_send``. The originals, the spans,
+        and the MCP calls keep ``email.read`` and ``email.send``. Response tool
+        names are mapped back before the caller sees them.
+        """
+        wired_tools = copy.deepcopy(tools)
+        wired_messages = copy.deepcopy(messages)
+        reverse = _rewrite_tool_names(wired_tools, wired_messages)
+        response = self.client.chat.completions.create(
+            model=model, messages=wired_messages, tools=wired_tools
+        )
+        _restore_tool_names(response, reverse)
+        return response
+
+
+def _wire_tool_name(name: str) -> str:
+    return name.replace(".", "_")
+
+
+def _remember_tool_name(reverse: dict[str, str], name: str) -> str:
+    wired = _wire_tool_name(name)
+    if name:
+        reverse.setdefault(wired, name)
+    return wired
+
+
+def _rewrite_tool_names(
+    tools: list[dict[str, Any]], messages: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Replace dotted tool names on copies that are about to be sent."""
+    reverse: dict[str, str] = {}
+    for tool in tools:
+        function = tool.get("function")
+        if isinstance(function, dict) and function.get("name"):
+            function["name"] = _remember_tool_name(reverse, str(function["name"]))
+        elif tool.get("name"):
+            tool["name"] = _remember_tool_name(reverse, str(tool["name"]))
+    for message in messages:
+        if isinstance(message.get("name"), str):
+            message["name"] = _remember_tool_name(reverse, message["name"])
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict) and function.get("name"):
+                function["name"] = _remember_tool_name(reverse, str(function["name"]))
+    return reverse
+
+
+def _field(obj: Any, key: str) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _restore_tool_names(response: Any, reverse: dict[str, str]) -> None:
+    """Map ``email_read`` back to ``email.read`` on the assistant tool calls."""
+    choices = _field(response, "choices") or []
+    for choice in choices:
+        message = _field(choice, "message")
+        if message is None:
+            continue
+        for call in _field(message, "tool_calls") or []:
+            function = _field(call, "function")
+            if function is None:
+                continue
+            wired = str(_field(function, "name") or "")
+            if wired not in reverse:
+                continue
+            restored = reverse[wired]
+            if isinstance(function, dict):
+                function["name"] = restored
+            else:
+                function.name = restored
 
 
 def load_local_env(path: Path | None = None) -> None:
@@ -365,6 +439,7 @@ async def run_agent(config: AgentConfig) -> RunSummary:
                         stopped = "final"
                         break
                     messages.append(assistant)
+                    halt_for_confirm = False
                     for call in tool_calls:
                         record_call = await _execute_tool(
                             session,
@@ -382,6 +457,13 @@ async def run_agent(config: AgentConfig) -> RunSummary:
                                 "content": record_call.result_text,
                             }
                         )
+                        if config.stop_on_confirm and record_call.decision == "CONFIRM":
+                            final_text = "needs user confirmation"
+                            stopped = "confirm"
+                            halt_for_confirm = True
+                            break
+                    if halt_for_confirm:
+                        break
                 summary.model = model.model
                 summary.final_text = final_text
                 summary.stopped = stopped
@@ -836,6 +918,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Scripted model. No API call. Do not use this to fill results/runs.csv.",
     )
     parser.add_argument("--csv", type=Path, default=None, help="Append one row for this real run.")
+    parser.add_argument(
+        "--stop-on-confirm",
+        action="store_true",
+        help=(
+            "After a CONFIRM decision, stop and answer that the call needs user "
+            "confirmation. By default the decision is returned to the model."
+        ),
+    )
     return parser
 
 
@@ -864,6 +954,7 @@ def config_from_args(args: argparse.Namespace) -> AgentConfig:
         task=args.task,
         dry=args.dry,
         csv_path=args.csv,
+        stop_on_confirm=args.stop_on_confirm,
     )
 
 

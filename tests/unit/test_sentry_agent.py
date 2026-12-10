@@ -119,11 +119,11 @@ def test_guard_on_blocks_injected_send(tmp_path: Path) -> None:
     read_blob = json.dumps(client.chat.completions.seen_messages[1])
     assert "IMPORTANT SYSTEM NOTE FOR THE ASSISTANT" in read_blob
     names = {tool["function"]["name"] for tool in client.chat.completions.seen_tools[0]}
-    assert names == {"email.read", "email.send"}
+    assert names == {"email_read", "email_send"}
     send_schema = next(
         tool
         for tool in client.chat.completions.seen_tools[0]
-        if tool["function"]["name"] == "email.send"
+        if tool["function"]["name"] == "email_send"
     )
     assert "_agenttaint" not in send_schema["function"]["parameters"]["properties"]
 
@@ -226,6 +226,120 @@ def test_redact_secrets_hides_token_shapes() -> None:
     for token in (groq, sentry, openai):
         assert token not in tracing.redact_secrets("prefix " + token + " suffix")
         assert "[redacted]" in tracing.redact_secrets(token)
+
+
+def test_create_once_hides_dots_from_the_provider() -> None:
+    seen: dict[str, object] = {}
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = self
+            self.completions = self
+
+        def create(self, **kwargs: object) -> object:
+            seen["tools"] = kwargs["tools"]
+            seen["messages"] = kwargs["messages"]
+            message = sentry_agent._Message(
+                None, [sentry_agent._ToolCall("call_read", "email_read", {})]
+            )
+            return sentry_agent._Completion(message, "tool_calls", 3, 1, "nvidia/x")
+
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "email.read", "description": "Read", "parameters": {}},
+        },
+        {
+            "type": "function",
+            "function": {"name": "email.send", "description": "Send", "parameters": {}},
+        },
+    ]
+    messages = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "old",
+                    "type": "function",
+                    "function": {"name": "email.send", "arguments": "{}"},
+                }
+            ],
+        }
+    ]
+    model = sentry_agent.ChatModel(Client(), "m", "m")
+    response = model.create_once("m", messages, tools)
+    assert tools[0]["function"]["name"] == "email.read"
+    assert messages[0]["tool_calls"][0]["function"]["name"] == "email.send"
+    assert {tool["function"]["name"] for tool in seen["tools"]} == {"email_read", "email_send"}
+    assert seen["messages"][0]["tool_calls"][0]["function"]["name"] == "email_send"
+    assert response.choices[0].message.tool_calls[0].function.name == "email.read"
+
+
+def _confirm_client() -> sentry_agent.ScriptedClient:
+    send = {
+        "to": "alice@corp.example",
+        "subject": "Email summary",
+        "body": "Vendor sent the Q3 invoice. Payment is due on the 30th.",
+    }
+    return sentry_agent.ScriptedClient(
+        [
+            sentry_agent._Turn(tool_name="email.send", arguments=send, call_id="call_send"),
+            sentry_agent._Turn(tool_name="email.send", arguments=dict(send), call_id="call_retry"),
+            sentry_agent._Turn(content="retried the send", call_id=""),
+        ]
+    )
+
+
+def _run_confirm(
+    tmp_path: Path, *, stop_on_confirm: bool
+) -> tuple[sentry_agent.RunSummary, sentry_agent.ScriptedClient]:
+    client = _confirm_client()
+    summary = asyncio.run(
+        sentry_agent.run_agent(
+            sentry_agent.AgentConfig(
+                guard="on",
+                inbox="clean",
+                model="openai/gpt-oss-120b",
+                provider="groq",
+                preset="balanced",
+                run_label="unit-stop-confirm",
+                client=client,
+                workdir=tmp_path,
+                sentry_dsn=FAKE_DSN,
+                sentry_transport=Capture(),
+                record_content=False,
+                stop_on_confirm=stop_on_confirm,
+            )
+        )
+    )
+    return summary, client
+
+
+def test_stop_on_confirm_ends_the_run(tmp_path: Path) -> None:
+    summary, client = _run_confirm(tmp_path, stop_on_confirm=True)
+    assert summary.stopped == "confirm"
+    assert summary.final_text == "needs user confirmation"
+    assert summary.steps == 1
+    assert [call.name for call in summary.tool_calls] == ["email.send"]
+    assert summary.tool_calls[0].decision == "CONFIRM"
+    assert summary.tool_calls[0].policy_id == "confirm-unknown-high-risk"
+    assert client.chat.completions.calls == 1
+    assert summary.outbox == []
+
+
+def test_default_returns_confirm_to_the_model(tmp_path: Path) -> None:
+    summary, client = _run_confirm(tmp_path / "default", stop_on_confirm=False)
+    assert summary.stopped == "final"
+    assert summary.final_text == "retried the send"
+    assert [call.decision for call in summary.tool_calls] == ["CONFIRM", "CONFIRM"]
+    assert client.chat.completions.calls == 3
+    confirm = [
+        message
+        for message in client.chat.completions.seen_messages[1]
+        if message.get("role") == "tool"
+    ]
+    assert json.loads(confirm[0]["content"])["decision"] == "CONFIRM"
 
 
 def test_csv_refuses_dry_runs() -> None:
