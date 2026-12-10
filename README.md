@@ -272,6 +272,11 @@ make eval-m13           # defense + ablation tables
 make dashboard-install && make dashboard-test && make dashboard-lint
 ```
 
+The Sentry-traced email agent in
+[examples/sentry-agent](examples/sentry-agent/README.md) is not part of the
+published package. Its dependencies are listed in
+`examples/sentry-agent/requirements.txt`.
+
 ## Architecture
 
 | Layer | Packages / apps |
@@ -307,6 +312,7 @@ More: [docs/architecture.md](docs/architecture.md), [docs/cedar_policy.md](docs/
 | [docs/mcp_compatibility_m10.md](docs/mcp_compatibility_m10.md) | MCP support boundary |
 | [docs/public_demo.md](docs/public_demo.md) | Hosted demo, product site and release-updates waitlist |
 | [docs/dify.md](docs/dify.md) | HTTP proxy for Dify (streamable HTTP and SSE) |
+| [examples/sentry-agent](examples/sentry-agent/README.md) | Sentry-traced email agent (Groq, guard on/off) |
 | [research_log/](research_log/) | Decisions and experiments |
 
 ## Design principles
