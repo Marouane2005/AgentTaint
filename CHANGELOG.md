@@ -14,6 +14,9 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   server answers instead of staying blank while the full page arrives.
 - The scheduled keep-warm ping runs every five minutes and waits long enough
   for a sleeping free instance to finish starting.
+- The provenance graph legend and node labels stay light on the dark graph,
+  including when the rest of the page uses a light theme. The graph fits its
+  nodes in the view and centers them, instead of leaving them piled in a corner.
 
 ## 1.0.2 — 2026-12-10
 

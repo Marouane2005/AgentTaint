@@ -71,4 +71,12 @@ describe("buildStoredFlow", () => {
     expect(flow.edges.every((edge) => !edge.onPath)).toBe(true);
     expect(flow.nodes.every((node) => !node.onPath)).toBe(true);
   });
+
+  it("places each node on its own spot instead of one corner", () => {
+    const flow = buildStoredFlow(spans, edges, null);
+    const spots = new Set(flow.nodes.map((node) => `${node.x},${node.y}`));
+    const xs = flow.nodes.map((node) => node.x);
+    expect(spots.size).toBe(flow.nodes.length);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(40);
+  });
 });
