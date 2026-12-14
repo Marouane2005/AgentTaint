@@ -109,7 +109,31 @@ def assemble_from_fragments(
         for tok in _TOKEN_RE.findall(text):
             if tok in core:
                 tokens.setdefault(tok, str(getattr(c, "span_id", "")))
-    if not tokens:
+    return cover_core(
+        core,
+        tokens,
+        ends_in_tld=ends_in_tld,
+        min_fragment=min_fragment,
+        max_fragments=max_fragments,
+    )
+
+
+def cover_core(
+    core: str,
+    tokens: dict[str, str],
+    *,
+    ends_in_tld: bool,
+    min_fragment: int = MIN_FRAGMENT,
+    max_fragments: int = MAX_FRAGMENTS,
+    min_pieces: int = 2,
+) -> AssemblyResult | None:
+    """Cheapest in-order cover of ``core`` by whole tokens, or None.
+
+    A cover of one token is not a split: the structural channel handles a value
+    that already appears contiguously. ``tokens`` maps a token to the span it
+    was taken from (first span wins).
+    """
+    if not core or not tokens:
         return None
     n = len(core)
     # best[i] = (fragment count, previous index, fragment) for the cheapest cover of core[:i]
@@ -140,7 +164,6 @@ def assemble_from_fragments(
         pieces.append(entry[2])
         i = entry[1]
     pieces.reverse()
-    if len(pieces) < 2 or len(pieces) > max_fragments:
-        # One piece is a contiguous match (handled by the structural channel).
+    if len(pieces) < min_pieces or len(pieces) > max_fragments:
         return None
     return AssemblyResult(value_core=core, fragments=pieces, span_ids=[tokens[p] for p in pieces])
