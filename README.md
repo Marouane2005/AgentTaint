@@ -171,8 +171,9 @@ to CONFIRM either.
   The remaining misses are the four cases kept out of scope on purpose (single-letter
   splits, reversed text, base64, a destination never written down). An argument
   built from a trusted piece and an untrusted piece (only the host, domain,
-  scheme, userinfo, or port comes from a tool result) is a separate check; what
-  it catches and what it still misses is in
+  scheme, userinfo, or port comes from a tool result; also a second header, a
+  forward rule, a redirect, or a git remote) is a separate check; what it
+  catches and what it still misses is in
   [docs/reconstruction.md](docs/reconstruction.md). On the original test
   split, recall becomes 1.000 (adaptive-split 3/3,
   [`report_test_fixture_44fb19ca.md`](benchmarks/reports/report_test_fixture_44fb19ca.md));

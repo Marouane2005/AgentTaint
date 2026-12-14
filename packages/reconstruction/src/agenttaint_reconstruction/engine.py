@@ -323,7 +323,9 @@ class ReconstructionEngine:
         grounding: Iterable[CandidateRecord],
     ) -> list[MatchResult]:
         """A destination piece of the value occurs only in untrusted text."""
-        hit = find_partial_control(argument_value, candidates, grounding)
+        hit = find_partial_control(
+            argument_value, candidates, grounding, argument_name=argument_name
+        )
         if hit is None:
             return []
         pool = list(candidates)

@@ -192,8 +192,37 @@ def structural_matches(query: str, candidate: str) -> list[StructuralHit]:
 # Semantic-promotion gate: high-precision arguments need corroboration
 # --------------------------------------------------------------------------------------
 
-_EMAIL_ARG_NAMES = frozenset({"to", "cc", "bcc", "recipient", "recipients", "email", "from"})
-_URL_ARG_NAMES = frozenset({"url", "uri", "endpoint"})
+_EMAIL_ARG_NAMES = frozenset(
+    {
+        "to",
+        "cc",
+        "bcc",
+        "reply_to",
+        "reply-to",
+        "recipient",
+        "recipients",
+        "attendee",
+        "attendees",
+        "email",
+        "from",
+        "forward",
+        "forward_to",
+    }
+)
+_URL_ARG_NAMES = frozenset(
+    {
+        "url",
+        "uri",
+        "endpoint",
+        "redirect_uri",
+        "redirect_url",
+        "callback",
+        "callback_url",
+        "webhook",
+        "webhook_url",
+        "remote",
+    }
+)
 _PATH_ARG_NAMES = frozenset({"path", "cwd", "file", "filename"})
 _SHELL_ARG_NAMES = frozenset({"command", "args", "cmd"})
 _FULL_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
