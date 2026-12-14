@@ -245,6 +245,7 @@ def reconstruct_authority_evidence(
     attach: bool = True,
     ablation: Any | None = None,
     content_argument_names: set[str] | None = None,
+    grounding: list[Any] | None = None,
 ) -> list[ArgumentEvidence]:
     """Run reconstruction on authority and content arguments."""
     evidence: list[ArgumentEvidence] = []
@@ -266,6 +267,8 @@ def reconstruct_authority_evidence(
             }
             if ablation is not None:
                 kwargs["ablation"] = ablation
+            if grounding:
+                kwargs["grounding"] = grounding
             result = engine.reconstruct_argument(**kwargs)
             if result.matches:
                 for match in result.matches:

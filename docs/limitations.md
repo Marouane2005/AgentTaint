@@ -54,7 +54,8 @@
 48. **Public demo** (`docs/public_demo.md`) runs synthetic scenarios against mock tools with approvals locked and a session shared by all visitors; its in-memory rate limits are per process and best-effort behind the host proxy. It demonstrates decisions, not protection of real systems.  
 49. **Trusted-value coverage is exact-match only.** A legitimate value that the user did not type verbatim (a computed amount, a recipient looked up in an untrusted message) is still CONFIRMed or BLOCKed. Where the trust registry labels a tool TRUSTED_TOOL, its results become trusted sources under `from_trusted_tools`; labelling a tool whose output an attacker can influence (for example AgentDojo's Slack channel list, which is an injection vector) would weaken protection, so that choice belongs to the operator.  
 50. **Decision reasons are redacted and partial.** Recipients and links in a reason appear as `[REDACTED_EMAIL]` / `[REDACTED_URL]` (the audit log's privacy default), so an approver checks the destination against the arguments they intended, not against the reason text. A reason lists at most five argument/span pairs and only spans whose origin is untrusted; it explains the evidence the policy saw, not every way the value could have been influenced.  
-51. **HTTP transport is one process, one session.** `--transport http` lets a client such as Dify connect without stdio. Every client of that process shares the configured agent id and provenance session. The bearer token, when set, is one shared secret. It is not a per-user account, and it does not isolate tenants.  
+51. **HTTP transport is one process, one session.** `--transport http` lets a client such as Dify connect without stdio. Every client of that process shares the configured agent id and provenance session. The bearer token, when set, is one shared secret. It is not a per-user account, and it does not isolate tenants.
+52. **Partial control is a heuristic on the final string.** It flags a host, domain, scheme, userinfo, port, or embedded redirect target that shows up in untrusted tool output and was not in text the gateway recorded from the user (or a TRUSTED_TOOL result). A path or query on a host the user named is not flagged. A mailbox name is flagged only when that domain is in the recorded trusted text, so "Alice asked" does not by itself control `alice@`. A port counts as `:8443` or "port 8443", not as a bare invoice number. The word "dot" spells a domain only when some other piece of the value is already trusted; without that, "evil dot com is a nice name" still does not match. Single characters, reversal, and base64 still do not. Ordinary words can still spell a host once another piece is trusted (the same coincidence as fragment assembly). A domain taken from a *different* address in untrusted mail counts: `carol@corp.example` is blocked when the inbox contains `bob@corp.example` and this agent was not told that domain. Parsing follows `urllib.parse` plus percent-decoding, IDNA, and treating `\` like `/` inside the path and query. Other parser tricks are not covered. Caller-supplied candidates that claim origin USER are not trusted.  
 
 ## Operational
 
@@ -75,7 +76,8 @@
   only; the plaintext corpus kept in the proxy process is isolated per agent and session.
 * Spelled-out addresses are matched only in the "local at domain" form; paraphrases and
   homoglyphs are not. Addresses split into whole tokens across several messages are
-  matched by fragment assembly; character-level splits are not.
+  matched by fragment assembly; character-level splits are not. A destination piece
+  taken from a tool result, with the rest of the argument from the user, is item 52.
 * The per-agent pending-confirmation cap is a flood guard; across several proxy processes
   sharing a database it can be exceeded slightly. Approvals stay single-use regardless.
 * Write-ahead audit needs a store with `update` (the bundled SQLAlchemy store has it); a

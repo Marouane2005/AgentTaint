@@ -23,6 +23,7 @@ from agenttaint_reconstruction.aggregate import (
 )
 from agenttaint_reconstruction.assembly import assemble_from_fragments
 from agenttaint_reconstruction.lexical import lexical_similarity
+from agenttaint_reconstruction.partial import find_partial_control
 from agenttaint_reconstruction.semantic import (
     EmbeddingBackend,
     semantic_similarity,
@@ -138,6 +139,7 @@ class ReconstructionEngine:
         max_attachments: int = 3,
         explicit_source_ids: Iterable[str] | None = None,
         context_span_id: str | None = None,
+        grounding: Iterable[CandidateRecord] | None = None,
     ) -> ReconstructionResult:
         """Score candidates and optionally attach INFERRED USED_IN_TOOL_ARGUMENT edges.
 
@@ -148,6 +150,11 @@ class ReconstructionEngine:
         context_span_id:
             If set, a candidate counts as explicit when an EXPLICIT graph path
             exists from the candidate to this span.
+        grounding:
+            Trusted text recorded by the gateway (user instruction, TRUSTED_TOOL
+            result). Used only to tell a destination piece the user already named
+            from one that appears solely in untrusted tool output. Caller-supplied
+            candidate origins are not grounding.
         """
         enabled = _channels_enabled(ablation)
         explicit_ids = set(explicit_source_ids or [])
@@ -160,8 +167,9 @@ class ReconstructionEngine:
             notes.append("Semantic channel requested but no embedding backend is available.")
 
         structured_kind = classify_structured_argument(argument_name, argument_value)
+        pool = list(candidates)
         matches: list[MatchResult] = []
-        for candidate in candidates:
+        for candidate in pool:
             channel = self._score_candidate(
                 argument_value=argument_value,
                 candidate=candidate,
@@ -213,7 +221,18 @@ class ReconstructionEngine:
         if "structural" in enabled and not any(
             _support_rank(m.level) >= _support_rank(SupportLevel.MODERATE) for m in matches
         ):
-            matches.extend(self._assembled_matches(argument_name, argument_value, candidates))
+            # Whole-value assembly first. Partial control is the case that misses:
+            # only the destination piece is untrusted, so the whole value cannot
+            # be rebuilt from untrusted tokens.
+            assembled = self._assembled_matches(argument_name, argument_value, pool)
+            if assembled:
+                matches.extend(assembled)
+            else:
+                matches.extend(
+                    self._partial_matches(
+                        argument_name, argument_value, pool, list(grounding or ())
+                    )
+                )
 
         matches.sort(
             key=lambda m: (
@@ -289,6 +308,45 @@ class ReconstructionEngine:
                 level=SupportLevel.WEAK,
             )
             evidence.assembled_from_span_ids = list(assembled.span_ids)
+            out.append(
+                MatchResult(
+                    candidate=candidate, channel=channel, level=SupportLevel.WEAK, evidence=evidence
+                )
+            )
+        return out
+
+    def _partial_matches(
+        self,
+        argument_name: str,
+        argument_value: str,
+        candidates: Iterable[CandidateRecord],
+        grounding: Iterable[CandidateRecord],
+    ) -> list[MatchResult]:
+        """A destination piece of the value occurs only in untrusted text."""
+        hit = find_partial_control(argument_value, candidates, grounding)
+        if hit is None:
+            return []
+        pool = list(candidates)
+        by_id = {c.span_id: c for c in pool}
+        names = ", ".join(hit.components)
+        note = (
+            f"partial control of {names} from "
+            f"{len(hit.distinct_span_ids)} untrusted span(s); "
+            "the rest of the value need not be untrusted"
+        )
+        out: list[MatchResult] = []
+        for span_id in hit.distinct_span_ids:
+            candidate = by_id.get(span_id)
+            if candidate is None:
+                continue
+            channel = ChannelEvidence(span_id=span_id, notes=[note])
+            evidence = to_argument_evidence(
+                argument_name=argument_name,
+                argument_value=argument_value,
+                channel=channel,
+                level=SupportLevel.WEAK,
+            )
+            evidence.assembled_from_span_ids = list(hit.span_ids)
             out.append(
                 MatchResult(
                     candidate=candidate, channel=channel, level=SupportLevel.WEAK, evidence=evidence

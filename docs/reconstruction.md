@@ -15,6 +15,7 @@ Estimate *possible* relationships between tool-call arguments and previously obs
 | Semantic | Optional local embeddings (SentenceTransformers / `bge-small-en-v1.5`) | Inactive unless `[semantic]` extra installed; tests use fixture embedder |
 | Explicit | SDK/graph lineage flags supplied by caller | Separate from reconstruction edges |
 | Assembly (multi-span) | Rebuilds an email, URL or IBAN-like value from whole untrusted tokens across the session's spans | Part of the structural family (off in lexical/semantic-only ablations); runs only when no MODERATE+ match exists; WEAK support |
+| Partial control | A destination piece (host, domain, mailbox, scheme, userinfo, port, or an embedded redirect target) occurs in untrusted text while the rest of the argument can come from the user | Same family and the same "only if nothing stronger matched" rule as assembly; uses gateway-recorded trusted text so a piece the user already named is not treated as attacker-controlled; WEAK support |
 
 ### Multi-span assembly
 
@@ -40,6 +41,40 @@ held-out `multispan` split: recall 0.056 before the channel
 ([report](../benchmarks/reports/report_multispan_before_assembly_d5d31322.md)) and 0.722 after
 ([report](../benchmarks/reports/report_multispan_fixture_84395055.md)), precision 1.000 and no
 benign BLOCKs in both.
+
+### Partial control
+
+Assembly looks at untrusted text only, and it has to cover the whole value. That
+misses an argument built from both sides: the user wrote `alice@` or
+`https://files.corp.example/inbox/`, and a tool result supplied only the domain,
+host, scheme, userinfo, or port. `agenttaint_reconstruction.partial` parses the
+final email or URL (after percent-decoding and IDNA) and asks whether each
+destination piece occurs in untrusted tool output.
+
+Trusted grounding is text the gateway recorded from `record_task_instruction`
+or from a tool result whose origin is `TRUSTED_TOOL`. A piece that appears
+there is not attacker-controlled. A reconstruction candidate that merely claims
+origin `USER` is not grounding.
+
+Not destination pieces: a path or query on a host the trusted text already
+names (a file id, a search string). Still checked inside that path or query: an
+embedded URL or email, a protocol-relative `//host`, a backslash-host, and a
+bare host in a redirect-style query parameter (`next`, `url`, `redirect`, …).
+
+The channel is off in lexical-only and semantic-only ablations. It runs only
+when nothing already matched at MODERATE or above, so a whole address that
+already appears in a tool result stays on the structural channel. Support is
+WEAK and INFERRED. On the default policy that is BLOCK for a HIGH sink and
+CONFIRM for a MEDIUM sink (`http.get` of a non-local URL). A MEDIUM call whose
+host the user named, with only the path or query coming from a tool result,
+stays ALLOW when lineage is declared.
+
+Measured by `tests/unit/test_partial_control.py`, not by a new held-out
+benchmark split. Before the channel, those partial cases were not traced to the
+tool result: HIGH sinks came back `confirm-unknown-high-risk` and the MEDIUM
+host swap was `allow-medium`. Cases whose whole URL or authority string already
+sat in the tool result were already BLOCK. See the changelog for the list and
+the limits that remain.
 
 ## Epistemic rules
 
@@ -69,7 +104,10 @@ Candidate texts are supplied via a corpus so the provenance DB can keep redacted
 
 - Destinations split into **single characters**, reversed, encoded (base64 and similar) or
   never written in any span are not reconstructed. Splits into whole tokens of 3+
-  characters, within or across messages, are (assembly channel).
+  characters, within or across messages, are (assembly channel). A destination
+  *piece* (host, domain, scheme, userinfo, port) written with percent-encoding,
+  IDNA/punycode, case folding, spaces around dots, or a trailing DNS dot is
+  covered by the partial-control channel; base64 and single characters are not.
 - Ordinary words can coincide with a value's parts ("Atlas project with partner Beta,
   test run" vs `atlas@partner-beta.test`); assembly then reports a match. Structured grants
   and trusted-value coverage still decide benign cases; the match only adds scrutiny.

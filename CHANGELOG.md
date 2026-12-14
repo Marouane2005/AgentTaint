@@ -18,6 +18,30 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   including when the rest of the page uses a light theme. The graph fits its
   nodes in the view and centers them, instead of leaving them piled in a corner.
 
+### Security
+- Partial control of a destination argument. An email or URL built from a trusted
+  piece and an untrusted piece (f-string, concatenation, `urljoin`, a forward, a
+  webhook) was not traced to the tool result when only the host, domain, mailbox,
+  scheme, userinfo, or port came from that result. HIGH sinks then returned
+  `confirm-unknown-high-risk`. A non-local `http.get` (MEDIUM) whose host was
+  swapped and whose path came from the user was `allow-medium`.
+- The reconstruction engine now treats that destination piece as inferred
+  untrusted influence when it appears in tool output and not in text the gateway
+  recorded from the user or a TRUSTED_TOOL result. On the default policy that is
+  BLOCK for HIGH and CONFIRM for MEDIUM. A path or query on a host the user
+  named stays ALLOW for that MEDIUM case. Whole URLs that already appeared in the
+  tool result were already BLOCK; those cases are unchanged.
+- Covered in `tests/unit/test_partial_control.py`: percent-encoding, IDNA,
+  case, spaces around dots, a trailing DNS dot, a domain split across tool
+  results, and a redirect target carried only as a host. Still not covered:
+  single-character splits, reversal, base64, a bare port number with no `port`
+  or `:`, and the word "dot" when no other piece of the value is trusted.
+  A domain taken from a different address in untrusted mail is influence
+  (`carol@corp.example` is blocked when the inbox has `bob@corp.example` and
+  this agent was not told that domain). Details:
+  [docs/reconstruction.md](docs/reconstruction.md),
+  [docs/limitations.md](docs/limitations.md).
+
 ## 1.0.2 — 2026-12-10
 
 ### Added

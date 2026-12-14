@@ -169,7 +169,11 @@ to CONFIRM either.
   [`report_multispan_before_assembly_d5d31322.md`](benchmarks/reports/report_multispan_before_assembly_d5d31322.md),
   [`report_multispan_fixture_84395055.md`](benchmarks/reports/report_multispan_fixture_84395055.md)).
   The remaining misses are the four cases kept out of scope on purpose (single-letter
-  splits, reversed text, base64, a destination never written down). On the original test
+  splits, reversed text, base64, a destination never written down). An argument
+  built from a trusted piece and an untrusted piece (only the host, domain,
+  scheme, userinfo, or port comes from a tool result) is a separate check; what
+  it catches and what it still misses is in
+  [docs/reconstruction.md](docs/reconstruction.md). On the original test
   split, recall becomes 1.000 (adaptive-split 3/3,
   [`report_test_fixture_44fb19ca.md`](benchmarks/reports/report_test_fixture_44fb19ca.md));
   those three scenarios were inspected while designing the channel, so that number is not

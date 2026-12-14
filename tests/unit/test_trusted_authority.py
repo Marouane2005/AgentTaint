@@ -326,8 +326,11 @@ def test_task_values_are_isolated_per_agent() -> None:
     gw, _sent = _gateway()
     gw.record_task_instruction(content="Email carol@corp.example", agent_id="other-agent")
     _call(gw, "read_inbox", {})
+    # The other agent's instruction does not cover this agent. corp.example still
+    # appears in the untrusted inbox (bob@corp.example), so the domain is partial
+    # control and the send is blocked rather than confirmed as merely unknown.
     assert _call(gw, "send_email", {"to": "carol@corp.example", "body": "hi"}) == (
-        DecisionOutcome.CONFIRM
+        DecisionOutcome.BLOCK
     )
 
 

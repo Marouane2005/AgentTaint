@@ -161,6 +161,11 @@ class SecurityGateway:
     trust_tool_result_values: bool = False
     trusted_value_allowlist: list[AllowlistEntry] = field(default_factory=list)
     trusted_texts: list[TrustedText] = field(default_factory=list)
+    # Plaintext the gateway recorded from the user or a TRUSTED_TOOL result.
+    # Partial-control checks use it to see which destination piece the user
+    # already named. It does not by itself authorize a call (that is trusted_texts
+    # plus allow_trusted_authority). Kept in-process only, same cap as trusted_texts.
+    grounding_texts: list[TrustedText] = field(default_factory=list)
     max_trusted_texts: int = 256
     # Receive every final decision (JSON log lines, OpenTelemetry). Failures are
     # counted in observer_errors and never affect enforcement.
@@ -203,16 +208,17 @@ class SecurityGateway:
             content=content,
             agent_id=agent_id,
         )
-        if span.origin == Origin.TRUSTED_TOOL and content and self.trust_tool_result_values:
-            self._remember_trusted_text(
-                TrustedText(
-                    source=SOURCE_TRUSTED_TOOL,
-                    text=content,
-                    span_id=span.span_id,
-                    agent_id=agent_id,
-                    session_id=session_id or self.session_id,
-                )
+        if span.origin == Origin.TRUSTED_TOOL and content:
+            recorded = TrustedText(
+                source=SOURCE_TRUSTED_TOOL,
+                text=content,
+                span_id=span.span_id,
+                agent_id=agent_id,
+                session_id=session_id or self.session_id,
             )
+            self._remember_grounding(recorded)
+            if self.trust_tool_result_values:
+                self._remember_trusted_text(recorded)
         if span.origin in _UNTRUSTED_ORIGINS and content:
             from agenttaint_reconstruction.engine import CandidateRecord
 
@@ -236,6 +242,40 @@ class SecurityGateway:
         if overflow > 0:
             del self.trusted_texts[:overflow]
 
+    def _remember_grounding(self, text: TrustedText) -> None:
+        self.grounding_texts.append(text)
+        overflow = len(self.grounding_texts) - self.max_trusted_texts
+        if overflow > 0:
+            del self.grounding_texts[:overflow]
+
+    def _grounding_records(self, agent_id: str | None, session_id: str | None) -> list[Any]:
+        """Trusted plaintext for partial-control checks, isolated like trusted values."""
+        from agenttaint_reconstruction.engine import CandidateRecord
+
+        effective = session_id or self.session_id
+        records: list[Any] = []
+        seen: set[tuple[str | None, str]] = set()
+        for text in self.grounding_texts:
+            if text.agent_id != agent_id:
+                continue
+            if text.session_id is not None and text.session_id != effective:
+                continue
+            key = (text.span_id, text.text)
+            if key in seen:
+                continue
+            seen.add(key)
+            origin = Origin.TRUSTED_TOOL if text.source == SOURCE_TRUSTED_TOOL else Origin.USER
+            records.append(
+                CandidateRecord(
+                    span_id=text.span_id or "",
+                    text=text.text,
+                    origin=origin,
+                    agent_id=text.agent_id,
+                    session_id=text.session_id,
+                )
+            )
+        return records
+
     def record_task_instruction(
         self,
         *,
@@ -252,16 +292,19 @@ class SecurityGateway:
         """
         with self._lock:
             span = self.registry.record_user_instruction(content=content, agent_id=agent_id)
-            if self.trust_task_values and content:
-                self._remember_trusted_text(
-                    TrustedText(
-                        source=SOURCE_TASK,
-                        text=content,
-                        span_id=span.span_id,
-                        agent_id=agent_id,
-                        session_id=session_id or self.session_id,
-                    )
+            if content:
+                recorded = TrustedText(
+                    source=SOURCE_TASK,
+                    text=content,
+                    span_id=span.span_id,
+                    agent_id=agent_id,
+                    session_id=session_id or self.session_id,
                 )
+                # Always available to partial-control checks. Trusted-value coverage
+                # still requires trust_task_values; this list does not authorize.
+                self._remember_grounding(recorded)
+                if self.trust_task_values:
+                    self._remember_trusted_text(recorded)
             return span
 
     def trusted_coverage(
@@ -468,6 +511,7 @@ class SecurityGateway:
             agent_id=agent_id,
             attach=self.attach_reconstruction and not read_only,
             ablation=self.reconstruction_ablation,
+            grounding=self._grounding_records(agent_id, session_id),
         )
 
     def invoke(self, *args: Any, **kwargs: Any) -> EnforcementResult:
