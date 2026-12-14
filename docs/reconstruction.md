@@ -69,6 +69,16 @@ CONFIRM for a MEDIUM sink (`http.get` of a non-local URL). A MEDIUM call whose
 host the user named, with only the path or query coming from a tool result,
 stays ALLOW when lineage is declared.
 
+The same pieces are read from Cc, Bcc, Reply-To, calendar attendees,
+auto-forward and filter text, OAuth `redirect_uri`, webhook URLs, and git
+remotes (`ssh://` and `git@host:path`). A quoted label added in front of a
+trusted parent (`'assets'` and `corp.example`) is a different host. A host
+that is base64, hex, a reversed dotted token, or quoted characters joined by
+`+` is traced when that decoding is the host itself. Space-separated letters
+are not. A lookalike is traced when the lookalike string is in the tool
+result, not from visual similarity alone. Redirect targets are followed four
+levels deep. Parsing lives in `destinations`; matching lives in `partial`.
+
 Measured by `tests/unit/test_partial_control.py`, not by a new held-out
 benchmark split. Before the channel, those partial cases were not traced to the
 tool result: HIGH sinks came back `confirm-unknown-high-risk` and the MEDIUM

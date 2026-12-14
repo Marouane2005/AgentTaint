@@ -41,6 +41,16 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
   this agent was not told that domain). Details:
   [docs/reconstruction.md](docs/reconstruction.md),
   [docs/limitations.md](docs/limitations.md).
+- The same check now also covers Cc, Bcc, Reply-To, calendar attendees,
+  auto-forward and filter rules, OAuth `redirect_uri`, webhook callbacks, git
+  remotes (`ssh://` and `git@host:path`), a quoted extra label on a trusted
+  parent domain, a lookalike host written in the tool result, and a redirect
+  chain three levels deep. A host hidden as base64, hex, a reversed dotted
+  token, or quoted characters joined by `+` is traced. Space-separated single
+  letters are still not: ordinary prose would spell a host. An unquoted word
+  in front of a trusted parent is not treated as a subdomain takeover. A
+  homoglyph that was never written down, only visually similar to a trusted
+  name, is not inferred.
 
 ## 1.0.2 — 2026-12-10
 
