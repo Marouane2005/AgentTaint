@@ -2,11 +2,16 @@
 # count as traffic. This job only GETs the liveness URL; it does not deploy,
 # write, or call any other host. It runs from the default branch on a public
 # repository, so it uses the minutes GitHub already gives that repository.
+#
+# GitHub's shortest schedule is 5 minutes, and it often delays or drops the
+# jobs that all start at :00. These minutes sit two minutes off that pile.
+# A free Render service sleeps after about 15 minutes without a request, so a
+# ping that actually runs inside that window is what keeps the demo awake.
 name: Demo keepalive
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -19,11 +24,16 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 6
     steps:
       - name: Ping the public demo
         run: |
-          curl --retry 6 --retry-all-errors --retry-delay 15 --max-time 40 \
-            -fsS "https://agenttaint-demo.onrender.com/healthz" \
-            || curl --retry 4 --retry-all-errors --retry-delay 15 --max-time 40 \
-              -fsS "https://agenttaint-demo.onrender.com/api/v1/health"
+          set -eu
+          # One transfer. A sleeping free instance can take over a minute to
+          # answer. The previous 40s cap expired while it was still starting,
+          # so that attempt never counted as traffic.
+          # --max-time covers this curl only, not a shared retry budget.
+          url="https://agenttaint-demo.onrender.com/healthz"
+          fallback="https://agenttaint-demo.onrender.com/api/v1/health"
+          curl --connect-timeout 15 --max-time 120 -fsS "$url" \
+            || curl --connect-timeout 15 --max-time 120 -fsS "$fallback"

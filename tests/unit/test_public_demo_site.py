@@ -60,9 +60,70 @@ def test_healthz_open_when_auth_required(monkeypatch: pytest.MonkeyPatch) -> Non
     assert client.get("/api/v1/decisions").status_code == 401
 
 
-def test_root_redirects_to_product(demo_client: TestClient) -> None:
+_FRAME_ANCESTORS = (
+    "'self'",
+    "https://merryshipmas.com",
+    "https://*.merryshipmas.com",
+)
+
+
+def _assert_demo_framing(headers: dict[str, str]) -> None:
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["referrer-policy"] == "no-referrer"
+    assert "x-frame-options" not in headers
+    policy = headers["content-security-policy"]
+    assert policy == "frame-ancestors " + " ".join(_FRAME_ANCESTORS)
+
+
+def test_root_is_a_small_loading_page(demo_client: TestClient) -> None:
+    from agenttaint_api.boot_page import DESTINATION, render_boot_html
+
     res = demo_client.get("/", follow_redirects=False)
-    assert res.status_code == 307 and res.headers["location"] == "/product/"
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/html")
+    assert res.headers["cache-control"] == "no-store"
+    body = res.text
+    assert len(body.encode()) < 5000
+    assert DESTINATION in body
+    assert "/provenance/" in body
+    assert "Loading the live comparison" in body
+    assert body == render_boot_html()
+    _assert_demo_framing(dict(res.headers))
+
+
+def test_demo_framing_allows_shipmas_and_self(demo_client: TestClient) -> None:
+    _assert_demo_framing(dict(demo_client.get("/healthz").headers))
+    _assert_demo_framing(dict(demo_client.get("/api/v1/health").headers))
+
+
+def test_healthz_head_answers(demo_client: TestClient) -> None:
+    """HEAD must hit the liveness route, not the static-file 404."""
+    res = demo_client.head("/healthz")
+    assert res.status_code == 200
+    assert res.content == b""
+    _assert_demo_framing(res.headers)
+    page = demo_client.head("/")
+    assert page.status_code == 200
+    assert page.headers["content-type"].startswith("text/html")
+    _assert_demo_framing(page.headers)
+
+
+def test_head_healthz_wins_over_static_root(tmp_path: Path) -> None:
+    """The UI is mounted at / . HEAD /healthz must not become that mount's 404."""
+    from agenttaint_api.app import app
+    from fastapi.staticfiles import StaticFiles
+
+    (tmp_path / "index.html").write_text("<html>index</html>", encoding="utf-8")
+    (tmp_path / "404.html").write_text("<html>missing</html>", encoding="utf-8")
+    app.mount("/", StaticFiles(directory=tmp_path, html=True), name="ui-head-shadow")
+    try:
+        res = TestClient(app).head("/healthz")
+        assert res.status_code == 200
+        assert b"missing" not in res.content
+    finally:
+        app.router.routes[:] = [
+            route for route in app.router.routes if getattr(route, "name", None) != "ui-head-shadow"
+        ]
 
 
 def test_startup_seeds_demo(demo_client: TestClient) -> None:

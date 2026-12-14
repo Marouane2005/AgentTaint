@@ -2,6 +2,19 @@
 
 All notable changes to AgentTaint. Versions follow semantic versioning.
 
+## Unreleased
+
+### Changed
+- The public demo can be shown in a frame on merryshipmas.com and its
+  subdomains (including app.merryshipmas.com), and on its own address. Other
+  sites still cannot frame it. Self-hosted installs are unchanged: they still
+  refuse to be framed.
+- The public demo's home page is a short loading screen, then the live
+  with/without comparison. It is small, so it shows up as soon as the free
+  server answers instead of staying blank while the full page arrives.
+- The scheduled keep-warm ping runs every five minutes and waits long enough
+  for a sleeping free instance to finish starting.
+
 ## 1.0.2 — 2026-12-10
 
 ### Added

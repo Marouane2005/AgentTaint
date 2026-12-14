@@ -12,12 +12,13 @@ from typing import Any
 from agenttaint_core.crypto import constant_time_equals
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from agenttaint_api import __version__
 from agenttaint_api import demo as demo_mod
 from agenttaint_api import plugins as plugins_mod
+from agenttaint_api.boot_page import render_boot_html
 from agenttaint_api.ratelimit import SlidingWindowLimiter, client_address, rule_for
 from agenttaint_api.site import router as site_router
 from agenttaint_api.site import site_enabled
@@ -39,6 +40,24 @@ _DEFAULT_ORIGINS = (
 def _cors_origins() -> list[str]:
     raw = os.environ.get("AGENTTAINT_CORS_ORIGINS", _DEFAULT_ORIGINS)
     return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+# Public demo only. X-Frame-Options can say DENY or SAMEORIGIN. ALLOW-FROM is
+# ignored by current browsers, so it cannot name merryshipmas.com. CSP
+# frame-ancestors can. The wildcard is one subdomain label
+# (app.merryshipmas.com and the rest) and does not match the apex, so the apex
+# is listed on its own. Self-hosted servers keep X-Frame-Options: DENY.
+_DEMO_FRAME_ANCESTORS = (
+    "'self'",
+    "https://merryshipmas.com",
+    "https://*.merryshipmas.com",
+)
+
+
+def _framing_headers(*, demo: bool) -> dict[str, str]:
+    if not demo:
+        return {"X-Frame-Options": "DENY"}
+    return {"Content-Security-Policy": "frame-ancestors " + " ".join(_DEMO_FRAME_ANCESTORS)}
 
 
 def _auth_mode() -> str:
@@ -143,7 +162,13 @@ async def security_headers(request: Request, call_next):  # type: ignore[no-unty
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("X-Frame-Options", "DENY")
+    demo = demo_mod.demo_mode()
+    for name, value in _framing_headers(demo=demo).items():
+        response.headers[name] = value
+    if demo and "x-frame-options" in response.headers:
+        # A DENY left in place blanks the frame in browsers that still apply
+        # X-Frame-Options as well as frame-ancestors.
+        del response.headers["x-frame-options"]
     return response
 
 
@@ -188,6 +213,16 @@ def healthz() -> dict[str, str]:
     health check does not keep a free instance awake.
     """
     return {"status": "ok"}
+
+
+@app.head("/healthz", include_in_schema=False)
+def healthz_head() -> Response:
+    """HEAD of the liveness check. Some uptime probes send HEAD, not GET.
+
+    Without this route a HEAD falls through to the static files and comes back
+    404, which looks like the demo is down.
+    """
+    return Response(status_code=200)
 
 
 @app.get("/api/v1/health")
@@ -618,11 +653,11 @@ def license_status() -> dict[str, Any]:
     }
 
 
-@app.get("/", include_in_schema=False, response_model=None)
-def root() -> RedirectResponse | JSONResponse:
-    """Public demo lands on the product page; self-hosted lands on the console."""
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False, response_model=None)
+def root() -> HTMLResponse | RedirectResponse | JSONResponse:
+    """Public demo shows a small loading page; self-hosted opens the console."""
     if demo_mod.demo_mode():
-        return RedirectResponse(url="/product/", status_code=307)
+        return HTMLResponse(render_boot_html(), headers={"Cache-Control": "no-store"})
     if ui_directory() is not None:
         return RedirectResponse(url="/overview/", status_code=307)
     return JSONResponse({"service": "agenttaint", "docs": "/docs"})
