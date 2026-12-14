@@ -243,7 +243,8 @@ export default function ProvenancePage() {
         <PageHint id="provenance" title="How to read the provenance graph">
           Each box is a span the registry stored. Arrows are stored edges. KNOWN, INFERRED, UNKNOWN
           and PARTIAL are the recorded status. Selecting a tool argument highlights the untrusted
-          path that reaches it. Drag to pan and use the controls to zoom.
+          path that reaches it. The view starts fitted around the nodes. Drag to pan and use the
+          controls to zoom.
         </PageHint>
         {error ? <div className="banner danger">{error}</div> : null}
         {!loaded && !error ? <Skeleton label="Loading provenance" rows={4} /> : null}

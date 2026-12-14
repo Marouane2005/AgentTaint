@@ -345,7 +345,8 @@ export function TryIt({ compact = false, challenge = false }: { compact?: boolea
                 </div>
                 <p className="fine">
                   Stored spans and edges only. The untrusted path to the selected argument is
-                  marked in red. Drag to pan, scroll to zoom, and select a node or an edge.
+                  marked in red. The graph opens centered on the nodes. Drag to pan, scroll to
+                  zoom, and select a node or an edge.
                 </p>
                 <ProvenanceFlow
                   spans={spans}

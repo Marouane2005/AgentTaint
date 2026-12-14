@@ -222,6 +222,10 @@ body {
   border-radius: 12px;
   overflow: hidden;
   background: #070b14;
+  /* The graph surface stays dark even when the page theme is light, so its
+     text cannot inherit the light theme's near-black color. */
+  color: #f4f8fc;
+  color-scheme: dark;
 }
 .try-graph .flow-canvas {
   height: 380px;
@@ -251,14 +255,19 @@ body {
   width: 188px;
   height: 72px;
   box-sizing: border-box;
-  border: 1px solid #243656;
+  border: 1px solid #3d5278;
   border-radius: 10px;
-  background: #10182a;
-  color: var(--text);
+  background: #16233c;
+  color: #f7fafc;
   padding: 8px 10px;
   display: grid;
   align-content: center;
   gap: 2px;
+}
+.flow-canvas .react-flow__node,
+.span-node,
+.span-node strong {
+  color: #f7fafc;
 }
 .span-node strong,
 .span-sub {
@@ -267,12 +276,32 @@ body {
   white-space: nowrap;
 }
 .span-kicker {
+  color: #d5e4f5;
   font-size: 0.65rem;
+  font-weight: 700;
   letter-spacing: 0.08em;
 }
+.span-node.status-KNOWN .span-kicker {
+  color: #8ef0c0;
+}
+.span-node.status-INFERRED .span-kicker {
+  color: #ffd56a;
+}
+.span-node.status-UNKNOWN .span-kicker {
+  color: #e4ecf6;
+}
+.span-node.status-PARTIAL .span-kicker {
+  color: #8eecf8;
+}
 .span-sub {
-  color: var(--text-muted);
+  color: #d3e0f2;
   font-size: 0.72rem;
+}
+.flow-canvas .react-flow__edge-text {
+  fill: #f4f8fc;
+}
+.flow-canvas .react-flow__edge-textbg {
+  fill: #1a2944;
 }
 .span-node.status-KNOWN {
   border-color: #3dd68c;
@@ -310,17 +339,20 @@ body {
   flex-wrap: wrap;
   gap: 0.35rem 0.7rem;
   margin: 0;
-  padding: 0.4rem 0.6rem;
+  padding: 0.45rem 0.65rem;
   list-style: none;
-  background: rgba(7, 11, 20, 0.92);
-  border: 1px solid var(--line);
+  background: rgba(18, 28, 48, 0.96);
+  border: 1px solid #4a6288;
   border-radius: 8px;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #f4f8fc;
 }
 .flow-legend li {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 0.35rem;
+  color: #f4f8fc;
 }
 .flow-legend .swatch {
   width: 10px;

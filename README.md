@@ -234,11 +234,14 @@ The live demo is at <https://agenttaint-demo.onrender.com/demo/>. The product
 page is at <https://agenttaint-demo.onrender.com/product/>. A separate page,
 [/challenge/](https://agenttaint-demo.onrender.com/challenge/), asks visitors to
 get a bad mocked `email.send` through. It runs on a free server, so the first
-request after inactivity can take about a minute. `GET /healthz` on that host
-is a lightweight liveness check for an external uptime ping (for example
-UptimeRobot or cron-job.org, every 10 minutes). Render's own deploy health
-check does not keep a free instance awake, and this repository does not sign
-you up for a monitor. See [docs/public_demo.md](docs/public_demo.md). The
+request after a long idle period can take about a minute. The home page is a
+short loading screen that then opens the live comparison. `GET /healthz` on
+that host is a lightweight liveness check for an external uptime ping (for
+example UptimeRobot or cron-job.org, every 10 minutes). A GitHub Actions
+schedule pings that URL every 5 minutes. Render's own deploy health check does
+not keep a free instance awake, and this repository does not sign you up for a
+monitor. The demo can be framed from merryshipmas.com and its subdomains. See
+[docs/public_demo.md](docs/public_demo.md). The
 hosted catalogue has 33 synthetic scenarios that run through the real gateway
 and Cedar policy.
 

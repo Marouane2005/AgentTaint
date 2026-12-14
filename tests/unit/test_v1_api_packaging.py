@@ -17,12 +17,17 @@ def test_ui_directory_requires_index(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert appmod.ui_directory() == tmp_path
 
 
-def test_security_headers_on_api() -> None:
+def test_security_headers_on_api(monkeypatch: pytest.MonkeyPatch) -> None:
     from agenttaint_api.app import app
 
+    monkeypatch.delenv("AGENTTAINT_DEMO_MODE", raising=False)
     res = TestClient(app).get("/api/v1/health")
     assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["referrer-policy"] == "no-referrer"
     assert res.headers["x-frame-options"] == "DENY"
+    assert "content-security-policy" not in res.headers
+    root = TestClient(app).get("/", follow_redirects=False)
+    assert "Loading the live comparison" not in root.text
 
 
 def test_live_state_reads_proxy_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
   ReactFlow,
   ReactFlowProvider,
+  useNodesInitialized,
+  useReactFlow,
   type Edge,
   type Node,
   type NodeMouseHandler,
@@ -13,7 +15,13 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { SpanEdge, SpanNode } from "@/lib/derive";
-import { buildStoredFlow, type StoredFlowEdge, type StoredFlowNode } from "@/lib/flowGraph";
+import {
+  buildStoredFlow,
+  FLOW_H,
+  FLOW_W,
+  type StoredFlowEdge,
+  type StoredFlowNode,
+} from "@/lib/flowGraph";
 
 type SpanData = StoredFlowNode & { selected: boolean };
 
@@ -56,6 +64,11 @@ function FlowCanvas({
   );
   const [edgeId, setEdgeId] = useState<string | null>(null);
   const [reveal, setReveal] = useState(true);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const userMoved = useRef(false);
+  const { fitView } = useReactFlow();
+  const nodesReady = useNodesInitialized();
+  const nodeKey = model.nodes.map((node) => node.id).join("\n");
 
   useEffect(() => {
     setReveal(true);
@@ -68,6 +81,31 @@ function FlowCanvas({
     return () => window.clearTimeout(timer);
   }, [revealKey]);
 
+  useEffect(() => {
+    userMoved.current = false;
+  }, [nodeKey]);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || !nodesReady) return;
+    // Fit after measurement, and again if the frame was 0px when the graph
+    // first mounted (embedded views, and a free host that paints late).
+    const fit = () => {
+      if (userMoved.current) return;
+      if (el.clientWidth < 40 || el.clientHeight < 40) return;
+      void fitView({
+        padding: 0.2,
+        duration: 0,
+        minZoom: 0.12,
+        maxZoom: 1.2,
+      });
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fitView, nodeKey, nodesReady]);
+
   const reduceMotion =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -76,6 +114,10 @@ function FlowCanvas({
     id: node.id,
     type: "span",
     position: { x: node.x, y: node.y },
+    width: FLOW_W,
+    height: FLOW_H,
+    initialWidth: FLOW_W,
+    initialHeight: FLOW_H,
     data: { ...node, selected: node.id === selectedId },
     selected: node.id === selectedId,
   }));
@@ -86,11 +128,13 @@ function FlowCanvas({
     label: edge.relationship,
     animated: !reduceMotion && edge.onPath && edge.evidence === "INFERRED",
     style: {
-      stroke: edge.onPath ? "#f05252" : edge.evidence === "INFERRED" ? "#f5b942" : "#22d3ee",
+      stroke: edge.onPath ? "#f05252" : edge.evidence === "INFERRED" ? "#f5b942" : "#7ee7f7",
       strokeWidth: edge.id === edgeId || edge.onPath ? 2.4 : 1.4,
     },
-    labelStyle: { fill: "#c5d4e8", fontSize: 10 },
-    labelBgStyle: { fill: "#0c1220" },
+    labelStyle: { fill: "#f4f8fc", fontSize: 11, fontWeight: 600 },
+    labelBgStyle: { fill: "#1a2944", fillOpacity: 0.96 },
+    labelBgPadding: [6, 3] as [number, number],
+    labelBgBorderRadius: 4,
     data: edge,
   }));
   const activeEdge = model.edges.find((edge) => edge.id === edgeId) || null;
@@ -109,7 +153,18 @@ function FlowCanvas({
 
   return (
     <div className={reveal ? "flow-shell reveal" : "flow-shell"}>
-      <div className="flow-canvas" role="img" aria-label="Provenance graph of stored spans and edges">
+      <div
+        ref={canvasRef}
+        className="flow-canvas"
+        role="img"
+        aria-label="Provenance graph of stored spans and edges"
+        onPointerDown={() => {
+          userMoved.current = true;
+        }}
+        onWheel={() => {
+          userMoved.current = true;
+        }}
+      >
         <ReactFlow
           nodes={nodes}
           edges={flowEdges}
@@ -121,8 +176,8 @@ function FlowCanvas({
             setEdgeId(null);
           }}
           fitView
-          fitViewOptions={{ duration: reduceMotion ? 0 : 450 }}
-          minZoom={0.35}
+          fitViewOptions={{ padding: 0.2, duration: 0, minZoom: 0.12, maxZoom: 1.2 }}
+          minZoom={0.12}
           maxZoom={1.8}
           proOptions={{ hideAttribution: true }}
           nodesDraggable={false}

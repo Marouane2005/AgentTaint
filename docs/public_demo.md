@@ -17,7 +17,8 @@ reference: `render.yaml`.
 | Approvals | Every `/api/v1/confirmations*` request returns 403, whatever token is sent. `session/clear` returns 403. |
 | Tokens | No operator token is configured or bundled. API auth is off for public reads. |
 | Rate limits | Per client and global sliding windows: reads 240/min, scenario runs 12/min, seeding 2/min, waitlist 5/hour, admin 10/min (including the billing license list). 429 with `Retry-After`. |
-| `/` | Redirects to `/product/` (self-hosted installs redirect to `/overview/`). |
+| `/` | A small loading page, then the live comparison at `/product/#try` (self-hosted installs redirect to `/overview/`). |
+| Framing | The demo may be framed by `https://merryshipmas.com`, by any one-level subdomain such as `https://app.merryshipmas.com`, and by itself. Other parents are refused. Self-hosted installs send `X-Frame-Options: DENY`. |
 
 ## Waitlist
 
@@ -63,8 +64,19 @@ that server exists the pricing page keeps the email/waitlist path.
   `https://agenttaint-demo.onrender.com/healthz`. This repository does not create
   an account with either of them. A GitHub Actions schedule that `curl`s the same
   URL is what [`.github/workflows/demo-keepalive.yml`](../.github/workflows/demo-keepalive.yml)
-  does every 10 minutes from the default branch. It only GETs `/healthz` (and
-  `/api/v1/health` if that path is not deployed yet).
+  does every 5 minutes from the default branch, on minutes that are not the top of
+  the hour (`2,7,12,…`). Each attempt may wait two minutes, because a cold start
+  is often longer than a short client timeout and a request that gives up early
+  does not count as traffic. It GETs `/healthz` (and `/api/v1/health` if that
+  path is not deployed yet). GitHub may still start the job late. `/` is a small
+  loading page so the first answer after a cold start is readable immediately,
+  then it opens the comparison.
+* The demo sends `Content-Security-Policy: frame-ancestors` for itself,
+  `https://merryshipmas.com` and `https://*.merryshipmas.com`. It does not send
+  `X-Frame-Options` in demo mode, because that header cannot name those parents
+  (`ALLOW-FROM` is ignored). `X-Content-Type-Options` and `Referrer-Policy` are
+  unchanged. The demo sets no cookies. Self-hosted installs still send
+  `X-Frame-Options: DENY`.
 * Render's free Postgres expires 30 days after creation. Export the waitlist
   (`/admin/waitlist` → Export CSV) before then, and move to a paid or Neon
   database by setting `AGENTTAINT_SITE_DB_URL`.
