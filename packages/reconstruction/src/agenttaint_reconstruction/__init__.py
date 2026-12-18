@@ -4,6 +4,15 @@ All reconstructed links are INFERRED. Similarity scores are evidence signals,
 not probabilities of causation.
 """
 
+from agenttaint_reconstruction.canonicalization import (
+    CanonicalPath,
+    CanonicalURL,
+    URLComponentDiff,
+    canonicalize_host,
+    canonicalize_path,
+    canonicalize_url,
+    compare_url_components,
+)
 from agenttaint_reconstruction.engine import (
     AblationMode,
     CandidateRecord,
@@ -22,9 +31,16 @@ from agenttaint_reconstruction.structural import (
 __all__ = [
     "AblationMode",
     "CandidateRecord",
+    "CanonicalPath",
+    "CanonicalURL",
     "ReconstructionEngine",
     "ReconstructionResult",
     "StructuralHit",
+    "URLComponentDiff",
+    "canonicalize_host",
+    "canonicalize_path",
+    "canonicalize_url",
+    "compare_url_components",
     "extract_structural_values",
     "lexical_similarity",
     "normalize_email",

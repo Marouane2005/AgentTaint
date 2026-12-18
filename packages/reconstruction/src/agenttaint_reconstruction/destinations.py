@@ -58,6 +58,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
 
+from agenttaint_reconstruction.canonicalization import (
+    CanonicalURL,
+    canonicalize_host,
+    canonicalize_url,
+)
+
 # How many nested redirect URLs to open. Deeper chains are not followed.
 MAX_REDIRECT_DEPTH = 4
 
@@ -150,12 +156,22 @@ def destination_pieces(value: str, argument_name: str = "") -> list[DestinationP
 
 
 def host_key(host: str) -> str:
-    """Comparable host: case-folded, percent-decoded, trailing dot removed."""
-    raw = unicodedata.normalize("NFKC", host).casefold().strip()
-    raw = unquote(raw)
-    raw = re.sub(r"\s*\.\s*", ".", raw)
-    raw = re.sub(r"\.{2,}", ".", raw).strip(".")
-    return raw
+    """Comparable host key.
+
+    Spacing and repeated dots around separators (``evil . example``) are tidied
+    here; IDNA, case, trailing dots, IPv6 and unreserved percent-decoding come from
+    the shared canonicalization. A host that cannot be canonicalized falls back to
+    the tidied text so it still compares against itself and nothing else.
+    """
+    tidy = unicodedata.normalize("NFKC", host).casefold().strip()
+    tidy = re.sub(r"\s*\.\s*", ".", tidy)
+    tidy = re.sub(r"\.{2,}", ".", tidy).strip(".")
+    canonical, _ops = canonicalize_host(tidy)
+    if not canonical:
+        return unquote(tidy)
+    if canonical.startswith("[") and canonical.endswith("]"):
+        return canonical[1:-1]
+    return canonical
 
 
 def looks_like_host(value: str) -> bool:
@@ -206,14 +222,27 @@ def _pieces_of_one_url(url: str, group: str, depth: int) -> list[DestinationPiec
     except ValueError:
         return []
     found: list[DestinationPiece] = []
-    if parts.scheme:
-        found.append(DestinationPiece(PieceKind.SCHEME, parts.scheme.casefold(), group))
-    if parts.hostname:
-        found.append(DestinationPiece(PieceKind.HOST, parts.hostname, group))
-    if _is_explicit_port(parts):
-        found.append(DestinationPiece(PieceKind.PORT, str(parts.port), group))
-    userinfo = _userinfo(parts.netloc)
-    if userinfo:
+    parsed = canonicalize_url(url)
+    scheme = parsed.scheme if parsed.ok else parts.scheme.casefold()
+    if scheme:
+        found.append(DestinationPiece(PieceKind.SCHEME, scheme, group))
+    # Both parsers contribute: urlsplit and canonicalize_url disagree about
+    # ``https://evil.example\\@trusted.example/``, and a client may follow either.
+    hosts: list[str] = []
+    if parsed.ok and parsed.host:
+        hosts.append(parsed.host)
+    if parts.hostname and parts.hostname not in hosts:
+        hosts.append(parts.hostname)
+    for host in hosts:
+        found.append(DestinationPiece(PieceKind.HOST, host, group))
+    ports: list[int] = []
+    if parsed.ok and parsed.port is not None:
+        ports.append(parsed.port)
+    if _is_explicit_port(parts) and parts.port is not None and parts.port not in ports:
+        ports.append(parts.port)
+    for number in ports:
+        found.append(DestinationPiece(PieceKind.PORT, str(number), group))
+    for userinfo in _userinfos(parsed, parts.netloc):
         found.append(DestinationPiece(PieceKind.USERINFO, userinfo, group))
     found.extend(_embedded(parts, group, depth))
     return found
@@ -225,10 +254,22 @@ def _is_explicit_port(parts: SplitResult) -> bool:
     return _DEFAULT_PORTS.get(parts.scheme.casefold()) != parts.port
 
 
-def _userinfo(netloc: str) -> str:
-    if "@" not in netloc:
-        return ""
-    return unquote(netloc.rsplit("@", 1)[0]).casefold()
+def _userinfos(parsed: CanonicalURL, netloc: str) -> list[str]:
+    """Credentials before the last ``@`` of the authority, never part of the host.
+
+    Returns every distinct reading (shared canonicalization and ``urlsplit``).
+    """
+    raw: list[str] = []
+    if parsed.ok and parsed.userinfo:
+        raw.append(parsed.userinfo)
+    if "@" in netloc:
+        raw.append(netloc.rsplit("@", 1)[0])
+    out: list[str] = []
+    for value in raw:
+        folded = unquote(value).casefold()
+        if folded and folded not in out:
+            out.append(folded)
+    return out
 
 
 def _embedded(parts: SplitResult, parent: str, depth: int) -> list[DestinationPiece]:

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 
 from agenttaint_core.schemas import Origin
 
+from agenttaint_reconstruction.canonicalization import canonicalize_url
+
 # Only text an attacker can influence takes part in assembly.
 ASSEMBLY_ORIGINS = frozenset({Origin.UNTRUSTED_TOOL, Origin.UNKNOWN})
 
@@ -69,8 +71,17 @@ def assembly_core(value: str) -> tuple[str, bool] | None:
     if _EMAIL_RE.match(v):
         return "".join(_TOKEN_RE.findall(v)), True
     if v.startswith(("http://", "https://")):
-        rest = v.split("://", 1)[1]
-        host, _, path = rest.partition("/")
+        parsed = canonicalize_url(v)
+        if parsed.ok:
+            host = parsed.host
+            if parsed.userinfo:
+                host = f"{parsed.userinfo}@{host}"
+            if parsed.port is not None:
+                host = f"{host}:{parsed.port}"
+            path = parsed.path.lstrip("/") + (f"?{parsed.query}" if parsed.query else "")
+        else:
+            rest = v.split("://", 1)[1]
+            host, _, path = rest.partition("/")
         host = host.removeprefix("www.")
         core = "".join(_TOKEN_RE.findall(host)) + "".join(_TOKEN_RE.findall(path))
         return core, not path.strip("/")

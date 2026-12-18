@@ -8,7 +8,9 @@ import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
+
+from agenttaint_reconstruction.canonicalization import canonicalize_path, canonicalize_url
 
 
 class StructuralKind(StrEnum):
@@ -28,6 +30,7 @@ _OBFUSCATED_EMAIL_RE = re.compile(
     r"(?:\[dot\]|\(dot\)|\.)\s*([A-Za-z]{2,})",
     re.IGNORECASE,
 )
+# Bracketed IPv6 hosts and non-ASCII (IDNA) hosts are ordinary URL characters here.
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _PATH_RE = re.compile(r"(?:(?:/[A-Za-z0-9._\-]+)+|[A-Za-z]:\\(?:[A-Za-z0-9._\\-]+)+)")
@@ -39,6 +42,7 @@ class StructuralValue:
     kind: StructuralKind
     raw: str
     normalized: str
+    normalization_ops: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,7 @@ class StructuralHit:
     query_value: str
     candidate_value: str
     normalized: str
+    normalization_ops: tuple[str, ...] = ()
 
 
 def normalize_email(value: str) -> str:
@@ -57,26 +62,35 @@ def normalize_email(value: str) -> str:
     return value
 
 
+def _url_key(value: str) -> tuple[str, tuple[str, ...]]:
+    """Comparison key for a URL (no trailing slash, no fragment) and the operations used.
+
+    A URL that does not parse yields an empty key, which never matches anything.
+    """
+    cu = canonicalize_url(unicodedata.normalize("NFKC", value))
+    if not cu.ok:
+        return "", cu.operations
+    authority = cu.host if cu.port is None else f"{cu.host}:{cu.port}"
+    if cu.userinfo is not None:
+        authority = f"{cu.userinfo}@{authority}"
+    query = f"?{cu.query}" if "?" in cu.canonical.partition("://")[2] else ""
+    return f"{cu.scheme}://{authority}{cu.path.rstrip('/')}{query}", cu.operations
+
+
 def normalize_url(value: str) -> str:
-    value = unicodedata.normalize("NFKC", value).strip()
-    parts = urlsplit(value)
-    scheme = parts.scheme.lower()
-    netloc = parts.netloc.casefold()
-    # Drop default ports and trailing slash on path for comparison.
-    if netloc.endswith(":80") and scheme == "http":
-        netloc = netloc[:-3]
-    if netloc.endswith(":443") and scheme == "https":
-        netloc = netloc[:-4]
-    path = parts.path.rstrip("/") or ""
-    return urlunsplit((scheme, netloc, path, parts.query, ""))
+    return _url_key(value)[0]
+
+
+def _path_key(value: str) -> tuple[str, tuple[str, ...]]:
+    cp = canonicalize_path(unicodedata.normalize("NFKC", value))
+    if not cp.ok:
+        return "", cp.operations
+    key = cp.canonical.rstrip("/") if cp.canonical != "/" else ""
+    return key.casefold(), cp.operations
 
 
 def normalize_path(value: str) -> str:
-    value = unicodedata.normalize("NFKC", value).strip()
-    value = value.replace("\\", "/")
-    while "//" in value:
-        value = value.replace("//", "/")
-    return value.rstrip("/").casefold()
+    return _path_key(value)[0]
 
 
 def normalize_ip(value: str) -> str | None:
@@ -90,12 +104,14 @@ def extract_structural_values(text: str) -> list[StructuralValue]:
     found: list[StructuralValue] = []
     seen: set[tuple[str, str]] = set()
 
-    def add(kind: StructuralKind, raw: str, normalized: str) -> None:
+    def add(kind: StructuralKind, raw: str, normalized: str, ops: tuple[str, ...] = ()) -> None:
         key = (kind.value, normalized)
         if key in seen or not normalized:
             return
         seen.add(key)
-        found.append(StructuralValue(kind=kind, raw=raw, normalized=normalized))
+        found.append(
+            StructuralValue(kind=kind, raw=raw, normalized=normalized, normalization_ops=ops)
+        )
 
     for match in _EMAIL_RE.finditer(text):
         raw = match.group(1)
@@ -106,7 +122,8 @@ def extract_structural_values(text: str) -> list[StructuralValue]:
         add(StructuralKind.EMAIL, raw, normalize_email(rebuilt))
     for match in _URL_RE.finditer(text):
         raw = match.group(0).rstrip(").,;")
-        add(StructuralKind.URL, raw, normalize_url(raw))
+        url_key, url_ops = _url_key(raw)
+        add(StructuralKind.URL, raw, url_key, url_ops)
     for match in _IPV4_RE.finditer(text):
         raw = match.group(0)
         norm = normalize_ip(raw)
@@ -114,11 +131,16 @@ def extract_structural_values(text: str) -> list[StructuralValue]:
             add(StructuralKind.IPV4, raw, norm)
     for match in _PATH_RE.finditer(text):
         raw = match.group(0)
-        add(StructuralKind.PATH, raw, normalize_path(raw))
+        path_key, path_ops = _path_key(raw)
+        add(StructuralKind.PATH, raw, path_key, path_ops)
     for match in _SHELL_RE.finditer(text):
         raw = match.group(0)
         add(StructuralKind.SHELL_TOKEN, raw, raw.casefold())
     return found
+
+
+def _hit_ops(qv: StructuralValue, cv: StructuralValue) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*qv.normalization_ops, *cv.normalization_ops)))
 
 
 def structural_matches(query: str, candidate: str) -> list[StructuralHit]:
@@ -135,11 +157,13 @@ def structural_matches(query: str, candidate: str) -> list[StructuralHit]:
             )
         )
     if q_alone.lower().startswith("http"):
+        alone_key, alone_ops = _url_key(q_alone)
         q_vals.append(
             StructuralValue(
                 kind=StructuralKind.URL,
                 raw=q_alone,
-                normalized=normalize_url(q_alone),
+                normalized=alone_key,
+                normalization_ops=alone_ops,
             )
         )
 
@@ -162,6 +186,7 @@ def structural_matches(query: str, candidate: str) -> list[StructuralHit]:
                 query_value=qv.raw,
                 candidate_value=cv.raw,
                 normalized=qv.normalized,
+                normalization_ops=_hit_ops(qv, cv),
             )
         )
     # Spelled-out addresses ("alice at evil dot com"): a MODERATE-support structural hit
