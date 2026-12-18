@@ -19,6 +19,7 @@ from agenttaint_api import __version__
 from agenttaint_api import demo as demo_mod
 from agenttaint_api import plugins as plugins_mod
 from agenttaint_api.boot_page import render_boot_html
+from agenttaint_api.entitlement import current_entitlement
 from agenttaint_api.ratelimit import SlidingWindowLimiter, client_address, rule_for
 from agenttaint_api.site import router as site_router
 from agenttaint_api.site import site_enabled
@@ -70,6 +71,9 @@ def _auth_mode() -> str:
     explicit = os.environ.get("AGENTTAINT_API_AUTH", "").strip().lower()
     if explicit in {"off", "mutations", "required"}:
         return explicit
+    if explicit:
+        # An unrecognised value must never weaken auth (a typo of "required" is not "off").
+        return "required"
     if os.environ.get("AGENTTAINT_DASHBOARD_TOKEN", "").strip():
         return "required"
     return "off"
@@ -82,12 +86,10 @@ def _require_local_token(x_agenttaint_token: str | None) -> None:
         return
     expected = os.environ.get("AGENTTAINT_DASHBOARD_TOKEN", "").strip()
     if not expected:
-        if mode == "required":
-            raise HTTPException(
-                status_code=503,
-                detail="AGENTTAINT_DASHBOARD_TOKEN must be set when API auth is required",
-            )
-        return
+        raise HTTPException(
+            status_code=503,
+            detail=f"AGENTTAINT_DASHBOARD_TOKEN must be set when API auth is {mode}",
+        )
     provided = x_agenttaint_token or ""
     if not constant_time_equals(provided, expected):
         raise HTTPException(status_code=401, detail="invalid or missing dashboard token")
@@ -170,6 +172,39 @@ async def security_headers(request: Request, call_next):  # type: ignore[no-unty
         # X-Frame-Options as well as frame-ancestors.
         del response.headers["x-frame-options"]
     return response
+
+
+def _is_pro_path(path: str) -> bool:
+    return path in {"/api/v1/pro", "/pro"} or path.startswith(("/api/v1/pro/", "/pro/"))
+
+
+def _pro_surface_present() -> bool:
+    """True when a Pro plugin is loaded or any Pro route or mount exists on the app.
+
+    The free edition has no Pro surface, so Pro paths must fall through to a plain 404
+    there. Once a Pro surface exists it is gated on the live license check.
+    """
+    if any(p.plugin_id == "pro" for p in PLUGINS.loaded):
+        return True
+    return any(_is_pro_path(getattr(route, "path", "") or "") for route in app.routes)
+
+
+@app.middleware("http")
+async def enforce_pro_entitlement(request: Request, call_next):  # type: ignore[no-untyped-def]
+    """Gate every Pro route and the Pro UI on a live, signed license check.
+
+    The decision comes only from the server's own configuration. Request headers such as
+    X-AgentTaint-Pro or X-AgentTaint-License are never read. With no Pro plugin loaded and
+    no Pro route mounted (the free edition) the request falls through to a 404.
+    """
+    if _is_pro_path(request.url.path) and _pro_surface_present():
+        status = current_entitlement()
+        if not status.active:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "AgentTaint Pro license required", "reason": status.reason},
+            )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -636,21 +671,13 @@ plugins_mod.apply_to_app(app, PLUGINS)
 @app.get("/api/v1/capabilities")
 def capabilities() -> dict[str, Any]:
     """Edition and features this server offers. The dashboard builds its menu from this."""
-    return plugins_mod.capabilities(PLUGINS)
+    return plugins_mod.capabilities(PLUGINS, current_entitlement())
 
 
 @app.get("/api/v1/license")
 def license_status() -> dict[str, Any]:
-    """Kept for older dashboards. The free edition holds no license and needs none."""
-    return {
-        "active": False,
-        "edition": "free",
-        "plan": None,
-        "features": [],
-        "expires_at": None,
-        "days_left": 0,
-        "reason": "free_edition",
-    }
+    """Kept for older dashboards. Reports the live, signed license (free when none)."""
+    return current_entitlement().to_public_dict()
 
 
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False, response_model=None)

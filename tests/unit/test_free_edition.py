@@ -50,6 +50,7 @@ ENFORCEMENT_PACKAGES = [
     "packages/risk/src",
     "packages/policy/src",
     "packages/audit/src",
+    "packages/reconstruction/src",
     "packages/agent_sdk/src",
     "packages/mcp_proxy/src",
 ]
@@ -107,15 +108,20 @@ def test_license_route_reports_free(client: TestClient) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "/api/v1/pro/history",
-        "/api/v1/pro/reports",
-        "/api/v1/pro/policies",
         "/api/v1/billing/licenses",
         "/api/v1/billing/paddle/webhook",
         "/api/v1/billing/license/claim?transaction_id=txn_0123456789",
     ],
 )
-def test_pro_and_billing_routes_do_not_exist(client: TestClient, path: str) -> None:
+def test_billing_routes_do_not_exist(client: TestClient, path: str) -> None:
+    assert client.get(path).status_code == 404
+    assert client.post(path).status_code in {404, 405}
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/v1/pro/history", "/api/v1/pro/reports", "/api/v1/pro/policies", "/pro/"]
+)
+def test_pro_routes_do_not_exist_without_the_plugin(client: TestClient, path: str) -> None:
     assert client.get(path).status_code == 404
     assert client.post(path).status_code in {404, 405}
 
@@ -207,7 +213,11 @@ def test_enforcement_packages_never_reach_the_plugin_loader() -> None:
     for pkg in ENFORCEMENT_PACKAGES:
         for path in (ROOT / pkg).rglob("*.py"):
             text = path.read_text(encoding="utf-8", errors="replace")
-            if "agenttaint_api.plugins" in text or "AGENTTAINT_PLUGINS" in text:
+            if (
+                "agenttaint_api.plugins" in text
+                or "agenttaint_api.entitlement" in text
+                or "AGENTTAINT_PLUGINS" in text
+            ):
                 offenders.append(str(path.relative_to(ROOT)))
             if re.search(r"^\s*(from|import)\s+agenttaint_api\b", text, re.MULTILINE):
                 offenders.append(str(path.relative_to(ROOT)))

@@ -11,11 +11,15 @@ import importlib
 import json
 import sys
 import textwrap
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from agenttaint_api import plugins
+from agenttaint_api.entitlement import sign_pro_license_ed25519
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -85,6 +89,39 @@ def _forget_plugin_modules() -> None:
         if name == "agenttaint_pro" or name.startswith("agenttaint_pro."):
             del sys.modules[name]
     importlib.invalidate_caches()
+
+
+@pytest.fixture(autouse=True)
+def pro_license(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A valid signed Pro license (test-only Ed25519 key) for every test in this module."""
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    now = int(time.time())
+    token = sign_pro_license_ed25519(
+        {
+            "v": 1,
+            "iss": "agenttaint",
+            "sub": "test-customer",
+            "jti": "test-license-0001",
+            "tier": "pro",
+            "plan": "pro-annual",
+            "features": ["history", "reports", "policies"],
+            "iat": now - 10,
+            "exp": now + 3600,
+        },
+        private,
+    )
+    monkeypatch.setenv("AGENTTAINT_PRO_PUBLIC_KEY", public.hex())
+    monkeypatch.setenv("AGENTTAINT_PRO_LICENSE", token)
+    for name in (
+        "AGENTTAINT_PRO_LICENSE_FILE",
+        "AGENTTAINT_PRO_REVOKED_JTIS",
+        "AGENTTAINT_PRO_REVOCATION_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return token
 
 
 @pytest.fixture()
