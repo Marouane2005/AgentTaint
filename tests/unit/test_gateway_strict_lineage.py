@@ -162,10 +162,11 @@ def test_parent_owned_by_another_agent_is_not_trusted() -> None:
     foreign = reg.add(Origin.USER, "write notes", agent_id="agent_b")
     out = _write(gw, foreign.span_id)
     assert out.decision.decision != DecisionOutcome.ALLOW
-    # The same claim is accepted when strict mode is off (SDK/in-process semantics).
+    # Server-owned provenance always wins: a cross-agent USER parent is rejected
+    # even when strict lineage is off.
     gw2, reg2, _, _ = make_gateway(strict=False)
     foreign2 = reg2.add(Origin.USER, "write notes", agent_id="agent_b")
-    assert _write(gw2, foreign2.span_id).decision.decision == DecisionOutcome.ALLOW
+    assert _write(gw2, foreign2.span_id).decision.decision != DecisionOutcome.ALLOW
 
 
 def test_nonexistent_parent_span_is_not_trusted() -> None:

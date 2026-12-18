@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -106,7 +107,12 @@ async def test_multiprocess_shell_refuses_without_docker(tmp_path: Path) -> None
                 "shell.execute",
                 {"command": "echo hi"},
             )
-            assert result.isError is True
+            body = json.loads(result.content[0].text)
+            if body["decision"] == "CONFIRM":
+                assert result.isError is False
+                assert body["status"] == "pending_approval"
+            else:
+                assert result.isError is True
 
 
 @pytest.mark.asyncio

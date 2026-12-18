@@ -133,7 +133,13 @@ def test_reserved_tool_names_cannot_be_called_through_the_proxy() -> None:
 def test_blocked_call_is_not_forwarded() -> None:
     handler, _gw, backend, _ = _build(grant=False)
     out = _run(handler, "email.send", {"to": GOOD, "body": "hi"})
-    assert out["is_error"] is True and out["decision"] in {"CONFIRM", "BLOCK"}
+    assert out["decision"] in {"CONFIRM", "BLOCK"}
+    if out["decision"] == "CONFIRM" and out.get("confirmation_id") is not None:
+        # CONFIRM with a confirmation record: clean pause, not an error.
+        assert out["is_error"] is False
+    else:
+        # BLOCK, or CONFIRM without a confirmation record.
+        assert out["is_error"] is True
     assert backend.calls == []
 
 

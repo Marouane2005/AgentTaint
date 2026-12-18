@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    inspect,
     select,
     text,
     update,
@@ -49,6 +50,20 @@ def _make_engine(database_url: str) -> Any:
     return create_engine(database_url, connect_args=connect_args, **engine_kwargs)
 
 
+def _ensure_confirmation_session_column(engine: Any) -> None:
+    """Add ``confirmations.session_id`` to databases created before it existed."""
+    columns = {c["name"] for c in inspect(engine).get_columns(ConfirmationRow.__tablename__)}
+    if "session_id" in columns:
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE confirmations ADD COLUMN session_id VARCHAR(128)"))
+    except Exception:  # noqa: BLE001 - another process may have migrated concurrently
+        columns = {c["name"] for c in inspect(engine).get_columns(ConfirmationRow.__tablename__)}
+        if "session_id" not in columns:
+            raise
+
+
 class SecurityStateBase(DeclarativeBase):
     pass
 
@@ -77,6 +92,7 @@ class ConfirmationRow(SecurityStateBase):
     approval_token: Mapped[str | None] = mapped_column(String(128), nullable=True)
     policy_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     provenance_context_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class DurableNonceStore:
@@ -146,6 +162,7 @@ class DurableConfirmationService:
         self.engine = _make_engine(database_url)
         self._session_factory = sessionmaker(self.engine, expire_on_commit=False, future=True)
         SecurityStateBase.metadata.create_all(self.engine)
+        _ensure_confirmation_session_column(self.engine)
 
     def session(self) -> Session:
         return self._session_factory()
@@ -171,6 +188,7 @@ class DurableConfirmationService:
         policy_id: str | None = None,
         ttl: timedelta | None = None,
         provenance_context_hash: str | None = None,
+        session_id: str | None = None,
     ) -> ConfirmationRecord:
         now = _utcnow()
         args_hash = arguments_hash(arguments)
@@ -194,6 +212,7 @@ class DurableConfirmationService:
                     row.tool == tool
                     and row.arguments_hash == args_hash
                     and row.provenance_context_hash == provenance_context_hash
+                    and row.session_id == session_id
                 ):
                     return self._from_row(row)
             if len(pending) >= self.max_pending_per_agent:
@@ -214,6 +233,7 @@ class DurableConfirmationService:
             nonce=generate_nonce(),
             policy_id=policy_id,
             provenance_context_hash=provenance_context_hash,
+            session_id=session_id,
         )
         with self.session() as session:
             session.add(self._to_row(record))
@@ -227,11 +247,23 @@ class DurableConfirmationService:
                 raise ConfirmationError("unknown confirmation_id")
             record = self._from_row(row)
             self._ensure_pending_fresh(record)
-            record.status = ConfirmationStatus.APPROVED
-            record.approval_token = hmac_sign(self.secret, self._token_payload(record))
-            row.status = record.status.value
-            row.approval_token = record.approval_token
+            token = hmac_sign(self.secret, self._token_payload(record))
+            # Atomic PENDING → APPROVED: of any number of concurrent approvers (threads
+            # or processes) exactly one UPDATE matches the row.
+            result = session.execute(
+                update(ConfirmationRow)
+                .where(ConfirmationRow.confirmation_id == confirmation_id)
+                .where(ConfirmationRow.status == ConfirmationStatus.PENDING.value)
+                .where(ConfirmationRow.expires_at >= _utcnow())
+                .values(status=ConfirmationStatus.APPROVED.value, approval_token=token)
+                .execution_options(synchronize_session=False)
+            )
+            if int(getattr(result, "rowcount", 0) or 0) != 1:
+                session.rollback()
+                raise ConfirmationError("confirmation not pending (already resolved or expired)")
             session.commit()
+            record.status = ConfirmationStatus.APPROVED
+            record.approval_token = token
             return record
 
     def deny(self, confirmation_id: str) -> ConfirmationRecord:
@@ -257,6 +289,7 @@ class DurableConfirmationService:
         agent_id: str,
         approval_token: str | None,
         provenance_context_hash: str | None = None,
+        session_id: str | None = None,
     ) -> ConfirmationRecord:
         with self.session() as session:
             row = session.get(ConfirmationRow, confirmation_id)
@@ -278,6 +311,8 @@ class DurableConfirmationService:
                 raise ConfirmationError("confirmation tool mismatch")
             if record.agent_id != agent_id:
                 raise ConfirmationError("confirmation agent mismatch")
+            if record.session_id != session_id:
+                raise ConfirmationError("confirmation session mismatch")
             if record.arguments_hash != arguments_hash(arguments):
                 raise ConfirmationError(
                     "confirmation arguments mismatch (possible modification after approval)"
@@ -352,6 +387,7 @@ class DurableConfirmationService:
                 "nonce": record.nonce,
                 "expires_at": record.expires_at.astimezone(UTC).isoformat(),
                 "provenance_context_hash": record.provenance_context_hash,
+                "session_id": record.session_id,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -383,6 +419,7 @@ class DurableConfirmationService:
             approval_token=record.approval_token,
             policy_id=record.policy_id,
             provenance_context_hash=record.provenance_context_hash,
+            session_id=record.session_id,
         )
 
     @staticmethod
@@ -409,6 +446,7 @@ class DurableConfirmationService:
             approval_token=row.approval_token,
             policy_id=row.policy_id,
             provenance_context_hash=row.provenance_context_hash,
+            session_id=row.session_id,
         )
 
 

@@ -134,6 +134,25 @@ def _candidate_records(raw: list[dict[str, Any]] | None) -> list[Any]:
     return out
 
 
+def _pending_approval_payload(payload: dict[str, Any], confirmation: Any | None) -> dict[str, Any]:
+    out = dict(payload)
+    out.update(
+        {
+            "status": "pending_approval",
+            "action": "await_human_approval",
+            "retryable": False,
+            "instructions": (
+                "Action paused awaiting human approval. Do not retry until an operator "
+                "supplies an approval_token for this confirmation_id."
+            ),
+        }
+    )
+    expires_at = getattr(confirmation, "expires_at", None)
+    if expires_at is not None:
+        out["expires_at"] = expires_at.isoformat()
+    return out
+
+
 def _text_result(payload: Any, *, is_error: bool = False) -> types.CallToolResult:
     if isinstance(payload, str):
         text = payload
@@ -296,6 +315,12 @@ def build_protocol_server(
             }
             if outcome.confirmation is not None:
                 payload["confirmation_id"] = outcome.confirmation.confirmation_id
+            if (
+                outcome.decision.decision == DecisionOutcome.CONFIRM
+                and outcome.confirmation is not None
+            ):
+                # A clean pause, not a failed call: clients must not retry in a loop.
+                return _text_result(_pending_approval_payload(payload, outcome.confirmation))
             return _text_result(payload, is_error=True)
 
         # Cancellation checkpoint: if the request is cancelled here the backend was

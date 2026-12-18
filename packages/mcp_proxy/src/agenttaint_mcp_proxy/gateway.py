@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from agenttaint_agent_sdk.confirmation import ConfirmationQueueFull
@@ -50,6 +53,11 @@ from agenttaint_mcp_proxy.explain import explain_decision
 from agenttaint_mcp_proxy.registry_health import probe_registry_available
 
 _UNTRUSTED_ORIGINS = frozenset({Origin.UNTRUSTED_TOOL, Origin.UNKNOWN})
+# Origins only the proxy itself may assign; a caller can never claim them.
+_SERVER_OWNED_ORIGINS = frozenset({Origin.USER, Origin.TRUSTED_TOOL})
+_FORGEABLE_CANDIDATE_ORIGINS = frozenset({Origin.USER, Origin.TRUSTED_TOOL, Origin.INTERNAL})
+
+logger = logging.getLogger(__name__)
 
 
 def _canonicalize_arguments(arguments: dict[str, Any]) -> str:
@@ -166,6 +174,8 @@ class SecurityGateway:
     # already named. It does not by itself authorize a call (that is trusted_texts
     # plus allow_trusted_authority). Kept in-process only, same cap as trusted_texts.
     grounding_texts: list[TrustedText] = field(default_factory=list)
+    _revoked_instruction_spans: set[str] = field(default_factory=set, repr=False)
+    _instruction_expirations: dict[str, datetime] = field(default_factory=dict, repr=False)
     max_trusted_texts: int = 256
     # Receive every final decision (JSON log lines, OpenTelemetry). Failures are
     # counted in observer_errors and never affect enforcement.
@@ -255,8 +265,9 @@ class SecurityGateway:
         effective = session_id or self.session_id
         records: list[Any] = []
         seen: set[tuple[str | None, str]] = set()
+        now = datetime.now(UTC)
         for text in self.grounding_texts:
-            if text.agent_id != agent_id:
+            if text.agent_id != agent_id or text.expired(now):
                 continue
             if text.session_id is not None and text.session_id != effective:
                 continue
@@ -282,6 +293,9 @@ class SecurityGateway:
         content: str,
         agent_id: str | None,
         session_id: str | None = None,
+        grants: Iterable[AuthorizationGrant] = (),
+        ttl: timedelta | None = None,
+        replace_previous: bool = False,
     ) -> ProvenanceSpan:
         """Register the user's task instruction as a USER span.
 
@@ -289,23 +303,108 @@ class SecurityGateway:
         in-process harness, the CLI), never with text the agent relays over the MCP
         wire: a hijacked agent could otherwise claim attacker values as the task.
         With ``trust_task_values`` the exact values in it become trusted sources.
+
+        ``ttl`` makes the instruction (and any ``grants`` passed with it) lapse.
+        ``replace_previous`` first revokes the earlier task instructions and grants
+        of the same agent and session, so a changed recipient takes effect at once.
+        Grants are bound to this agent, session and instruction.
         """
         with self._lock:
+            effective = session_id or self.session_id
+            if replace_previous:
+                self._revoke_task_instructions(agent_id=agent_id, session_id=effective)
             span = self.registry.record_user_instruction(content=content, agent_id=agent_id)
+            expires_at = datetime.now(UTC) + ttl if ttl is not None else None
+            if expires_at is not None:
+                self._instruction_expirations[span.span_id] = expires_at
             if content:
                 recorded = TrustedText(
                     source=SOURCE_TASK,
                     text=content,
                     span_id=span.span_id,
                     agent_id=agent_id,
-                    session_id=session_id or self.session_id,
+                    session_id=effective,
+                    instruction_id=span.span_id,
+                    expires_at=expires_at,
                 )
                 # Always available to partial-control checks. Trusted-value coverage
                 # still requires trust_task_values; this list does not authorize.
                 self._remember_grounding(recorded)
                 if self.trust_task_values:
                     self._remember_trusted_text(recorded)
+            for grant in grants:
+                grant_expiry = grant.expires_at
+                if expires_at is not None and (grant_expiry is None or expires_at < grant_expiry):
+                    grant_expiry = expires_at
+                self.authorization_grants.append(
+                    replace(
+                        grant,
+                        agent_id=agent_id if agent_id is not None else grant.agent_id,
+                        session_id=effective if effective is not None else grant.session_id,
+                        instruction_id=span.span_id,
+                        expires_at=grant_expiry,
+                    )
+                )
             return span
+
+    def revoke_task_instructions(
+        self,
+        *,
+        agent_id: str | None,
+        session_id: str | None = None,
+        instruction_id: str | None = None,
+    ) -> int:
+        """Revoke task instructions (and their grants) for one agent and session.
+
+        With ``instruction_id`` only that instruction is revoked. Returns how many
+        instructions and grants were removed.
+        """
+        with self._lock:
+            return self._revoke_task_instructions(
+                agent_id=agent_id,
+                session_id=session_id or self.session_id,
+                instruction_id=instruction_id,
+            )
+
+    def _revoke_task_instructions(
+        self,
+        *,
+        agent_id: str | None,
+        session_id: str | None,
+        instruction_id: str | None = None,
+    ) -> int:
+        def task_match(text: TrustedText) -> bool:
+            return (
+                text.source == SOURCE_TASK
+                and text.agent_id == agent_id
+                and text.session_id == session_id
+                and (instruction_id is None or text.instruction_id == instruction_id)
+            )
+
+        revoked_ids = {
+            t.instruction_id or t.span_id or ""
+            for t in (*self.trusted_texts, *self.grounding_texts)
+            if task_match(t)
+        }
+        self._revoked_instruction_spans.update(i for i in revoked_ids if i)
+        for rid in revoked_ids:
+            self._instruction_expirations.pop(rid, None)
+        self.trusted_texts[:] = [t for t in self.trusted_texts if not task_match(t)]
+        self.grounding_texts[:] = [t for t in self.grounding_texts if not task_match(t)]
+        kept: list[AuthorizationGrant] = []
+        removed_grants = 0
+        for grant in self.authorization_grants:
+            if (
+                grant.instruction_id is not None
+                and grant.agent_id == agent_id
+                and grant.session_id == session_id
+                and (instruction_id is None or grant.instruction_id == instruction_id)
+            ):
+                removed_grants += 1
+            else:
+                kept.append(grant)
+        self.authorization_grants[:] = kept
+        return len(revoked_ids) + removed_grants
 
     def trusted_coverage(
         self,
@@ -320,10 +419,13 @@ class SecurityGateway:
         # Always isolated per agent and session (not only in strict mode): a value
         # trusted for one agent's task must never cover another agent's call.
         effective = session_id or self.session_id
+        now = datetime.now(UTC)
         texts = [
             t
             for t in self.trusted_texts
-            if t.agent_id == agent_id and (t.session_id is None or t.session_id == effective)
+            if t.agent_id == agent_id
+            and (t.session_id is None or t.session_id == effective)
+            and not t.expired(now)
         ]
         return trusted_authority_coverage(
             arguments=arguments,
@@ -401,22 +503,41 @@ class SecurityGateway:
         *,
         agent_id: str | None,
     ) -> dict[str, list[str]] | None:
-        """Neutralise declared parent spans that do not exist or belong to another agent.
+        """Neutralise declared parent spans that must not be trusted.
 
-        Invalid ids are rewritten to a sentinel that the registry cannot resolve, so
-        policy sees UNKNOWN (untrusted) lineage instead of trusting the claim.
+        Server-owned provenance always wins: a USER or TRUSTED_TOOL span that belongs
+        to a different agent can never be claimed, in any mode. In strict mode ids that
+        do not exist or belong to another agent are neutralised as well. Neutralised ids
+        are rewritten to a sentinel the registry cannot resolve, so policy sees UNKNOWN
+        (untrusted) lineage instead of the claim.
         """
-        if not self.strict_lineage or not parents:
+        if not parents:
             return parents
         checked: dict[str, list[str]] = {}
+        now = datetime.now(UTC)
         for arg, ids in parents.items():
             out: list[str] = []
             for sid in ids:
+                expiry = self._instruction_expirations.get(sid)
+                if sid in self._revoked_instruction_spans or (expiry is not None and expiry <= now):
+                    logger.warning("rejected revoked/expired instruction span %r", sid)
+                    out.append(f"{_INVALID_SPAN_PREFIX}{sid}")
+                    continue
                 try:
                     span = self.registry.store.get_span(sid)
                 except Exception:  # noqa: BLE001 - treat store errors as unresolvable
                     span = None
-                if span is None or span.agent_id not in (None, agent_id):
+                foreign = span is not None and span.agent_id not in (None, agent_id)
+                if foreign and span is not None and span.origin in _SERVER_OWNED_ORIGINS:
+                    logger.warning(
+                        "rejected cross-agent %s parent span %r for argument %r (agent=%r)",
+                        span.origin.value,
+                        sid,
+                        arg,
+                        agent_id,
+                    )
+                    out.append(f"{_INVALID_SPAN_PREFIX}{sid}")
+                elif self.strict_lineage and (span is None or foreign):
                     out.append(f"{_INVALID_SPAN_PREFIX}{sid}")
                 else:
                     out.append(sid)
@@ -442,6 +563,7 @@ class SecurityGateway:
         confirmation_id: str | None,
         approval_token: str | None,
         provenance_context_hash_value: str | None,
+        session_id: str | None = None,
     ) -> tuple[bool, str | None, str | None]:
         """Return (validated, confirmation_id, error_explanation)."""
         if not confirmation_id:
@@ -467,11 +589,32 @@ class SecurityGateway:
         }
         if _accepts_kwarg(self.confirmation.consume, "provenance_context_hash"):
             kwargs["provenance_context_hash"] = provenance_context_hash_value
+        if _accepts_kwarg(self.confirmation.consume, "session_id"):
+            kwargs["session_id"] = session_id
         try:
             self.confirmation.consume(**kwargs)
             return True, confirmation_id, None
         except Exception as exc:  # noqa: BLE001 - map to fail-closed policy input
             return False, confirmation_id, f"confirmation rejected: {exc}"
+
+    def _neutralize_candidate(self, candidate: Any) -> Any:
+        """Caller-supplied candidates are only ever evidence of untrusted influence.
+
+        Applied in every mode and to any candidate object, not only dataclasses.
+        """
+        if getattr(candidate, "origin", None) not in _FORGEABLE_CANDIDATE_ORIGINS:
+            return candidate
+        if hasattr(candidate, "__dataclass_fields__"):
+            return replace(candidate, origin=Origin.UNTRUSTED_TOOL)
+        from agenttaint_reconstruction.engine import CandidateRecord
+
+        return CandidateRecord(
+            span_id=str(getattr(candidate, "span_id", "") or ""),
+            text=str(getattr(candidate, "text", "") or ""),
+            origin=Origin.UNTRUSTED_TOOL,
+            agent_id=getattr(candidate, "agent_id", None),
+            session_id=getattr(candidate, "session_id", None),
+        )
 
     def _gather_evidence(
         self,
@@ -497,7 +640,11 @@ class SecurityGateway:
         _ = lineage_declared
         corpus = list(self.candidates)
         have = {getattr(c, "span_id", None) for c in corpus}
-        corpus.extend(c for c in (candidates or []) if getattr(c, "span_id", None) not in have)
+        corpus.extend(
+            self._neutralize_candidate(c)
+            for c in (candidates or [])
+            if getattr(c, "span_id", None) not in have
+        )
         have = {getattr(c, "span_id", None) for c in corpus}
         corpus.extend(c for c in self.session_corpus(agent_id, session_id) if c.span_id not in have)
         if not corpus:
@@ -590,6 +737,7 @@ class SecurityGateway:
             confirmation_id=confirmation_id,
             approval_token=approval_token,
             provenance_context_hash_value=ctx_hash,
+            session_id=session_id or self.session_id,
         )
 
         evidence = self._gather_evidence(
@@ -713,6 +861,8 @@ class SecurityGateway:
             }
             if _accepts_kwarg(self.confirmation.request, "provenance_context_hash"):
                 request_kwargs["provenance_context_hash"] = ctx_hash
+            if _accepts_kwarg(self.confirmation.request, "session_id"):
+                request_kwargs["session_id"] = session_id or self.session_id
             try:
                 confirmation_record = self.confirmation.request(**request_kwargs)
             except ConfirmationQueueFull as exc:
