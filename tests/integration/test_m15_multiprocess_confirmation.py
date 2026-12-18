@@ -72,9 +72,10 @@ async def test_self_approval_blocked_and_out_of_band_cli_approval_works(tmp_path
             assert not any("approve" in n for n in names)
 
             first = await session.call_tool("email.send", args)
-            assert first.isError is True
+            assert first.isError is False
             payload = json.loads(_text(first))
             assert payload["decision"] == "CONFIRM"
+            assert payload["status"] == "pending_approval"
             cid = payload["confirmation_id"]
 
             # Agent tries to approve itself: no such tool.

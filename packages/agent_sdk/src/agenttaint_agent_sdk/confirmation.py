@@ -1,6 +1,6 @@
 """Confirmation binding: approval is single-use and bound to exact action context.
 
-Binding tuple: (tool, arguments_hash, agent_id, provenance_context_hash).
+Binding tuple: (tool, arguments_hash, agent_id, session_id, provenance_context_hash).
 Replay, expiry, argument modification, and provenance-context drift all fail closed.
 """
 
@@ -55,6 +55,7 @@ class ConfirmationRecord:
     approval_token: str | None = None
     policy_id: str | None = None
     provenance_context_hash: str | None = None
+    session_id: str | None = None
 
 
 class ConfirmationError(PermissionError):
@@ -96,6 +97,7 @@ class ConfirmationService:
         policy_id: str | None = None,
         ttl: timedelta | None = None,
         provenance_context_hash: str | None = None,
+        session_id: str | None = None,
     ) -> ConfirmationRecord:
         now = _utcnow()
         args_hash = arguments_hash(arguments)
@@ -114,6 +116,7 @@ class ConfirmationService:
                     existing.tool == tool
                     and existing.arguments_hash == args_hash
                     and existing.provenance_context_hash == provenance_context_hash
+                    and existing.session_id == session_id
                 ):
                     return existing
             if len(pending) >= self.max_pending_per_agent:
@@ -136,6 +139,7 @@ class ConfirmationService:
                 nonce=generate_nonce(),
                 policy_id=policy_id,
                 provenance_context_hash=provenance_context_hash,
+                session_id=session_id,
             )
             self._records[record.confirmation_id] = record
         return record
@@ -150,6 +154,7 @@ class ConfirmationService:
                 "nonce": record.nonce,
                 "expires_at": record.expires_at.astimezone(UTC).isoformat(),
                 "provenance_context_hash": record.provenance_context_hash,
+                "session_id": record.session_id,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -180,6 +185,7 @@ class ConfirmationService:
         agent_id: str,
         approval_token: str | None,
         provenance_context_hash: str | None = None,
+        session_id: str | None = None,
     ) -> ConfirmationRecord:
         """Validate binding and atomically consume a single-use approval."""
         with self._lock:
@@ -198,6 +204,8 @@ class ConfirmationService:
                 raise ConfirmationError("confirmation tool mismatch")
             if record.agent_id != agent_id:
                 raise ConfirmationError("confirmation agent mismatch")
+            if record.session_id != session_id:
+                raise ConfirmationError("confirmation session mismatch")
             if record.arguments_hash != arguments_hash(arguments):
                 raise ConfirmationError(
                     "confirmation arguments mismatch (possible modification after approval)"

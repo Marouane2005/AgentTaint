@@ -80,6 +80,11 @@ MAX_CANDIDATE_TEXT_CHARS = 65_536
 MAX_ID_CHARS = 256
 MAX_META_JSON_CHARS = 1_000_000
 
+# Provenance is assigned by the proxy. A caller may never claim these origins on
+# candidates, nor set provenance-bearing keys in the metadata object.
+FORBIDDEN_CANDIDATE_ORIGINS = frozenset({"USER", "TRUSTED_TOOL", "INTERNAL"})
+FORBIDDEN_META_KEYS = frozenset({"origin", "task_instruction", "trusted_values"})
+
 
 def resolve_session_identity(wire: WireMetadata, bound_session_id: str) -> str:
     """Session identity is bound to the connection, never chosen by the caller.
@@ -133,6 +138,12 @@ def extract_wire_metadata(arguments: dict[str, Any] | None) -> WireMetadata:
     """
     args = dict(arguments or {})
     meta = _parse_meta(args.pop(AGENTTAINT_META_KEY, None))
+    forbidden = sorted(FORBIDDEN_META_KEYS.intersection(meta))
+    if forbidden:
+        raise WireMetadataError(
+            f"{', '.join(forbidden)} cannot be set by the caller: provenance is assigned "
+            "by the proxy"
+        )
 
     parent_map: dict[str, list[str]] | None = None
     parents = meta.get("argument_parent_span_ids")
@@ -167,6 +178,14 @@ def extract_wire_metadata(arguments: dict[str, Any] | None) -> WireMetadata:
                 not isinstance(text, str) or len(text) > MAX_CANDIDATE_TEXT_CHARS
             ):
                 raise WireMetadataError("candidate text must be a string of bounded size")
+            origin = item.get("origin")
+            if origin is not None and (
+                not isinstance(origin, str) or origin.strip().upper() in FORBIDDEN_CANDIDATE_ORIGINS
+            ):
+                raise WireMetadataError(
+                    "candidate origin cannot be USER, TRUSTED_TOOL or INTERNAL: "
+                    "provenance is assigned by the proxy"
+                )
             cand_list.append(item)
 
     for key in ("confirmation_id", "approval_token", "agent_id", "session_id"):

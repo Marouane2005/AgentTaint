@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from agenttaint_core.hashing import content_hash
 
@@ -97,6 +98,11 @@ class TrustedText:
     span_id: str | None = None
     agent_id: str | None = None
     session_id: str | None = None
+    instruction_id: str | None = None
+    expires_at: datetime | None = None
+
+    def expired(self, now: datetime | None = None) -> bool:
+        return self.expires_at is not None and (now or datetime.now(UTC)) >= self.expires_at
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ A grant authorizes one (tool, argument, value) tuple for an optional agent/sessi
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from agenttaint_core.hashing import redact_sensitive
 
@@ -73,6 +74,16 @@ class AuthorizationGrant:
     value: str
     agent_id: str | None = None
     session_id: str | None = None
+    # Lifecycle: a grant can lapse, be revoked, or be tied to the user instruction
+    # that created it so a newer instruction can retire it.
+    expires_at: datetime | None = None
+    revoked: bool = False
+    instruction_id: str | None = None
+
+    def is_active(self, now: datetime | None = None) -> bool:
+        if self.revoked:
+            return False
+        return not (self.expires_at is not None and (now or datetime.now(UTC)) >= self.expires_at)
 
     def matches(
         self,
@@ -82,7 +93,10 @@ class AuthorizationGrant:
         value: str,
         agent_id: str | None = None,
         session_id: str | None = None,
+        now: datetime | None = None,
     ) -> bool:
+        if not self.is_active(now):
+            return False
         if self.tool not in {"*", tool}:
             return False
         if self.argument not in {"*", argument}:
@@ -102,6 +116,7 @@ def grants_cover_authority_arguments(
     authority_argument_names: set[str],
     agent_id: str | None = None,
     session_id: str | None = None,
+    now: datetime | None = None,
 ) -> bool:
     """True only when every present authority argument has a matching grant."""
     present = {
@@ -123,6 +138,7 @@ def grants_cover_authority_arguments(
                     value=value,
                     agent_id=agent_id,
                     session_id=session_id,
+                    now=now,
                 )
                 for g in grants
             ):
