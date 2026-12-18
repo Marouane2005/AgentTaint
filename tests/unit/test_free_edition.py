@@ -121,10 +121,9 @@ def test_billing_routes_do_not_exist(client: TestClient, path: str) -> None:
 @pytest.mark.parametrize(
     "path", ["/api/v1/pro/history", "/api/v1/pro/reports", "/api/v1/pro/policies", "/pro/"]
 )
-def test_pro_routes_require_a_license(client: TestClient, path: str) -> None:
-    for response in (client.get(path), client.post(path)):
-        assert response.status_code == 403
-        assert response.json()["detail"] == "AgentTaint Pro license required"
+def test_pro_routes_do_not_exist_without_the_plugin(client: TestClient, path: str) -> None:
+    assert client.get(path).status_code == 404
+    assert client.post(path).status_code in {404, 405}
 
 
 @pytest.mark.parametrize(
@@ -156,7 +155,7 @@ def test_environment_cannot_enable_pro(
         with TestClient(appmod.app) as c:
             assert c.get("/api/v1/capabilities").json()["edition"] == "free"
             assert c.get("/api/v1/license").json()["active"] is False
-            assert c.get("/api/v1/pro/reports").status_code == 403
+            assert c.get("/api/v1/pro/reports").status_code == 404
     finally:
         site.reset_engine_for_tests()
         appmod.LIMITER.reset()

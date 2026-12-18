@@ -178,14 +178,26 @@ def _is_pro_path(path: str) -> bool:
     return path in {"/api/v1/pro", "/pro"} or path.startswith(("/api/v1/pro/", "/pro/"))
 
 
+def _pro_surface_present() -> bool:
+    """True when a Pro plugin is loaded or any Pro route or mount exists on the app.
+
+    The free edition has no Pro surface, so Pro paths must fall through to a plain 404
+    there. Once a Pro surface exists it is gated on the live license check.
+    """
+    if any(p.plugin_id == "pro" for p in PLUGINS.loaded):
+        return True
+    return any(_is_pro_path(getattr(route, "path", "") or "") for route in app.routes)
+
+
 @app.middleware("http")
 async def enforce_pro_entitlement(request: Request, call_next):  # type: ignore[no-untyped-def]
     """Gate every Pro route and the Pro UI on a live, signed license check.
 
     The decision comes only from the server's own configuration. Request headers such as
-    X-AgentTaint-Pro or X-AgentTaint-License are never read.
+    X-AgentTaint-Pro or X-AgentTaint-License are never read. With no Pro plugin loaded and
+    no Pro route mounted (the free edition) the request falls through to a 404.
     """
-    if _is_pro_path(request.url.path):
+    if _is_pro_path(request.url.path) and _pro_surface_present():
         status = current_entitlement()
         if not status.active:
             return JSONResponse(

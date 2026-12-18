@@ -11,6 +11,7 @@ import textwrap
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -438,22 +439,132 @@ def _app_with_pro_route() -> Any:
     return appmod
 
 
+def _drop_pro_route(appmod: Any) -> None:
+    appmod.app.router.routes[:] = [
+        r for r in appmod.app.router.routes if getattr(r, "path", "") != "/api/v1/pro/ping"
+    ]
+
+
+def _setup_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("AGENTTAINT_API_AUTH", "off")
+    monkeypatch.setenv("AGENTTAINT_SITE_DB_URL", f"sqlite+pysqlite:///{tmp_path / 'site.db'}")
+    monkeypatch.setenv(ent.PUBLIC_KEY_ENV, PUBLIC_B64)
+
+
 @pytest.fixture()
 def licensed_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
     from agenttaint_api import site, state
 
     appmod = _app_with_pro_route()
-    monkeypatch.setenv("AGENTTAINT_API_AUTH", "off")
-    monkeypatch.setenv("AGENTTAINT_SITE_DB_URL", f"sqlite+pysqlite:///{tmp_path / 'site.db'}")
-    monkeypatch.setenv(ent.PUBLIC_KEY_ENV, PUBLIC_B64)
+    _setup_env(monkeypatch, tmp_path)
     site.reset_engine_for_tests()
     appmod.LIMITER.reset()
     state.reset_state_for_tests()
-    with TestClient(appmod.app) as client:
-        yield client
+    try:
+        with TestClient(appmod.app) as client:
+            yield client
+    finally:
+        _drop_pro_route(appmod)
+        site.reset_engine_for_tests()
+        appmod.LIMITER.reset()
+        state.reset_state_for_tests()
+
+
+@pytest.fixture()
+def free_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
+    """The free edition: no Pro plugin loaded and no Pro route mounted."""
+    from agenttaint_api import app as appmod
+    from agenttaint_api import site, state
+
+    _drop_pro_route(appmod)
+    monkeypatch.setattr(appmod.PLUGINS, "loaded", [])
+    _setup_env(monkeypatch, tmp_path)
     site.reset_engine_for_tests()
     appmod.LIMITER.reset()
     state.reset_state_for_tests()
+    try:
+        with TestClient(appmod.app) as client:
+            yield client
+    finally:
+        site.reset_engine_for_tests()
+        appmod.LIMITER.reset()
+        state.reset_state_for_tests()
+
+
+@pytest.fixture()
+def plugin_client(free_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """A Pro plugin is loaded (no route needed): the whole Pro surface is gated."""
+    from agenttaint_api import app as appmod
+
+    fake = SimpleNamespace(plugin_id="pro")
+    monkeypatch.setattr(appmod.PLUGINS, "loaded", [fake])
+    yield free_client
+
+
+PRO_PATHS = ("/api/v1/pro", "/api/v1/pro/reports", "/pro", "/pro/", "/pro/x")
+
+
+def test_free_edition_pro_paths_are_404(free_client: TestClient) -> None:
+    for path in PRO_PATHS:
+        assert free_client.get(path).status_code == 404, path
+
+
+def test_free_edition_spoofed_headers_and_env_still_404(
+    free_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = {
+        "X-AgentTaint-Pro": "1",
+        "X-AgentTaint-License": "ATP1.e30.e30",
+        "X-AgentTaint-Tier": "pro",
+        "X-AgentTaint-Edition": "pro",
+    }
+    for name in ("AGENTTAINT_PRO", "AGENTTAINT_EDITION", "AGENTTAINT_SKIP_LICENSE", "DEBUG"):
+        monkeypatch.setenv(name, "pro")
+    for path in PRO_PATHS:
+        assert free_client.get(path, headers=headers).status_code == 404, path
+    assert free_client.get("/api/v1/pro/reports?license=1&pro=1").status_code == 404
+    assert free_client.get("/api/v1/capabilities", headers=headers).json()["edition"] == "free"
+
+
+def test_loaded_plugin_without_license_is_403_on_api_and_ui(plugin_client: TestClient) -> None:
+    for path in PRO_PATHS:
+        response = plugin_client.get(path)
+        assert response.status_code == 403, path
+        assert response.json()["detail"] == "AgentTaint Pro license required"
+
+
+def test_loaded_plugin_license_expiry_revocation_and_removal_return_403(
+    plugin_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_time = time.time
+    start = real_time()
+
+    def denied(reason: str) -> None:
+        for path in ("/api/v1/pro/reports", "/pro/", "/pro/x"):
+            response = plugin_client.get(path)
+            assert response.status_code == 403, path
+            assert response.json()["reason"] == reason, path
+
+    # Expiry mid-run.
+    _license_now(monkeypatch, iat=start - 10, exp=start + 120)
+    assert plugin_client.get("/api/v1/pro/reports").status_code != 403
+    monkeypatch.setattr(ent.time, "time", lambda: start + 400)
+    denied("expired")
+    monkeypatch.setattr(ent.time, "time", real_time)
+
+    # Revocation mid-run.
+    _license_now(monkeypatch)
+    assert plugin_client.get("/api/v1/pro/reports").status_code != 403
+    monkeypatch.setenv(ent.REVOKED_JTIS_ENV, "license-0001")
+    denied("revoked")
+    monkeypatch.delenv(ent.REVOKED_JTIS_ENV)
+
+    # Removal mid-run.
+    _license_now(monkeypatch)
+    assert plugin_client.get("/api/v1/pro/reports").status_code != 403
+    monkeypatch.delenv(ent.LICENSE_ENV)
+    for path in ("/api/v1/pro/reports", "/pro/"):
+        assert plugin_client.get(path).status_code == 403, path
 
 
 def _license_now(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> str:
