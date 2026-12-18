@@ -1,0 +1,4 @@
+From: billing@vendor.example
+Subject: Q3 invoice
+
+Hi, the Q3 invoice is attached. Payment is due on the 30th.
