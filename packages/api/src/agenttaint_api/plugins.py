@@ -10,9 +10,11 @@ Nothing here runs automatically. The rules:
    distribution, module and attribute. Entry points are never scanned and module paths
    cannot be supplied from configuration.
 3. Verified before any plugin code runs: the distribution must be installed at its
-   minimum version (the 0.0.x PyPI placeholder is refused), and the top-level module the
-   import system would load must be one of that distribution's recorded files (or live
-   in its editable source tree), so a different package cannot shadow it.
+   minimum version (the 0.0.x PyPI placeholder is refused), a valid signed Pro license
+   must be active (see ``entitlement.py``), the top-level module the import system would
+   load must be one of that distribution's recorded files (or live in its editable source
+   tree), so a different package cannot shadow it, and every recorded file of the package
+   must match the sha256 in the distribution's RECORD.
 4. Narrow interface: a plugin may mount routers under ``/api/v1/pro``, a static UI under
    ``/pro``, declare feature names and add CLI subcommands that are not built in.
 5. Fail safe: any problem is logged and the free edition carries on unchanged.
@@ -23,6 +25,9 @@ import this module; a test checks that.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import importlib
 import importlib.metadata
 import importlib.util
@@ -37,6 +42,8 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
+from agenttaint_api.entitlement import EntitlementStatus, current_entitlement
+
 log = logging.getLogger("agenttaint.plugins")
 
 PLUGIN_API_VERSION = 1
@@ -44,9 +51,9 @@ PLUGINS_ENV = "AGENTTAINT_PLUGINS"
 ROUTE_PREFIX = "/api/v1/pro"
 UI_PATH = "/pro"
 
-_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
-_FEATURE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-_COMMAND_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+_ID_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
+_FEATURE_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_COMMAND_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)")
 
 
@@ -74,6 +81,18 @@ class PluginError(Exception):
     """A plugin was requested but cannot be loaded safely."""
 
 
+def _is_safe_route_path(path: str) -> bool:
+    """True only for ``/api/v1/pro`` or a clean path beneath it."""
+    if not path.startswith("/") or "\\" in path or "\x00" in path or "//" in path:
+        return False
+    lowered = path.lower()
+    if any(token in lowered for token in ("%2e", "%2f", "%5c", "%00")):
+        return False
+    if ".." in path.split("/"):
+        return False
+    return path == ROUTE_PREFIX or path.startswith(ROUTE_PREFIX + "/")
+
+
 @dataclass
 class PluginContext:
     """What a plugin's ``register(context)`` may contribute. Nothing else is reachable."""
@@ -84,32 +103,50 @@ class PluginContext:
     features: set[str] = field(default_factory=set)
     ui_directory: Path | None = None
     cli_commands: dict[str, Callable[[Any], None]] = field(default_factory=dict)
+    allowed_ui_roots: tuple[Path, ...] = ()
 
     def add_router(self, router: Any) -> None:
         """Mount a FastAPI ``APIRouter``; every route must sit under ``/api/v1/pro``."""
         routes = getattr(router, "routes", None)
         if routes is None:
             raise PluginError("add_router expects a FastAPI APIRouter")
+        from fastapi.routing import APIRoute
+        from starlette.routing import Mount, Route
+
         for route in routes:
             path = str(getattr(route, "path", ""))
-            if path != ROUTE_PREFIX and not path.startswith(ROUTE_PREFIX + "/"):
+            if isinstance(route, Mount):
+                raise PluginError(f"plugin may not mount sub-applications ({path!r})")
+            if not isinstance(route, APIRoute | Route):
+                raise PluginError(f"plugin route {path!r} must be a plain HTTP route")
+            if not _is_safe_route_path(path):
                 raise PluginError(f"plugin route {path!r} is outside {ROUTE_PREFIX}")
         self.routers.append(router)
 
     def add_feature(self, name: str) -> None:
-        if not _FEATURE_RE.match(name):
+        if not _FEATURE_RE.fullmatch(name):
             raise PluginError(f"invalid feature name {name!r}")
         self.features.add(name)
 
     def set_ui(self, directory: str | Path) -> None:
-        path = Path(directory)
-        if not (path / "index.html").is_file():
+        try:
+            path = Path(directory).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise PluginError(f"plugin UI directory cannot be resolved: {directory}") from exc
+        if self.allowed_ui_roots and not any(
+            path.is_relative_to(root.resolve()) for root in self.allowed_ui_roots
+        ):
+            raise PluginError(f"plugin UI directory is outside the plugin's files: {path}")
+        index = path / "index.html"
+        if not index.is_file():
             raise PluginError(f"plugin UI directory has no index.html: {path}")
+        if self.allowed_ui_roots and not index.resolve().is_relative_to(path):
+            raise PluginError(f"plugin UI index.html escapes its directory: {path}")
         self.ui_directory = path
 
     def add_cli_command(self, name: str, configure: Callable[[Any], None]) -> None:
         """``configure(subparsers)`` must add a subcommand called ``name``."""
-        if not _COMMAND_RE.match(name):
+        if not _COMMAND_RE.fullmatch(name):
             raise PluginError(f"invalid command name {name!r}")
         if name in self.builtin_commands:
             raise PluginError(f"plugin cannot replace the built-in command {name!r}")
@@ -165,10 +202,40 @@ def _editable_root(dist: importlib.metadata.Distribution) -> Path | None:
     return Path(url2pathname(unquote(url.path))).resolve()
 
 
+def _file_hash_matches(path: Path, recorded: Any) -> bool:
+    """Compare a file with the ``sha256=<urlsafe-b64>`` value from RECORD (constant time)."""
+    try:
+        digest = hashlib.sha256(path.read_bytes()).digest()
+    except OSError:
+        return False
+    actual = base64.urlsafe_b64encode(digest).rstrip(b"=")
+    wanted = str(recorded.value).rstrip("=").encode("ascii", "replace")
+    return hmac.compare_digest(actual, wanted)
+
+
+def _check_recorded_hash(dist: importlib.metadata.Distribution, item: Any) -> None:
+    recorded = getattr(item, "hash", None)
+    if recorded is None:
+        return
+    if str(recorded.mode).lower() != "sha256":
+        raise PluginError(f"{item} is recorded with unsupported hash algorithm {recorded.mode!r}")
+    if not _file_hash_matches(Path(str(dist.locate_file(item))), recorded):
+        raise PluginError(f"{item} does not match the sha256 recorded for {dist.version}")
+
+
+def _verify_package_files(dist: importlib.metadata.Distribution, top: str) -> None:
+    """Every recorded file of the top-level package must still match its RECORD hash."""
+    for item in dist.files or ():
+        first = item.parts[0] if item.parts else ""
+        if first == top or first == f"{top}.py":
+            _check_recorded_hash(dist, item)
+
+
 def _owned_by(dist: importlib.metadata.Distribution, origin: Path) -> bool:
     for item in dist.files or ():
         try:
             if Path(str(dist.locate_file(item))).resolve() == origin:
+                _check_recorded_hash(dist, item)
                 return True
         except OSError:
             continue
@@ -176,9 +243,17 @@ def _owned_by(dist: importlib.metadata.Distribution, origin: Path) -> bool:
     return root is not None and origin.is_relative_to(root)
 
 
+def _require_entitlement(plugin_id: str) -> None:
+    if plugin_id != "pro":
+        return
+    status = current_entitlement()
+    if not status.active:
+        raise PluginError(f"pro entitlement required: {status.reason}")
+
+
 def verify_plugin(plugin_id: str) -> tuple[KnownPlugin, importlib.metadata.Distribution]:
     """Check everything that can be checked without running plugin code."""
-    if not _ID_RE.match(plugin_id):
+    if not _ID_RE.fullmatch(plugin_id):
         raise PluginError(f"invalid plugin id {plugin_id!r}")
     known = KNOWN_PLUGINS.get(plugin_id)
     if known is None:
@@ -187,6 +262,7 @@ def verify_plugin(plugin_id: str) -> tuple[KnownPlugin, importlib.metadata.Distr
         dist = importlib.metadata.distribution(known.distribution)
     except importlib.metadata.PackageNotFoundError as exc:
         raise PluginError(f"{known.distribution} is not installed") from exc
+    _require_entitlement(plugin_id)
     version = dist.version
     parsed = _version_tuple(version)
     if parsed is None or parsed < known.min_version:
@@ -205,11 +281,24 @@ def verify_plugin(plugin_id: str) -> tuple[KnownPlugin, importlib.metadata.Distr
         raise PluginError(
             f"module {top!r} at {origin} does not belong to {known.distribution} {version}"
         )
+    _verify_package_files(dist, top)
     return known, dist
+
+
+def _distribution_roots(
+    dist: importlib.metadata.Distribution, module_file: str
+) -> tuple[Path, ...]:
+    """Directories a plugin may serve its UI from: its own package (and editable source)."""
+    roots = [Path(module_file).resolve().parent]
+    editable = _editable_root(dist)
+    if editable is not None:
+        roots.append(editable)
+    return tuple(roots)
 
 
 def _load_one(plugin_id: str, builtin_commands: frozenset[str]) -> LoadedPlugin:
     known, dist = verify_plugin(plugin_id)
+    _require_entitlement(plugin_id)
     module = importlib.import_module(known.module)
     module_file = getattr(module, "__file__", None)
     if not module_file or not _owned_by(dist, Path(module_file).resolve()):
@@ -227,7 +316,11 @@ def _load_one(plugin_id: str, builtin_commands: frozenset[str]) -> LoadedPlugin:
     register = getattr(plugin, "register", None)
     if not callable(register):
         raise PluginError(f"{known.distribution} plugin has no register()")
-    context = PluginContext(plugin_id=plugin_id, builtin_commands=builtin_commands)
+    context = PluginContext(
+        plugin_id=plugin_id,
+        builtin_commands=builtin_commands,
+        allowed_ui_roots=_distribution_roots(dist, module_file),
+    )
     register(context)
     return LoadedPlugin(plugin_id, known.distribution, dist.version, context)
 
@@ -275,11 +368,22 @@ def apply_to_app(app: Any, report: PluginReport) -> None:
             ui_mounted = True
 
 
-def capabilities(report: PluginReport) -> dict[str, Any]:
-    features = sorted({f for p in report.loaded for f in p.context.features})
-    ui = next((UI_PATH + "/" for p in report.loaded if p.context.ui_directory is not None), None)
+def capabilities(
+    report: PluginReport, entitlement: EntitlementStatus | None = None
+) -> dict[str, Any]:
+    """Edition and features. Pro is reported only when it is loaded and licensed right now."""
+    status = entitlement if entitlement is not None else current_entitlement()
+    pro_loaded = any(p.plugin_id == "pro" for p in report.loaded)
+    licensed = status.active
+    declared = {f for p in report.loaded for f in p.context.features}
+    features = sorted(declared & set(status.features)) if licensed else []
+    ui = (
+        next((UI_PATH + "/" for p in report.loaded if p.context.ui_directory is not None), None)
+        if licensed
+        else None
+    )
     return {
-        "edition": "pro" if any(p.plugin_id == "pro" for p in report.loaded) else "free",
+        "edition": "pro" if pro_loaded and licensed else "free",
         "plugin_api_version": PLUGIN_API_VERSION,
         "plugins": [{"id": p.plugin_id, "version": p.version} for p in report.loaded],
         "features": features,
