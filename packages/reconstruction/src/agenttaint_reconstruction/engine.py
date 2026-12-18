@@ -266,6 +266,18 @@ class ReconstructionEngine:
                     raise RuntimeError("reconstruction must only create INFERRED spans")
                 inferred_spans.append(span)
 
+        for match in matches:
+            ops = tuple(
+                dict.fromkeys(
+                    op for hit in match.channel.structural_hits for op in hit.normalization_ops
+                )
+            )
+            if ops:
+                notes.append(
+                    f"Canonicalized structural match on span {match.candidate.span_id}: "
+                    f"normalizations={','.join(ops)}; raw values preserved, status INFERRED."
+                )
+
         if matches or inferred_spans:
             effective = ProvenanceStatus.INFERRED
         else:

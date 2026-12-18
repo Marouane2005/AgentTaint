@@ -34,6 +34,7 @@ from agenttaint_reconstruction.assembly import (
     MIN_FRAGMENT,
     cover_core,
 )
+from agenttaint_reconstruction.canonicalization import canonicalize_host
 from agenttaint_reconstruction.destinations import (
     DestinationPiece,
     PieceKind,
@@ -235,14 +236,13 @@ def _host_forms(host: str) -> tuple[str, ...]:
     if not raw:
         return ()
     forms = {raw}
-    try:
-        forms.add(raw.encode("idna").decode("ascii"))
-    except UnicodeError:
-        pass
-    try:
-        forms.add(raw.encode("ascii").decode("idna").casefold())
-    except UnicodeError:
-        pass
+    canonical, _ops = canonicalize_host(raw)
+    if canonical:
+        forms.add(canonical)
+        try:
+            forms.add(canonical.encode("ascii").decode("idna").casefold())
+        except UnicodeError:
+            pass
     return tuple(sorted(forms))
 
 
