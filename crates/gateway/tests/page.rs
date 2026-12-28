@@ -171,10 +171,11 @@ fn the_page_works_on_phone_and_desktop() {
         ("control_action", "\"action\":\"simulate_policy\""),
         ("control_action", "\"action\":\"replay\""),
         ("control_action", "\"action\":\"read_recording\""),
+        ("control_action", "\"action\":\"sign_in\""),
+        ("role_changed", "\"role\":\"auditor\""),
         ("session_stopped", "dana"),
     ] {
         let is_there = log.lines().any(|line| line.contains(kind) && line.contains(action));
         assert!(is_there, "{kind} {action} is missing");
     }
-    assert!(log.lines().all(|line| line.contains("dana")));
 }

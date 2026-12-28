@@ -24,6 +24,7 @@
     <button role="tab" id="tab-replay" aria-controls="view-replay">Replay</button>
     <button role="tab" id="tab-policy" aria-controls="view-policy">Policy</button>
     <button role="tab" id="tab-sandbox" aria-controls="view-sandbox">Sandbox</button>
+    <button role="tab" id="tab-people" aria-controls="view-people">People</button>
     <span class="marker" aria-hidden="true"></span>
   </div>
   <p id="chain" class="chain" role="status"></p>
@@ -77,7 +78,7 @@
       <h2>Agents</h2>
       <div class="tools">
         <label class="pick">Session <select class="session"></select></label>
-        <button id="stop" class="act">Stop session</button>
+        <button id="stop" data-right="stop" class="act">Stop session</button>
       </div>
     </div>
     <p id="stop-status" class="notice" role="status" hidden></p>
@@ -89,7 +90,7 @@
       <h2>Replay</h2>
       <div class="tools">
         <label class="pick">Session <select class="session"></select></label>
-        <button id="check-all" class="act">Check every decision</button>
+        <button id="check-all" data-right="replay" class="act">Check every decision</button>
       </div>
     </div>
     <p id="check-status" class="notice" role="status" hidden></p>
@@ -129,8 +130,8 @@
         <ol id="findings" class="findings"></ol>
         <footer>
           <p id="findings-status" role="status"></p>
-          <button id="simulate" class="act">Simulate</button>
-          <button id="save" class="act primary">Save</button>
+          <button id="simulate" data-right="simulate" class="act">Simulate</button>
+          <button id="save" data-right="edit_policy" class="act primary">Save</button>
         </footer>
       </div>
       <div class="panel">
@@ -151,6 +152,26 @@
     <div class="head second"><h2>Network requests</h2></div>
     <div id="egress" class="stream"></div>
     <p id="egress-empty" class="empty">No request has been decided yet.</p>
+  </section>
+  <section role="tabpanel" id="view-people" aria-labelledby="tab-people" hidden>
+    <div class="head">
+      <h2>People</h2>
+      <p id="me" class="note"></p>
+    </div>
+    <p id="people-status" class="notice" role="status" hidden></p>
+    <div id="invitation" class="panel invitation" hidden>
+      <label for="link"></label>
+      <div><input id="link" readonly><button id="copy" class="act">Copy</button></div>
+      <p class="note">It is shown only now. It opens the page on this machine, or through a tunnel to it, until the role changes.</p>
+    </div>
+    <div id="people" class="list"></div>
+    <form id="add" data-right="manage_people" class="add barred">
+      <label>Name <input id="name" required maxlength="64" pattern="[A-Za-z0-9_\-]+" autocomplete="off" autocapitalize="off" spellcheck="false" title="Letters, digits, - and _"></label>
+      <label>Role <select id="role"></select></label>
+      <button class="act primary">Add</button>
+    </form>
+    <div class="head second"><h2>Roles</h2></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="What each role may do"><table id="roles"></table></div>
   </section>
 </main>
 </body>

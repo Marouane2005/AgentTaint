@@ -22,7 +22,7 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is limited only if it runs in the sandbox. |
 | **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Agents in one session are told apart by their capabilities, if configured; what one of them read taints the actions of all. Messages between them are untrusted and keep their origin. An agent it starts gets part of its own rights. |
 | **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
-| **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs its access token, and a CSRF token for every change. |
+| **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs the access token of a person, and their CSRF token for every change. |
 
 The operator who writes the configuration, the user who writes the task and the person who approves are trusted.
 
@@ -73,7 +73,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. With `recording` configured, a replay reproduces the log byte by byte. | `policy-engine` and `gateway`: `invariant_12_*`; the gateway replays every case of the corpus |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
-| 15 | **Control-plane accountability** | Approvals, denials, stops, saved policies, simulations and replays are written to the approver's own signed log before they take effect. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
+| 15 | **Control-plane accountability** | Everybody signs in with a link of their own and can do only what their role allows. Sign-ins, refusals, role changes, approvals, denials, stops, saved policies, simulations and replays are written to the approver's own signed log, under the person's name, before they take effect. Roles come only from that log; if it was changed, nobody but the operator can act. Whoever holds the approver's key can sign under any name. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
 
 A timeout (2) is measured after the work is done: a slow decision is refused, not interrupted.

@@ -191,8 +191,21 @@ This prints an address with an access token that is valid until the command ends
 - **Replay:** any event with everything that was known at the time, and where two sessions went apart.
 - **Policy:** edits `policy_file`. A draft is checked while you type, and simulated against every recorded decision before you save it. Gateways use it from their next start.
 - **Sandbox:** the rules commands run under, whether this host can enforce them, every run and every network request.
+- **People:** gives others a role and a link of their own. Whoever starts the command is the operator, and always an admin.
 
-Replays and simulations need `recording`. Everything done on the page is recorded in `approvals/control.log`, signed with the approver's key, before it happens. That includes looking at a recorded event, because the recording is in clear text.
+| Role | Approve and deny | Stop sessions | Try out a policy | Save the policy | Read the recording | Give roles |
+| --- | --- | --- | --- | --- | --- | --- |
+| admin | yes | yes | yes | yes | yes | yes |
+| reviewer | | yes | yes | yes | yes | |
+| approver | yes | yes | | | | |
+| auditor | | | | | yes | |
+| developer | | | yes | | | |
+
+Everybody with a role sees decisions and the log. A new role takes effect at once and ends the old link. Roles are kept in the approver's log, which has only a digest of each link. If that log was changed, only the operator can still act.
+
+The page answers only on this machine. Somebody else reaches it through a tunnel with the same port, such as `ssh -L 8810:127.0.0.1:8810 host`; `--listen` sets another one.
+
+Replays and simulations need `recording`. Everything done on the page is recorded under the person's name in `approvals/control.log`, signed with the approver's key, before it happens. So is what a role did not allow. That includes looking at a recorded event, because the recording is in clear text.
 
 ### Verify the log
 

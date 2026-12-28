@@ -36,12 +36,36 @@ impl Page {
         let address = listener.local_addr().unwrap();
         let (page, url) = Dashboard::new(&listener, &setup.config, approver, valid_for).unwrap();
         std::thread::spawn(move || page.serve(&listener));
-        let token = url.strip_prefix(&format!("http://{address}/?token=")).unwrap().to_owned();
+        let token = url.strip_prefix(&format!("http://{address}/?token=")).unwrap();
+        Self::enter(address, token)
+    }
+
+    /// Signs in with a token.
+    fn enter(address: SocketAddr, token: &str) -> Self {
         let answer =
             send(address, &format!("GET /?token={token} HTTP/1.1\r\nHost: {address}\r\n\r\n"));
         assert_eq!((status(&answer), header(&answer, "location")), (303, Some("/")));
         let cookie = header(&answer, "set-cookie").unwrap().to_owned();
-        Self { address, token, cookie }
+        Self { address, token: token.to_owned(), cookie }
+    }
+
+    /// The status that somebody gets from a page that starts now.
+    fn try_enter(setup: &Setup, token: &str) -> u16 {
+        let log_key = read_verifying_key(&setup.path("log.pub")).unwrap();
+        let approver = Approver::new(&setup.config, setup.approver_key(), log_key, "dana");
+        let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (page, _) = Dashboard::new(&listener, &setup.config, approver, Duration::ZERO).unwrap();
+        std::thread::spawn(move || page.serve(&listener));
+        let ask = format!("GET /?token={token} HTTP/1.1\r\nHost: {address}\r\n\r\n");
+        status(&send(address, &ask))
+    }
+
+    /// Gives somebody a role, and signs in as them.
+    fn invite(&self, name: &str, role: &str) -> Self {
+        let (code, answer) = self.call("/api/people", &json!({"name": name, "role": role}));
+        assert_eq!(code, 200, "{answer}");
+        Self::enter(self.address, answer["token"].as_str().unwrap())
     }
 
     fn signed_in(&self) -> String {
@@ -119,6 +143,7 @@ fn only_the_printed_address_opens_the_page() {
         "/api/agents",
         "/api/policy",
         "/api/sandbox",
+        "/api/people",
         "/nothing",
     ] {
         for cookie in [
@@ -209,7 +234,7 @@ fn a_page_elsewhere_cannot_read_or_answer() {
     let answer = send(page.address, &format!("GET /api/state HTTP/1.1\r\n{rebound}\r\n"));
     assert_eq!(status(&answer), 403);
 
-    for path in ["stop", "policy/check", "policy/simulate", "policy/save", "replay", "moment"] {
+    for path in ["stop", "policy/check", "policy/save", "replay", "moment"] {
         let path = format!("/api/{path}");
         assert_eq!(status(&page.post_to(&path, &format!("{signed_in}{own}"), "{}")), 403);
         assert_eq!(status(&page.post_to(&path, &format!("Host: {}\r\n", page.address), "{}")), 401);
@@ -316,8 +341,9 @@ fn invariant_15_a_policy_is_checked_recorded_and_then_saved() {
     assert_eq!((code, &found["valid"]), (200, &json!(false)));
     assert!(found["findings"].as_str().unwrap().starts_with("2:1: "), "{found}");
     assert_eq!(page.call("/api/policy/simulate", &wrong).0, 422);
-    // Finding a mistake is nothing to put on record.
-    assert_eq!(control_log(&setup).len(), 0);
+    // Finding a mistake is nothing to put on record; signing in is.
+    let log = control_log(&setup);
+    assert_eq!((log.len(), &log[0]["payload"]["action"]), (1, &json!("sign_in")));
 
     let text = "block all when operation is mcp_tool;";
     let (code, report) = page.call("/api/policy/simulate", &json!({ "text": text }));
@@ -403,6 +429,112 @@ fn invariant_13_the_page_shows_the_budgets_the_gateway_counts() {
 }
 
 #[test]
+fn invariant_15_everybody_does_only_what_their_role_allows() {
+    let setup = balanced().recorded();
+    let mut firewall = setup.firewall();
+    refused_with(send_mail(&mut firewall, "bob@corp.example"), "held for approval");
+    let operator = Page::open(&setup);
+    let held = operator.state()["pending"][0].clone();
+    let asks = [
+        ("answer", "/api/answer", serde_json::from_str(&question(&held, "deny")).unwrap()),
+        ("stop", "/api/stop", json!({"session": "elsewhere"})),
+        ("simulate", "/api/policy/simulate", json!({"text": ""})),
+        ("edit_policy", "/api/policy/save", json!({"text": "", "replaces": ""})),
+        ("replay", "/api/moment", json!({"sequence": 0})),
+        ("manage_people", "/api/people", json!({"name": "eve", "role": "admin"})),
+    ];
+    for (role, allowed) in [
+        ("developer", vec!["simulate"]),
+        ("auditor", vec!["replay"]),
+        ("reviewer", vec!["stop", "simulate", "edit_policy", "replay"]),
+        ("approver", vec!["answer", "stop"]),
+        ("admin", asks.iter().map(|(right, ..)| *right).collect()),
+    ] {
+        let person = operator.invite(role, role);
+        assert_eq!(person.state()["me"]["may"].as_array().unwrap().len(), allowed.len());
+        for (right, path, content) in &asks {
+            let before = control_log(&setup).len();
+            let (code, answer) = person.call(path, content);
+            let log = control_log(&setup);
+            let last = &log.last().unwrap()["payload"];
+            let is_refused = !allowed.contains(right);
+            assert_eq!(code == 403, is_refused, "{role} {right}: {code} {answer}");
+            if is_refused {
+                assert_eq!(log.len(), before + 1, "{role} tried {right}, and nobody knows");
+                assert_eq!((&last["person"], &last["action"]), (&json!(role), &json!("refused")));
+                assert_eq!(last["detail"]["right"], *right);
+            } else if log.len() > before {
+                let by = last.get("person").or(last.get("approver")).unwrap();
+                assert_eq!(by, role, "{right} is recorded under another name");
+            }
+        }
+    }
+    // The answer that got through is signed under the name of who gave it.
+    let denied = control_log(&setup).into_iter().find(|e| e["event"]["kind"] == "approval_denied");
+    assert_eq!(denied.unwrap()["payload"]["approver"], "approver");
+}
+
+#[test]
+fn invariant_15_a_role_ends_when_it_is_changed() {
+    let setup = balanced();
+    let page = Page::open(&setup);
+    let sam = page.invite("sam", "admin");
+    assert_eq!(sam.state()["me"]["role"], "admin");
+    // Another person's proof that a request came from the page is no good.
+    let own = format!("Origin: http://{}\r\n", page.address);
+    let csrf = format!("X-CSRF-Token: {}\r\n", page.state()["csrf"].as_str().unwrap());
+    let mixed = format!("{}{own}{csrf}", sam.signed_in());
+    assert_eq!(status(&sam.post_to("/api/replay", &mixed, "{}")), 403);
+
+    for (name, role, code) in [
+        ("dana", json!("auditor"), 422),
+        ("SAM", json!("auditor"), 422),
+        ("a b", json!("auditor"), 422),
+        ("nobody", Value::Null, 404),
+        ("lee", json!("owner"), 400),
+    ] {
+        assert_eq!(sam.call("/api/people", &json!({"name": name, "role": role})).0, code);
+    }
+    let demoted = page.invite("sam", "auditor");
+    assert_eq!(status(&sam.get("/api/state")), 401, "the old role still works");
+    assert_eq!(demoted.state()["me"]["role"], "auditor");
+    let again = format!("GET /?token={} HTTP/1.1\r\nHost: {}\r\n\r\n", sam.token, sam.address);
+    assert_eq!(status(&send(sam.address, &again)), 401, "the old link still works");
+    // The link outlives the process, the cookie does not.
+    let restarted = Page::open(&setup);
+    let cookie = demoted.cookie.split(';').next().unwrap().split_once('=').unwrap().1;
+    let name = restarted.cookie.split_once('=').unwrap().0;
+    let old = Page { cookie: format!("{name}={cookie}"), address: restarted.address, ..demoted };
+    assert_eq!(status(&old.get("/api/state")), 401);
+    let sam = Page::enter(restarted.address, &old.token);
+    assert_eq!(sam.state()["me"]["name"], "sam");
+    let log = std::fs::read_to_string(setup.path("approvals/control.log")).unwrap();
+    assert!(!log.contains(&sam.token), "the log lets everybody in who reads it");
+    assert!(!sam.get("/api/state").contains("token_sha256"));
+
+    assert_eq!(restarted.call("/api/people", &json!({"name": "sam", "role": null})).0, 200);
+    assert_eq!(status(&sam.get("/api/state")), 401);
+}
+
+#[test]
+fn invariant_15_nobody_acts_on_a_role_from_a_changed_log() {
+    let setup = balanced();
+    let page = Page::open(&setup);
+    let sam = page.invite("sam", "auditor");
+    let path = setup.path("approvals/control.log");
+    let log = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, log.replace("auditor", "admin")).unwrap();
+    // Read from the start, it does not verify, and gives nobody a role.
+    let fresh = Page::try_enter(&setup, &sam.token);
+    assert_eq!(fresh, 401);
+    // Who is already in can look, but not act.
+    std::fs::write(&path, &log[..log.len() / 2]).unwrap();
+    assert!(sam.state()["chain"]["broken"].is_string());
+    assert_eq!(sam.state()["me"]["may"], json!([]));
+    assert_eq!(sam.call("/api/stop", &json!({"session": "s"})).0, 409);
+}
+
+#[test]
 fn approvals_expire() {
     let setup = balanced();
     let mut firewall = setup.firewall();
@@ -471,6 +603,7 @@ fn tampering_shows_and_stops_approvals() {
 
 #[test]
 fn long_logs_arrive_in_parts() {
+    // 520 decisions, and one time that somebody signed in.
     let setup = balanced();
     let mut firewall = setup.firewall();
     for id in 0..520 {
@@ -482,8 +615,8 @@ fn long_logs_arrive_in_parts() {
     let last = state["events"][499]["n"].as_u64().unwrap();
     let rest = page.get(&format!("/api/state?after={last}"));
     let rest: Value = serde_json::from_str(body(&rest)).unwrap();
-    assert_eq!((rest["events"].as_array().unwrap().len(), &rest["more"]), (20, &json!(false)));
-    let none = page.get("/api/state?after=519");
+    assert_eq!((rest["events"].as_array().unwrap().len(), &rest["more"]), (21, &json!(false)));
+    let none = page.get("/api/state?after=520");
     let none: Value = serde_json::from_str(body(&none)).unwrap();
     assert_eq!((none["events"].as_array().unwrap().len(), &none["more"]), (0, &json!(false)));
 }

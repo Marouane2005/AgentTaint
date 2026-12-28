@@ -27,6 +27,9 @@ pub enum EventKind {
     SandboxRan,
     /// The approver ended a session for good.
     SessionStopped,
+    /// Somebody got another role in the control plane, or lost it. Kept in the
+    /// approver's log.
+    RoleChanged,
     /// Somebody did something else in the control plane, or tried to. Kept in
     /// the approver's log.
     ControlAction,

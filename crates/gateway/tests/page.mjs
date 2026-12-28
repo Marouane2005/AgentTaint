@@ -33,9 +33,9 @@ socket.addEventListener("message", ({ data }) => {
   if (message.method === "Runtime.exceptionThrown") problems.push(`script error: ${message.params.exceptionDetails.exception?.description}`);
   if (message.method === "Log.entryAdded" && message.params.entry.level === "error") problems.push(`browser: ${message.params.entry.text} ${message.params.entry.url ?? ""}`);
 });
-async function send(method, params = {}) {
+async function send(method, params = {}, to = session) {
   const id = next++;
-  socket.send(JSON.stringify({ id, method, params, sessionId: session }));
+  socket.send(JSON.stringify({ id, method, params, sessionId: to ?? undefined }));
   const { result, error } = await new Promise((done) => waiting.set(id, done));
   if (error) throw new Error(`${method}: ${error.message}`);
   return result;
@@ -50,7 +50,7 @@ async function until(condition, what) {
     if (await run(condition)) return true;
     await wait(100);
   }
-  problems.push(`${what} did not happen; ${condition}; focus on ${await run("document.activeElement.id")}, status ${await run(`$("findings-status").textContent + $("findings").textContent`)}`);
+  problems.push(`${what} did not happen; ${condition}`);
   return false;
 }
 async function type(id, text) {
@@ -105,6 +105,17 @@ function inspect() {
   return [...new Set(found)];
 }
 
+async function look(what) {
+  for (const [name, width, height] of SIZES) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: name === "mobile" });
+    await wait(100);
+    for (const problem of await run(`(${inspect})()`)) problems.push(`${what}, ${name}: ${problem}`);
+    if (!folder) continue;
+    const { data } = await send("Page.captureScreenshot", { captureBeyondViewport: true });
+    writeFileSync(join(folder, `${what}-${name}.png`), Buffer.from(data, "base64"));
+  }
+}
+
 const READY = {
   activity: `$("stream").children.length > 5`,
   approvals: `$("inbox").children.length > 0`,
@@ -112,6 +123,7 @@ const READY = {
   agents: `$("team").children.length > 0`,
   replay: `$("known").children.length > 0`,
   policy: `$("source").value.length > 0`,
+  people: `$("people").children.length > 0 && $("roles").children.length > 0`,
   sandbox: `$("rules").children.length > 0 && $("runs").children.length > 0`,
 };
 
@@ -174,19 +186,46 @@ try {
   await until(`$("findings-status").textContent === "Valid, not saved" && !$("save").disabled`, "a valid draft");
   await click("#simulate");
   await until(`Number($("changes").querySelector(".figure b")?.textContent) > 0`, "a simulation with changes");
-  for (const [name, width, height] of SIZES) {
-    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: name === "mobile" });
-    await wait(100);
-    for (const problem of await run(`(${inspect})()`)) problems.push(`simulation, ${name}: ${problem}`);
-    if (folder) {
-      const { data } = await send("Page.captureScreenshot", { captureBeyondViewport: true });
-      writeFileSync(join(folder, `simulation-${name}.png`), Buffer.from(data, "base64"));
-    }
-  }
+  await look("simulation");
   await click("#save");
   await until(`$("findings-status").textContent.startsWith("Saved")`, "saving");
   await click("#changes .changes button");
   await until(`visible("replay") && $("known").children.length > 1`, "opening a changed decision");
+
+  // Somebody gets a role and a link, and sees only what the role allows.
+  await run(`location.hash = "people"`);
+  await until(READY.people, "the people");
+  await type("name", "sam");
+  await run(`$("role").value = "auditor"`);
+  await click("#add button");
+  await until(`!$("invitation").hidden && $("people").textContent.includes("sam")`, "adding somebody");
+  await look("invitation");
+  const link = await run(`$("link").value`);
+  const operator = session;
+  const { browserContextId } = await send("Target.createBrowserContext", {}, null);
+  const { targetId: other } = await send("Target.createTarget", { url: link, browserContextId }, null);
+  ({ sessionId: session } = await send("Target.attachToTarget", { targetId: other, flatten: true }, null));
+  for (const domain of ["Runtime", "Log"]) await send(`${domain}.enable`);
+  await until(`typeof me === "object" && me.name === "sam" && me.role === "auditor"`, "signing in as an auditor");
+  await run(`location.hash = "approvals"`);
+  await until(READY.approvals, "the approvals of an auditor");
+  if (await run(`$("inbox").querySelectorAll("button").length`)) problems.push("an auditor is offered to approve");
+  for (const [view, id] of [["agents", "stop"], ["policy", "save"], ["policy", "simulate"], ["people", "add"]]) {
+    await run(`location.hash = "${view}"`);
+    await until(READY[view], `${view} for an auditor`);
+    if (await run(`$("${id}").checkVisibility()`)) problems.push(`an auditor is offered to ${id}`);
+  }
+  await run(`location.hash = "replay"`);
+  await until(READY.replay, "the replay of an auditor");
+  const auditor = session;
+  session = operator;
+  await click("#people .person:nth-child(2) button");
+  await until(`!$("people").textContent.includes("sam")`, "removing somebody");
+  session = auditor;
+  // Chrome reports the refused requests that follow as errors.
+  await send("Log.disable");
+  await until(`$("chain").textContent.includes("Signed out")`, "signing out who was removed");
+  session = operator;
 
   // Stopping a session takes two steps.
   await run(`location.hash = "agents"`);

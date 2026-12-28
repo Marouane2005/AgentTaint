@@ -28,7 +28,8 @@
   }
 }
 *, ::before, ::after { box-sizing: border-box; }
-[hidden] { display: none !important; }
+[hidden], .barred { display: none !important; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 body {
   margin: 0;
   background: var(--paper);
@@ -277,6 +278,26 @@ button.side:hover { background: var(--sunken); }
 .calls p { margin-top: 10px; padding: 14px 16px; border: 1px solid var(--line); background: var(--raised); color: var(--soft); }
 #rules .problem { margin-top: 14px; }
 
+.person { display: grid; grid-template-columns: minmax(0, 1fr) 160px 120px; align-items: center; gap: 16px; min-height: 57px; padding: 9px 16px; border-top: 1px solid var(--line); }
+.person:first-child { border-top: 0; }
+.person b { font-weight: 500; overflow-wrap: anywhere; }
+.person select, .add select, .add input, .invitation input { min-width: 0; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 0; background: var(--paper); color: var(--ink); font: inherit; }
+.add { display: flex; align-items: end; gap: 12px; margin-top: 16px; }
+.add label { display: grid; gap: 6px; color: var(--soft); font-size: 13px; }
+.add label:first-child { flex: 1; max-width: 320px; }
+.add .act, .invitation .act { height: 36px; padding-top: 0; padding-bottom: 0; }
+.invitation { margin-bottom: 16px; padding: 16px; }
+.invitation label { font-size: 13px; font-weight: 500; }
+.invitation div { display: flex; gap: 8px; margin: 8px 0; }
+.invitation input { flex: 1; font: 12.5px var(--mono); }
+.scroll { overflow-x: auto; border: 1px solid var(--line); box-shadow: var(--shade); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { font-weight: 500; }
+th, td { position: relative; padding: 11px 16px; border-top: 1px solid var(--line); text-align: center; white-space: nowrap; }
+thead > tr > * { border-top: 0; color: var(--soft); }
+th[scope=row] { text-align: left; font-weight: 400; }
+td .mark { display: inline-block; vertical-align: middle; }
+
 @media (max-width: 720px) {
   .bar { grid-template-columns: 1fr auto; gap: 0; height: auto; padding: 0 16px; }
   .brand { height: 48px; }
@@ -325,6 +346,15 @@ button.side:hover { background: var(--sunken); }
   .panel footer { flex-wrap: wrap; }
   .panel footer p { flex-basis: 100%; }
   .findings button, .changes button { min-height: 44px; }
+  .person { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 12px 16px; }
+  .person b { grid-column: 1 / -1; }
+  .person select, .add select, .add input, .invitation input { height: 44px; font-size: 16px; }
+  .person .act, .add .act, .invitation .act { flex: none; min-width: 92px; height: 44px; }
+  .add { flex-wrap: wrap; }
+  .add label:first-child { flex-basis: 100%; max-width: none; }
+  .add label:nth-child(2) { flex: 1; }
+  th, td { padding: 11px 10px; }
+  th[scope=row] { min-width: 150px; white-space: normal; }
   .pick select { flex: 1; max-width: none; min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {

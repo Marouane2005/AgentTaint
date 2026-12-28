@@ -77,8 +77,11 @@ function age(ms) {
 let csrf = "";
 let last = null;
 let connected = true;
+let isSignedOut = false;
 let chain = null;
 let clockSkew = 0;
+let me = { name: "", role: "", may: [] };
+const may = (right) => me.may.includes(right);
 // What a view does when it is opened, and when events were added.
 const opened = {};
 const changed = {};
@@ -197,9 +200,16 @@ function describe(event) {
       inside: [...runDetails(event)],
     };
   }
-  if (kind === "control_action") {
+  if (kind === "role_changed") {
     return {
-      type: "read", word: "Used", name: words(payload.action), gist: "", reason: `by ${payload.person}`,
+      type: "read", word: "Role", name: payload.name, gist: payload.role ?? "removed", reason: `by ${payload.person}`,
+      inside: [facts({ Name: payload.name, Role: payload.role ?? "none", By: payload.person, Event: event.sequence })],
+    };
+  }
+  if (kind === "control_action") {
+    const isRefused = payload.action === "refused";
+    return {
+      type: isRefused ? "BLOCK" : "read", word: isRefused ? "Refused" : "Used", name: words(isRefused ? payload.detail.right : payload.action), gist: "", reason: `${payload.person}, ${payload.role}`,
       inside: [facts({ ...payload.detail, Event: event.sequence })],
     };
   }
@@ -274,13 +284,14 @@ const cards = new Map();
 function card(event, isNew) {
   const { action, decision } = event.payload;
   const status = el("p", { role: "status" });
-  const buttons = [["Deny", "deny", "act"], ["Approve once", "approve", "act primary"]].map(([label, answer, style]) =>
+  const buttons = !may("answer") ? [] : [["Deny", "deny", "act"], ["Approve once", "approve", "act primary"]].map(([label, answer, style]) =>
     el("button", { class: style, "aria-label": `${label}: ${action.target}`, onclick: () => respond(answer) }, label));
   const time = el("span", {});
   const node = el("article", { class: isNew ? "card new" : "card" },
     el("header", {}, el("h3", {}, `${action.agent_id} wants to run ${action.target}`), time),
     el("div", { class: "content" }, argumentList(action), reasons(decision)),
     el("footer", {}, status, ...buttons));
+  if (!buttons.length) status.textContent = `Waiting for somebody who may answer. As ${me.role}, you may not.`;
   const entry = { node, time, at: event.time, answered: false, settle };
 
   function settle(kind, text) {
@@ -322,6 +333,15 @@ function showPending(pending, isNew) {
     entry.time.textContent = age(Date.now() + clockSkew - entry.at);
   }
   countWaiting();
+}
+
+// Shows only what the server would do for this person.
+function becameSomebody(somebody) {
+  me = somebody;
+  for (const node of document.querySelectorAll("[data-right]")) node.classList.toggle("barred", !may(node.dataset.right));
+  for (const { node } of cards.values()) node.remove();
+  cards.clear();
+  for (const [name, update] of Object.entries(opened)) if (visible(name)) update();
 }
 
 function clearAnswered() {
@@ -497,7 +517,8 @@ function showChain() {
   const bad = !connected || chain?.broken;
   let text = "Log intact";
   let extra = "";
-  if (!connected) text = "Disconnected";
+  if (isSignedOut) text = "Signed out";
+  else if (!connected) text = "Disconnected";
   else if (chain?.broken) text = "Log not intact";
   else if (!chain?.checked_at) text = "No log yet";
   else extra = `${number.format(chain.events)} events, checked ${age(Date.now() + clockSkew - chain.checked_at)}`;
@@ -520,9 +541,11 @@ async function update() {
   try {
     for (let more = true; more;) {
       const reply = await fetch(`/api/state${last === null ? "" : `?after=${last}`}`);
+      if (reply.status === 401) isSignedOut = true;
       if (!reply.ok) throw new Error(await reply.text());
       const state = await reply.json();
       ({ csrf, chain, more } = state);
+      if (JSON.stringify(state.me) !== JSON.stringify(me)) becameSomebody(state.me);
       clockSkew = state.now - Date.now();
       added.push(...state.events);
       if (state.events.length) last = state.events.at(-1).n;

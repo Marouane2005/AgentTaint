@@ -162,7 +162,8 @@ function goTo(index) {
   $("happened").replaceChildren(el("p", { class: "verdict" }, mark(about.type), `${about.word}, ${about.name}`, about.reason ? el("span", { class: "extra" }, about.reason) : ""), ...about.inside.filter(Boolean));
   // Moving on before the answer came means that nobody waits for it.
   clearTimeout(asking);
-  asking = setTimeout(() => recall(event), 150);
+  if (may("replay")) asking = setTimeout(() => recall(event), 150);
+  else $("known").replaceChildren(el("p", { class: "note" }, `The recording has everything the agents read. As ${me.role}, you may not see it.`));
 }
 
 async function recall(event) {
@@ -296,7 +297,7 @@ async function loadPolicy() {
   loaded = found;
   $("policy-file").textContent = loaded.can_save ? `${loaded.file}, added to the ${loaded.preset} rules` : `No policy_file is configured, so this can only be tried out`;
   $("source").value = loaded.text;
-  $("source").readOnly = false;
+  $("source").readOnly = !may("simulate");
   showFindings(loaded.check);
 }
 
@@ -452,6 +453,75 @@ function showRuns() {
 }
 opened.sandbox = showSandbox;
 changed.sandbox = showRuns;
+
+/* People */
+
+const RIGHTS = {
+  answer: "Approve and deny", stop: "Stop sessions", simulate: "Try out a policy",
+  edit_policy: "Save the policy", replay: "Read the recording", manage_people: "Give roles",
+};
+
+async function showPeople() {
+  let known;
+  try {
+    known = await call("/api/people");
+  } catch {
+    return; // The next poll says that the connection is lost.
+  }
+  $("me").textContent = `You are ${me.name}, ${me.role}`;
+  const choice = (selected) => known.roles.map(({ role }) => el("option", { value: role, selected: role === selected }, role));
+  if (!$("role").children.length) $("role").append(...choice("approver"));
+  // An open choice stays open.
+  if (!$("people").contains(document.activeElement)) {
+    $("people").replaceChildren(...known.people.map(({ name, role, is_operator: isOperator }) => {
+      const canChange = may("manage_people") && !isOperator;
+      const pick = canChange ? el("select", { "aria-label": `Role of ${name}`, onchange: () => changeRole(name, pick.value) }, ...choice(role)) : el("span", {}, role);
+      return el("div", { class: "person" }, el("b", {}, name), pick,
+        canChange ? el("button", { class: "act", "aria-label": `Remove ${name}`, onclick: () => changeRole(name, null) }, "Remove") : el("span", { class: "note" }, isOperator ? "has the key" : ""));
+    }));
+  }
+  const rights = Object.keys(RIGHTS);
+  $("roles").replaceChildren(
+    el("thead", {}, el("tr", {}, el("td", {}), ...known.roles.map(({ role }) => el("th", { scope: "col" }, role)))),
+    el("tbody", {}, el("tr", {}, el("th", { scope: "row" }, "See decisions and the log"), ...known.roles.map(() => el("td", {}, mark("ALLOW"), el("span", { class: "unseen" }, "yes")))),
+      ...rights.map((right) => el("tr", {}, el("th", { scope: "row" }, RIGHTS[right]),
+        ...known.roles.map(({ may: allowed }) => el("td", {}, allowed.includes(right) ? mark("ALLOW") : "", el("span", { class: "unseen" }, allowed.includes(right) ? "yes" : "no")))))));
+}
+
+async function changeRole(name, role) {
+  $("invitation").hidden = true;
+  try {
+    const { token } = await call("/api/people", { name, role });
+    notice($("people-status"), role ? "ALLOW" : "read", role ? `${name} is ${role} now. Earlier links no longer work.` : `${name} has no role any more, and is signed out.`);
+    if (token) {
+      $("link").value = `${location.origin}/?token=${token}`;
+      document.querySelector("#invitation label").textContent = `Link for ${name}`;
+      $("copy").textContent = "Copy";
+      $("invitation").hidden = false;
+    }
+    $("add").reset();
+  } catch (error) {
+    notice($("people-status"), "BLOCK", `Nothing was changed: ${error.message}.`);
+  }
+  document.activeElement?.blur();
+  await showPeople();
+}
+
+$("add").addEventListener("submit", (event) => {
+  event.preventDefault();
+  changeRole($("name").value, $("role").value);
+});
+$("copy").addEventListener("click", async () => {
+  $("link").select();
+  try {
+    await navigator.clipboard.writeText($("link").value);
+    $("copy").textContent = "Copied";
+  } catch {
+    $("copy").textContent = "Press Ctrl+C";
+  }
+});
+opened.people = showPeople;
+changed.people = showPeople;
 
 /* Start */
 

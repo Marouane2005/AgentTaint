@@ -92,6 +92,7 @@ impl ApprovalLedger {
             | EventKind::AgentSpawned
             | EventKind::CapabilityPresented
             | EventKind::SandboxRan
+            | EventKind::RoleChanged
             | EventKind::ControlAction
             | EventKind::CapabilityRevoked
             | EventKind::LogRecovered => {}

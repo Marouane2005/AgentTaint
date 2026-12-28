@@ -46,6 +46,7 @@ pub enum ResolveError {
 /// Answers held decisions. Runs apart from the gateway, which never sees the
 /// private key. Every answer is first recorded in `control.log`, a log signed
 /// with that key, and a decision found there is not answered again.
+#[derive(Clone)]
 pub struct Approver {
     key: SigningKey,
     name: String,
@@ -64,6 +65,15 @@ impl Approver {
             log_key,
             folder: config.approvals_dir.clone(),
         }
+    }
+
+    /// The same, on behalf of somebody else.
+    pub(crate) fn named(&self, name: &str) -> Self {
+        Self { name: name.to_owned(), ..self.clone() }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
     pub(crate) fn log(&self) -> &Path {
@@ -97,6 +107,7 @@ impl Approver {
                     | EventKind::AgentSpawned
                     | EventKind::CapabilityPresented
                     | EventKind::SandboxRan
+                    | EventKind::RoleChanged
                     | EventKind::ControlAction
                     | EventKind::SessionStopped
                     | EventKind::CapabilityRevoked
@@ -168,11 +179,10 @@ impl Approver {
     }
 
     /// Records what somebody does besides answering, before it is done.
-    pub(crate) fn note(&self, action: &str, detail: &Value) -> Result<(), ResolveError> {
+    pub(crate) fn note(&self, kind: EventKind, payload: &Value) -> Result<(), ResolveError> {
         let now = system_clock();
         let mut control = self.open_control_log(now, &mut HashSet::new())?;
-        let payload = json!({ "person": self.name, "action": action, "detail": detail });
-        control.append("", EventKind::ControlAction, &payload, None, now)?;
+        control.append("", kind, payload, None, now)?;
         Ok(())
     }
 

@@ -123,7 +123,8 @@ var allowed = map[reflect.Type][]string{
 	reflect.TypeFor[EventKind](): {
 		"decision", "input_observed", "approval_consumed", "approval_granted",
 		"approval_denied", "capability_revoked", "capability_presented", "agent_spawned",
-		"sandbox_ran", "session_stopped", "control_action", "log_recovered",
+		"sandbox_ran", "session_stopped", "role_changed", "control_action",
+		"log_recovered",
 	},
 	reflect.TypeFor[SealKind](): {"head", "checkpoint"},
 }

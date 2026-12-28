@@ -16,6 +16,7 @@ mod mcp;
 pub mod mcp_http;
 mod policies;
 pub mod replay;
+mod roles;
 #[cfg(not(fuzzing))]
 mod wire;
 #[cfg(fuzzing)]
@@ -31,6 +32,7 @@ pub use config::{
 };
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
+pub use roles::{Right, Role};
 
 use agent_os_audit_log::{
     ApprovalError, ApprovalLedger, AuditLog, OpenError, Record, VerifyingKey,
