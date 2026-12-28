@@ -9,6 +9,7 @@ use agent_os_contracts::{
 use agent_os_gateway::agents::Agents;
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::egress::Egress;
+use agent_os_gateway::fleet::{self, Fleet};
 use agent_os_gateway::interceptors::Interceptors;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
 use agent_os_gateway::replay::Replay;
@@ -210,6 +211,12 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8810")]
         listen: SocketAddr,
     },
+    /// Look at many gateways and tenants on one page, from the logs that
+    /// `agenttaint-collector` keeps on this machine.
+    Fleet {
+        #[command(subcommand)]
+        action: FleetAction,
+    },
     /// Say what an agent may do: issue, delegate or revoke a capability.
     Capability {
         #[command(subcommand)]
@@ -239,6 +246,28 @@ struct Session {
     /// It names the session, so `--session` has to be given too.
     #[arg(long, requires = "session")]
     capability: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum FleetAction {
+    /// Create the page's keys, `fleet.key` and `fleet.pub`, and a starter
+    /// `fleet.json`.
+    Init { dir: PathBuf },
+    /// Serve the page on this machine. Prints the address to open. Who may see
+    /// which tenant is kept in `control.log`, next to the configuration.
+    Serve {
+        #[arg(long)]
+        config: PathBuf,
+        /// The page's private key. It stays in this process.
+        #[arg(long)]
+        key: PathBuf,
+        /// Recorded with everything that you do there.
+        #[arg(long)]
+        operator: String,
+        /// Loopback address to listen on.
+        #[arg(long, default_value = "127.0.0.1:8811")]
+        listen: SocketAddr,
+    },
 }
 
 #[derive(Subcommand)]
@@ -415,6 +444,12 @@ fn main() -> ExitCode {
             let time = Duration::from_secs(minutes.saturating_mul(60));
             approver_for(&config, &key, &log_public_key, &approver)
                 .and_then(|approver| dashboard(&config, approver, time, listen))
+        }
+        Command::Fleet { action: FleetAction::Init { dir } } => {
+            fleet::init(&dir).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Fleet { action: FleetAction::Serve { config, key, operator, listen } } => {
+            serve_fleet(&config, &key, &operator, listen)
         }
         Command::Export { config, key, log_public_key, approver, folder } => {
             approver_for(&config, &key, &log_public_key, &approver)
@@ -822,6 +857,19 @@ fn dashboard(
 ) -> Result<ExitCode, Failure> {
     let listener = bind(listen)?;
     let (page, url) = Dashboard::new(&listener, &Config::load(config)?, approver, valid_for)?;
+    println!("{url}");
+    page.serve(&listener)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn serve_fleet(
+    config: &Path,
+    key: &Path,
+    operator: &str,
+    listen: SocketAddr,
+) -> Result<ExitCode, Failure> {
+    let listener = bind(listen)?;
+    let (page, url) = Fleet::new(&listener, config, read_signing_key(key)?, operator)?;
     println!("{url}");
     page.serve(&listener)?;
     Ok(ExitCode::SUCCESS)

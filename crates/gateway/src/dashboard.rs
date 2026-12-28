@@ -6,10 +6,11 @@
 //! through [`Approver`], which records everything first; the private key never
 //! leaves this process.
 
+use crate::access::{Access, Everybody, demand_origin, failure, json_reply, parse, protected};
 use crate::policies::PolicyFile;
 use crate::replay::{Replay, ReplayError};
-use crate::roles::{People, Person, Right, Role, RoleChange};
-use crate::wire::{self, Headers, Reply, allow_body, finish, read_request};
+use crate::roles::{People, Person, Right, Role};
+use crate::wire::{self, Reply, allow_body, finish, read_request};
 use crate::{
     Approver, CapabilityConfig, Config, Memory, Resolution, ResolveError, explain, system_clock,
 };
@@ -28,13 +29,11 @@ use std::time::Duration;
 
 const PAGE: &str = include_str!("../assets/dashboard.html");
 const STYLE: &str = include_str!("../assets/dashboard.css");
+const SHARED: &str = include_str!("../assets/shared.js");
 const SCRIPT: &str = include_str!("../assets/dashboard.js");
 const VIEWS: &str = include_str!("../assets/views.js");
 const ICON: &str = include_str!("../assets/icon.svg");
 
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-     img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
-     frame-ancestors 'none'";
 /// Name of the gateway's log, next to the approver's.
 const GATEWAY: &str = "gateway";
 /// Events kept for display. The log itself keeps all of them.
@@ -48,30 +47,6 @@ const MAX_AGENTS: usize = 200;
 /// How often everything is verified from the first event again. New events are
 /// verified as they are read.
 const FULL_CHECK: Duration = Duration::from_secs(30);
-
-/// Access data for one run. Only `access` leaves the process, in the URL. It
-/// lets the operator in; everybody else has a token of their own.
-struct Secrets {
-    access: String,
-    cookie: String,
-    csrf: String,
-}
-
-fn secret() -> io::Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(hex::encode(bytes))
-}
-
-/// Compares digests, so the time it takes says nothing about the secret.
-fn matches(given: Option<&str>, secret: &str) -> bool {
-    given.is_some_and(|given| sha256_hex(given) == sha256_hex(secret))
-}
-
-/// A secret of its own for everybody, which ends with their token.
-fn derived(secret: &str, token_sha256: &str) -> String {
-    sha256_hex(format!("{secret}{token_sha256}"))
-}
 
 /// What one agent did in one session.
 #[derive(Default)]
@@ -278,8 +253,7 @@ pub struct Dashboard {
     /// How long an approval given here is good for.
     valid_for: Duration,
     view: Mutex<View>,
-    secrets: Secrets,
-    port: u16,
+    access: Access,
 }
 
 #[derive(Deserialize)]
@@ -331,18 +305,6 @@ struct NewRole {
     role: Option<Role>,
 }
 
-fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Reply> {
-    serde_json::from_slice(body).map_err(|_| failure(400, "malformed request"))
-}
-
-fn json_reply(status: u16, value: &Value) -> Reply {
-    Reply::new(status, "application/json", value.to_string())
-}
-
-fn failure(status: u16, text: impl std::fmt::Display) -> Reply {
-    json_reply(status, &json!({ "error": text.to_string() }))
-}
-
 impl Dashboard {
     /// Prepares the page and returns it with the URL that opens it.
     pub fn new(
@@ -351,9 +313,7 @@ impl Dashboard {
         approver: Approver,
         valid_for: Duration,
     ) -> Result<(Self, String), Box<dyn Error + Send + Sync>> {
-        let address = listener.local_addr()?;
-        let secrets = Secrets { access: secret()?, cookie: secret()?, csrf: secret()? };
-        let url = format!("http://{address}/?token={}", secrets.access);
+        let (access, url) = Access::new(listener, approver.clone())?;
         let issuer = config.capabilities.as_ref().map(CapabilityConfig::issuer_key).transpose()?;
         // Starting agents takes the issuer's private key, which is not for here.
         let readable = Config { agents: None, ..config.clone() };
@@ -373,7 +333,6 @@ impl Dashboard {
             checked_at: 0,
             broken: None,
         };
-        let port = address.port();
         let page = Self {
             policy: PolicyFile::new(config)?,
             config: config.clone(),
@@ -382,8 +341,7 @@ impl Dashboard {
             approver,
             valid_for,
             view: Mutex::new(view),
-            secrets,
-            port,
+            access,
         };
         Ok((page, url))
     }
@@ -413,16 +371,8 @@ impl Dashboard {
         Ok(view)
     }
 
-    /// The operator, who has the key and no token digest, and all with a role.
-    fn everybody(&self) -> Result<Vec<(Person, String)>, Reply> {
-        let view = self.fresh_view()?;
-        let operator =
-            Person { approver: self.approver.clone(), role: Role::Admin, is_operator: true };
-        let others = view.people.iter().map(|(name, role, token)| {
-            let approver = self.approver.named(name);
-            (Person { approver, role, is_operator: false }, token.to_owned())
-        });
-        Ok(std::iter::once((operator, String::new())).chain(others).collect())
+    fn everybody(&self) -> Result<Everybody, Reply> {
+        Ok(self.access.everybody(&self.fresh_view()?.people))
     }
 
     /// Finds changes to events that were already shown.
@@ -444,20 +394,13 @@ impl Dashboard {
     }
 
     fn answer(&self, stream: &TcpStream) -> Reply {
-        let reply = self.route(stream).unwrap_or_else(|reply| reply);
-        reply
-            .with("content-security-policy", CONTENT_SECURITY_POLICY)
-            .with("cache-control", "no-store")
-            .with("referrer-policy", "no-referrer")
-            .with("x-frame-options", "DENY")
-            .with("cross-origin-opener-policy", "same-origin")
-            .with("cross-origin-resource-policy", "same-origin")
+        protected(self.route(stream).unwrap_or_else(|reply| reply))
     }
 
     fn route(&self, stream: &TcpStream) -> Result<Reply, Reply> {
         let mut request = read_request(BufReader::new(stream))?
             .ok_or_else(|| Reply::text(400, "no request was sent"))?;
-        if !wire::is_local(&request.headers, self.port) {
+        if !wire::is_local(&request.headers, self.access.port()) {
             return Err(Reply::text(403, "requests must come from this machine"));
         }
         let (path, query) = request.target.split_once('?').unwrap_or((&request.target, ""));
@@ -465,29 +408,16 @@ impl Dashboard {
             query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
         };
         if (request.method.as_str(), path) == ("GET", "/") && !query.is_empty() {
-            let known = parameter("token").and_then(|token| {
-                let is_operator = matches(Some(token), &self.secrets.access);
-                self.everybody().ok()?.into_iter().find(|(person, digest)| {
-                    if person.is_operator { is_operator } else { *digest == sha256_hex(token) }
-                })
-            });
-            let (person, digest) = known.ok_or_else(|| self.signed_out())?;
-            self.note(&person, "sign_in", &json!({}))?;
-            let cookie = derived(&self.secrets.cookie, &digest);
-            let cookie =
-                format!("{}={cookie}; Path=/; HttpOnly; SameSite=Strict", self.cookie_name());
-            // Takes the token out of the address bar.
-            return Ok(Reply::text(303, "").with("location", "/").with("set-cookie", &cookie));
+            return self.access.enter(parameter("token"), self.everybody()?);
         }
-        let (person, digest) =
-            self.signed_in(&request.headers)?.ok_or_else(|| self.signed_out())?;
-        let csrf = derived(&self.secrets.csrf, &digest);
+        let (person, csrf) = self.access.signed_in(&request.headers, self.everybody()?)?;
         match (request.method.as_str(), path) {
             ("GET", "/") => Ok(Reply::new(200, "text/html; charset=utf-8", PAGE)),
             ("GET", "/dashboard.css") => Ok(Reply::new(200, "text/css; charset=utf-8", STYLE)),
             ("GET", "/dashboard.js") => {
                 Ok(Reply::new(200, "text/javascript; charset=utf-8", SCRIPT))
             }
+            ("GET", "/shared.js") => Ok(Reply::new(200, "text/javascript; charset=utf-8", SHARED)),
             ("GET", "/views.js") => Ok(Reply::new(200, "text/javascript; charset=utf-8", VIEWS)),
             ("GET", "/icon.svg") => Ok(Reply::new(200, "image/svg+xml", ICON)),
             ("GET", "/api/state") => {
@@ -499,11 +429,7 @@ impl Dashboard {
             ("GET", "/api/policy") => self.show_policy(),
             ("GET", "/api/sandbox") => Ok(self.show_sandbox()),
             ("POST", path) if path.starts_with("/api/") => {
-                // Browsers name the origin of every such request.
-                let origin = request.headers.get("origin").is_some();
-                if !origin || !matches(request.headers.get("x-csrf-token"), &csrf) {
-                    return Err(failure(403, "the request did not come from this page"));
-                }
+                demand_origin(&request.headers, &csrf)?;
                 allow_body(&request.headers, stream).map_err(wire::WireError::from)?;
                 let is_policy = path.starts_with("/api/policy/");
                 let path = path.to_owned();
@@ -520,11 +446,7 @@ impl Dashboard {
         if !self.fresh_view()?.trusts(person) {
             return Err(failure(409, "the log is not intact, so nobody but the operator can act"));
         }
-        if person.may(right) {
-            return Ok(());
-        }
-        self.note(person, "refused", &json!({ "right": right }))?;
-        Err(failure(403, "your role does not allow this"))
+        self.access.demand(person, right)
     }
 
     fn act(&self, person: &Person, path: &str, body: &[u8]) -> Result<Reply, Reply> {
@@ -553,34 +475,28 @@ impl Dashboard {
             "/api/policy/simulate" => {
                 let Draft { text } = parse(body)?;
                 let policy = self.policy.with(&text).map_err(|e| failure(422, e))?;
-                self.note(person, "simulate_policy", &json!({ "sha256": sha256_hex(&text) }))?;
+                self.access.note(
+                    person,
+                    "simulate_policy",
+                    &json!({ "sha256": sha256_hex(&text) }),
+                )?;
                 let report = self.replay(|replay| replay.compare(policy))?;
                 Ok(json_reply(200, &json!(report)))
             }
             "/api/policy/save" => self.save_policy(person, &parse(body)?),
             "/api/replay" => {
-                self.note(person, "replay", &json!({}))?;
+                self.access.note(person, "replay", &json!({}))?;
                 Ok(json_reply(200, &json!(self.replay(Replay::check)?)))
             }
             // It shows what the log keeps to itself.
             "/api/moment" => {
                 let At { sequence } = parse(body)?;
-                self.note(person, "read_recording", &json!({ "sequence": sequence }))?;
+                self.access.note(person, "read_recording", &json!({ "sequence": sequence }))?;
                 let moment = self.replay(|replay| replay.moment(sequence))?;
                 Ok(json_reply(200, &json!(moment)))
             }
             _ => Err(Reply::text(404, "not found")),
         }
-    }
-
-    /// Nothing is done that could not be recorded.
-    fn note(&self, person: &Person, action: &str, detail: &Value) -> Result<(), Reply> {
-        let payload = json!({
-            "person": person.approver.name(), "role": person.role,
-            "action": action, "detail": detail,
-        });
-        let noted = person.approver.note(EventKind::ControlAction, &payload);
-        noted.map_err(|e| failure(500, e))
     }
 
     fn show_people(&self) -> Result<Reply, Reply> {
@@ -596,30 +512,9 @@ impl Dashboard {
         Ok(json_reply(200, &json!({ "people": people, "roles": roles })))
     }
 
-    /// Every change ends what the person signed in with before.
     fn change_role(&self, person: &Person, new: &NewRole) -> Result<Reply, Reply> {
         let view = self.fresh_view()?;
-        let is_known = view.people.iter().any(|(name, ..)| name == new.name);
-        if !view.people.can_be_called(&new.name, self.approver.name()) {
-            return Err(failure(
-                422,
-                "this name is taken, or has something else than letters, digits, - and _",
-            ));
-        }
-        if new.role.is_none() && !is_known {
-            return Err(failure(404, "nobody has this name"));
-        }
-        drop(view);
-        let token = secret().map_err(|e| failure(500, e))?;
-        let change = RoleChange {
-            person: person.approver.name().to_owned(),
-            name: new.name.clone(),
-            role: new.role,
-            token_sha256: sha256_hex(&token),
-        };
-        let noted = person.approver.note(EventKind::RoleChanged, &json!(change));
-        noted.map_err(|e| failure(500, e))?;
-        Ok(json_reply(200, &json!({ "token": new.role.map(|_| token) })))
+        self.access.change_role(person, &view.people, &new.name, new.role, BTreeSet::new())
     }
 
     fn replay<T>(
@@ -672,7 +567,7 @@ impl Dashboard {
         let sha256 = sha256_hex(&save.text);
         let detail =
             json!({ "file": self.policy.path(), "sha256": sha256, "replaces": save.replaces });
-        self.note(person, "save_policy", &detail)?;
+        self.access.note(person, "save_policy", &detail)?;
         self.policy.save(&save.text).map_err(failed)?;
         Ok(json_reply(200, &json!({ "sha256": sha256 })))
     }
@@ -733,25 +628,5 @@ impl Dashboard {
             Err(error @ ResolveError::AlreadyResolved) => Err(failure(409, error)),
             Err(error) => Err(failure(500, error)),
         }
-    }
-
-    /// Cookies are shared between ports, so the name says which one.
-    fn cookie_name(&self) -> String {
-        format!("agenttaint_{}", self.port)
-    }
-
-    /// Whoever the cookie belongs to, as long as they have the role they
-    /// signed in with.
-    fn signed_in(&self, headers: &Headers) -> Result<Option<(Person, String)>, Reply> {
-        let name = self.cookie_name();
-        let cookies = headers.get("cookie").unwrap_or_default().split(';');
-        let ours = cookies.filter_map(|c| c.trim().split_once('=')).find(|(n, _)| *n == name);
-        let given = ours.map(|(_, value)| value);
-        let mut everybody = self.everybody()?.into_iter();
-        Ok(everybody.find(|(_, digest)| matches(given, &derived(&self.secrets.cookie, digest))))
-    }
-
-    fn signed_out(&self) -> Reply {
-        Reply::text(401, "Open the address that `agenttaint-gateway dashboard` printed.")
     }
 }

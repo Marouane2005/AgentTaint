@@ -229,6 +229,51 @@ agenttaint-collector collect collector.json --every 60
 
 Runs on another machine and keeps a verified copy of each log, fetched over `ssh`. A copy only takes a log that continues it, so a rollback or a rewritten history is noticed even if it was signed with the right key. The [collector's README](crates/log-collector/README.md) has the configuration.
 
+### One dashboard for many gateways
+
+On the machine that collects the logs:
+
+```sh
+agenttaint-gateway fleet init fleet          # fleet.key, fleet.pub and fleet/fleet.json
+agenttaint-gateway fleet serve --config fleet/fleet.json --key fleet/fleet.key --operator dana
+```
+
+`fleet.json` says which log belongs to which tenant, by the names in `collector.json`. Paths are relative to the file:
+
+```json
+{
+  "store": "../logs",
+  "stale_after_seconds": 300,
+  "tenants": {
+    "acme": {
+      "berlin": {
+        "public_key": "berlin.pub",
+        "approver": {"log": "berlin-approver", "public_key": "berlin-approver.pub"},
+        "recording": "berlin.recording"
+      }
+    }
+  }
+}
+```
+
+`approver` is the collected `control.log` of that gateway, and `recording` a copy of its recording that you bring here yourself. Both can be left out. Without `approver`, only answers that the gateway used are counted.
+
+- **Overview:** decisions, blocks, holds, approvals, time per decision and last contact, for all, per tenant and per gateway.
+- **Search:** any text in any event of all logs, by tenant, gateway, time and decision, and everything else that happened in the same session. With a `recording`, what was known at that moment.
+- **Access:** who sees which tenants. Roles are as above, but they are given here and count only here. An admin can give, change and remove access to their own tenants only.
+
+| State | Meaning |
+| --- | --- |
+| Verified | The copy verifies, and the collector had contact within `stale_after_seconds`. |
+| Out of date | It verifies, but the last contact is too long ago. |
+| Tampered with | The gateway's log stopped continuing the copy. The copy is shown up to there. The state stays until you remove `status.json` from its folder. |
+| Does not verify | The copy itself was changed. Nothing from it is shown or counted until the page is restarted. |
+| Not readable, nothing collected yet | Nothing is shown. |
+
+The page only looks. Held actions are answered and sessions stopped on the gateway's own dashboard, because no approver's key is here. A tenant that somebody may not see looks to them as if it did not exist. Sign-ins, changes of access, refusals and replays are recorded first, in `control.log` next to `fleet.json`, signed with `fleet.key`. Searches are not. Like the dashboard, it answers only on this machine, on port 8811 unless `--listen` says otherwise.
+
+New events show a few seconds after they were collected. A copy that was changed without new events is found when an event in it is opened, or by the full check every 30 seconds, which takes longer for very long logs. Time per decision is there for gateways from contract version 1.5 on.
+
 ### Export for an audit or a SIEM
 
 ```sh
@@ -294,7 +339,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`scheduler`](crates/scheduler) | Bounds the number of agents, notices loops and shares out turns. |
 | [`kernel-bus`](crates/kernel-bus) | The Unix socket and the mailboxes between agents. |
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
-| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, replay, `agenttaint-gateway`. |
+| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, fleet dashboard, replay, `agenttaint-gateway`. |
 
 [`conformance/`](conformance) holds the language-neutral test cases. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
 
@@ -326,7 +371,7 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 - release packages and container images, for the programs and the SDKs
 - rules of a policy enforced in the kernel, inside programs that already run; there, only the sandbox spec holds
 - signing in to the dashboard with an identity provider
-- one dashboard for several gateways or tenants; each has its own
+- approving and stopping from the fleet dashboard; that is done on the dashboard of each gateway
 
 ## License
 

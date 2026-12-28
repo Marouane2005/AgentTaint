@@ -15,7 +15,7 @@ import (
 )
 
 // ContractVersion is the version of the contracts below.
-const ContractVersion Version = "1.4"
+const ContractVersion Version = "1.5"
 
 // ErrContract says that a message is malformed or of a version this package
 // does not know.
@@ -266,12 +266,14 @@ type AuditEvent struct {
 }
 
 // DecisionRecord is the payload of a decision event. Capabilities holds the ids
-// of those it was made under, the operator's first.
+// of those it was made under, the operator's first. DecidedInUS is how long the
+// gateway took, in microseconds.
 type DecisionRecord struct {
 	Decision     PolicyDecision  `json:"decision"`
 	Action       ActionRequest   `json:"action"`
 	Approval     *ApprovalClaims `json:"approval"`
 	Capabilities []string        `json:"capabilities,omitempty" contract:"optional"`
+	DecidedInUS  *uint64         `json:"decided_in_us,omitempty"`
 }
 
 // Seal is a signed statement about the first Size events of a log.

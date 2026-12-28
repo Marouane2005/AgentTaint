@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
 struct Cli {
@@ -85,7 +85,13 @@ fn collect(path: &Path, every: Option<Duration>) -> Result<ExitCode, Box<dyn Err
             .map(|(name, mut copy, command)| {
                 scope.spawn(move || {
                     loop {
-                        let result = copy.fetch(&command);
+                        let mut result = copy.fetch(&command);
+                        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+                        let now = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
+                        let noted = copy.note(&result, now);
+                        if result.is_ok() {
+                            result = noted.and(result);
+                        }
                         println!("{}", report(&name, &result));
                         let Some(pause) = every else { break exit_code(&result) };
                         std::thread::sleep(pause);

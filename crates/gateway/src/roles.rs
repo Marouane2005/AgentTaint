@@ -8,7 +8,7 @@ use agent_os_audit_log::Record;
 use agent_os_capabilities::is_id;
 use agent_os_contracts::EventKind;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,11 +60,21 @@ pub(crate) struct RoleChange {
     pub role: Option<Role>,
     /// Digest of what the person signs in with.
     pub token_sha256: String,
+    /// What they see of a fleet. Without any, nothing.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tenants: BTreeSet<String>,
+}
+
+/// Somebody with a role.
+pub(crate) struct Member {
+    pub role: Role,
+    pub token_sha256: String,
+    pub tenants: BTreeSet<String>,
 }
 
 /// Everybody with a role, as the approver's log has it.
 #[derive(Default)]
-pub(crate) struct People(BTreeMap<String, (Role, String)>);
+pub(crate) struct People(BTreeMap<String, Member>);
 
 impl People {
     /// Takes over one verified record of the approver's log.
@@ -74,17 +84,16 @@ impl People {
         }
         // One that cannot be read must not leave an old role in force.
         match serde_json::from_str::<RoleChange>(record.payload.get()) {
-            Ok(RoleChange { name, role: Some(role), token_sha256, .. }) => {
-                self.0.insert(name, (role, token_sha256));
+            Ok(RoleChange { name, role: Some(role), token_sha256, tenants, .. }) => {
+                self.0.insert(name, Member { role, token_sha256, tenants });
             }
             Ok(RoleChange { name, role: None, .. }) => _ = self.0.remove(&name),
             Err(_) => self.0.clear(),
         }
     }
 
-    /// Name, role and token digest of everybody.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, Role, &str)> {
-        self.0.iter().map(|(name, (role, token))| (name.as_str(), *role, token.as_str()))
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Member)> {
+        self.0.iter().map(|(name, member)| (name.as_str(), member))
     }
 
     /// Names that look alike are one name.
@@ -99,6 +108,7 @@ pub(crate) struct Person {
     /// Records under this person's name.
     pub approver: Approver,
     pub role: Role,
+    pub tenants: BTreeSet<String>,
     /// Holds the approver's key, so no role can be taken from them.
     pub is_operator: bool,
 }
@@ -106,5 +116,9 @@ pub(crate) struct Person {
 impl Person {
     pub fn may(&self, right: Right) -> bool {
         self.role.rights().contains(&right)
+    }
+
+    pub fn sees(&self, tenant: &str) -> bool {
+        self.is_operator || self.tenants.contains(tenant)
     }
 }

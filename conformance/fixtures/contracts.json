@@ -237,7 +237,8 @@
         "policy_digest": "aaf1454fb63266a56e2de1793201414ce454ea99dda561c9e0255c2bf4ed1201",
         "reason_code": "allow-low",
         "verdict": "ALLOW"
-      }
+      },
+      "decided_in_us": 0
     },
     {
       "action": {
@@ -317,7 +318,8 @@
       "capabilities": [
         "root-1",
         "child-2"
-      ]
+      ],
+      "decided_in_us": 412
     }
   ],
   "ObservedInput": [

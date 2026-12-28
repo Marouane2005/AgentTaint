@@ -64,4 +64,34 @@ pub struct DecisionRecord {
     /// last. A released action counts against the budget of each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    /// How long the gateway took, in microseconds, up to writing this record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_in_us: Option<u64>,
+}
+
+/// What a collector knows about its copy of a log, stored next to the copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionStatus {
+    pub contract_version: ContractVersion,
+    pub tried_at_ms: u64,
+    /// The last transfer that continued the copy.
+    pub contact_at_ms: Option<u64>,
+    /// Why the last attempt failed.
+    pub error: Option<String>,
+    /// The first transfer that did not continue the copy. It stays, whatever
+    /// arrives later: a log that is right again was changed twice.
+    pub alarm: Option<CollectionAlarm>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionAlarm {
+    pub at_ms: u64,
+    pub error: String,
+}
+
+impl CollectionStatus {
+    /// Name of the file in the folder of a copy.
+    pub const FILE: &str = "status.json";
 }

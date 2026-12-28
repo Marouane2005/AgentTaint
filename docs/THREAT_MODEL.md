@@ -1,6 +1,6 @@
 # Threat model
 
-Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is the local dashboard.
+Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is the local dashboard, and the fleet page for many gateways.
 
 ## Assets
 
@@ -74,7 +74,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. With `recording` configured, a replay reproduces the log byte by byte. | `policy-engine` and `gateway`: `invariant_12_*`; the gateway replays every case of the corpus |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
-| 15 | **Control-plane accountability** | Everybody signs in with a link of their own and can do only what their role allows. Sign-ins, refusals, role changes, approvals, denials, stops, saved policies, simulations, replays and exports are written to the approver's own signed log, under the person's name, before they take effect. Roles come only from that log; if it was changed, nobody but the operator can act. Whoever holds the approver's key can sign under any name. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
+| 15 | **Control-plane accountability** | Everybody signs in with a link of their own and can do only what their role allows. Sign-ins, refusals, role changes, approvals, denials, stops, saved policies, simulations, replays and exports are written to the approver's own signed log, under the person's name, before they take effect. Roles come only from that log; if it was changed, nobody but the operator can act. The fleet page does the same with a key, roles and a log of its own. There, everybody but the operator sees only the tenants they were given, and if that log was changed, nobody but the operator gets in. Whoever holds the approver's key can sign under any name. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
 
 A timeout (2) is measured after the work is done: a slow decision is refused, not interrupted.
@@ -124,6 +124,12 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - Restoring an older copy of all three log files is only detected with the collector or an anchor kept elsewhere.
 - The log contains destinations, commands and short excerpts in clear text.
 - A recording for replays contains everything the agent read and wrote. It is not signed. A replay notices a changed request, but not a changed answer that no decision depended on.
+
+**Fleet page**
+
+- Tenants are kept apart by the page, not by files: whoever can read the collector's store or the memory of the process sees all of them. A log listed under the wrong tenant is shown to that tenant.
+- The collector's `status.json` is not signed. Whoever can write to the store can hide an alarm or make a contact look recent, but cannot change an event unnoticed.
+- What the page shows is as old as the last transfer.
 
 **Availability**
 
