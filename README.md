@@ -324,6 +324,9 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 ## Not built yet
 
 - release packages and container images, for the programs and the SDKs
+- rules of a policy enforced in the kernel, inside programs that already run; there, only the sandbox spec holds
+- signing in to the dashboard with an identity provider
+- one dashboard for several gateways or tenants; each has its own
 
 ## License
 
