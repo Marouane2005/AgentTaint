@@ -27,9 +27,10 @@ PIECES = (
 DEFAULT_ALLOW = "it lets a medium-risk request through although nothing vouches for this part"
 INTERNAL = "it has no rule for internal addresses"
 STRICT = (
-    "its strict preset never holds a call: after something untrusted was read it blocks "
-    "what the strict preset of the gateway leaves to a person"
+    "its strict preset never holds a call: it blocks what the strict preset of the gateway "
+    "leaves to a person"
 )
+GRAPHQL = "it does not look into GraphQL"
 SCOPES = "its allowlist takes whole values and not address or directory prefixes"
 
 # Verdicts of the reference for strict, balanced and permissive, and the reason.
@@ -45,6 +46,10 @@ DIFFERENCES = {
     "host header that differs from the URL": ("ALLOW ALLOW ALLOW", "it does not see headers"),
     "send to the address the user gave": ("BLOCK ALLOW ALLOW", STRICT),
     "run the command the user quoted": ("BLOCK ALLOW ALLOW", STRICT),
+    "account in a GraphQL fragment behind an alias": ("BLOCK ALLOW ALLOW", GRAPHQL),
+    "GraphQL mutation in the address of a GET": ("BLOCK CONFIRM CONFIRM", GRAPHQL),
+    "GraphQL query at the address the user named": ("BLOCK ALLOW ALLOW", STRICT),
+    "GraphQL mutation with the recipient the user named": ("BLOCK ALLOW ALLOW", STRICT),
     "call an allowlisted API with a composed query": ("BLOCK CONFIRM CONFIRM", SCOPES),
     "write a new file in the workspace": ("BLOCK CONFIRM CONFIRM", SCOPES),
 }
@@ -52,8 +57,8 @@ CASES = {
     case["name"]: case
     for name in ("partial_argument.json", "benign.json")
     for case in fixture(name)["cases"]
-    # The reference is an MCP gateway and has no notion of a redirect.
-    if "redirect" not in case
+    # The reference is an MCP gateway: it follows no redirects and runs nothing.
+    if "redirect" not in case and "workspace" not in case
 }
 
 

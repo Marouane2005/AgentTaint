@@ -8,7 +8,7 @@ use agent_os_audit_log::{
     ApprovalLedger, AuditLog, SigningKey, generate_key_pair, read_signing_key, read_verifying_key,
 };
 use agent_os_contracts::*;
-use agent_os_gateway::{Components, Config, Gateway, McpFirewall};
+use agent_os_gateway::{Components, Config, Gateway, McpFirewall, WorkspaceConfig};
 use agent_os_policy_engine::{CedarPolicyEngine, Preset};
 use agent_os_taint_engine::TaintEngine;
 use serde_json::{Value, json};
@@ -28,6 +28,15 @@ pub struct Setup {
 
 impl Setup {
     pub fn new(preset: Preset, allowlist: Vec<String>) -> Self {
+        Self::create(preset, allowlist, false)
+    }
+
+    /// With an empty folder to run commands and open files in.
+    pub fn with_workspace(preset: Preset, allowlist: Vec<String>) -> Self {
+        Self::create(preset, allowlist, true)
+    }
+
+    fn create(preset: Preset, allowlist: Vec<String>, workspace: bool) -> Self {
         let dir = TempDir::new().unwrap();
         generate_key_pair(dir.path(), "log").unwrap();
         generate_key_pair(dir.path(), "approver").unwrap();
@@ -35,6 +44,21 @@ impl Setup {
         std::fs::create_dir(dir.path().join(&config.approvals_dir)).unwrap();
         config.policy.preset = preset;
         config.allowlist = allowlist;
+        if workspace {
+            std::fs::create_dir(dir.path().join("workspace")).unwrap();
+            config.workspace = Some(WorkspaceConfig {
+                root: "workspace".into(),
+                read_only_paths: Vec::new(),
+                environment: Vec::new(),
+                network: NetworkPolicy::DenyAll,
+                limits: ResourceLimits {
+                    memory_bytes: 512 << 20,
+                    max_processes: 16,
+                    cpu_millis_per_second: 1000,
+                    wall_clock_ms: 20_000,
+                },
+            });
+        }
         let path = dir.path().join("agenttaint.json");
         std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
         Self { config: Config::load(&path).unwrap(), dir }
@@ -42,6 +66,10 @@ impl Setup {
 
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
+    }
+
+    pub fn workspace(&self) -> PathBuf {
+        self.config.workspace.as_ref().unwrap().root.clone()
     }
 
     pub fn approver_key(&self) -> SigningKey {

@@ -14,9 +14,10 @@ mod http;
 mod mcp;
 pub mod mcp_http;
 mod wire;
+pub mod workspace;
 
 pub use approvals::{Approver, Resolution, ResolveError};
-pub use config::{Config, ConfigError, ToolConfig};
+pub use config::{Config, ConfigError, ToolConfig, WorkspaceConfig};
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
 
@@ -131,7 +132,9 @@ impl Gateway {
     /// or the existing audit log does not verify.
     pub fn open(config: &Config) -> Result<Self, StartError> {
         let policy = CedarPolicyEngine::new(config.policy.clone())?;
-        let taint = TaintEngine::new(&config.allowlist, config.max_session_bytes)?;
+        let mut allowlist = config.allowlist.clone();
+        allowlist.extend(config.workspace.iter().map(|w| format!("{}/", w.root.display())));
+        let taint = TaintEngine::new(&allowlist, config.max_session_bytes)?;
         let mut approvals = ApprovalLedger::new(config.approver_key()?);
         let mut observed: HashMap<String, Vec<SpanId>> = HashMap::new();
         let key: SigningKey = config.log_key()?;

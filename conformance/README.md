@@ -15,7 +15,7 @@ What the installed programs do not offer, such as labels of single pieces or bro
 
 ## Decision cases
 
-`context` is what the session saw first: `user` text is trusted, `tool` text is not. The action is one of `call` (an MCP tool call), `http`, or `redirect`. `expect` lists the verdict for the `strict`, `balanced` and `permissive` presets, in that order. `because` names sub-span roles that must appear in the evidence.
+`context` is what the session saw first: `user` text is trusted, `tool` text is not. The action is one of `call` (an MCP tool call), `http`, `redirect`, or `workspace` (a command or file access, with paths relative to an empty workspace). `expect` lists the verdict for the `strict`, `balanced` and `permissive` presets, in that order. `because` names sub-span roles that must appear in the evidence.
 
 Tools use the risk tiers of the starter configuration. A tool that is not in it counts as high risk.
 

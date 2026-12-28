@@ -372,6 +372,35 @@ fn http_requests_that_cannot_be_checked_are_errors() {
     assert!(gateway.authorize_http("agent", SESSION, &twice, None).is_err());
 }
 
+#[test]
+fn graphql_fields_can_be_denied_and_must_be_readable() {
+    let mut setup = balanced();
+    setup.config.policy.denylist_tools = vec!["mutation.deleteTeam".into()];
+    let mut gateway = Gateway::open(&setup.config).unwrap();
+    see_user(&mut gateway, "Tidy up https://corp.example/graphql, team t-1");
+    let mut send = |query: &str| {
+        let request = HttpRequest {
+            method: "POST".into(),
+            url: "https://corp.example/graphql".into(),
+            headers: Default::default(),
+            body: Some(json!({ "query": query }).to_string()),
+        };
+        gateway.authorize_http("agent", SESSION, &request, None)
+    };
+    let hidden = "query A { me } mutation B { ...X } fragment X on M { a: deleteTeam(id: 1) }";
+    let refused = send(hidden).unwrap();
+    assert_eq!(refused.decision().reason_code, "denylisted-tool");
+    let Outcome::Released(permit) = send("mutation { a: rename(id: 1) b: rename(id: 2) }").unwrap()
+    else {
+        panic!("a request to the address the user named was refused");
+    };
+    assert_eq!(permit.request().target, "POST mutation.rename");
+    let names: Vec<_> = permit.request().arguments.keys().map(String::as_str).collect();
+    let expected = ["body", "graphql:mutation.rename#2.id", "graphql:mutation.rename.id", "url"];
+    assert_eq!(names, expected);
+    assert!(send("mutation { a(x: 1, x: 2) }").is_err());
+}
+
 /// Decides a request to `url` in a session where the user named one address. If
 /// it is released, an independent reading of `url` must give exactly that
 /// address; otherwise this returns how it differs.

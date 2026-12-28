@@ -5,6 +5,7 @@ use agent_os_contracts::{SourceKind, Trust};
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::egress::Egress;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
+use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
     Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, explain,
 };
@@ -41,10 +42,8 @@ enum Command {
     Proxy {
         #[command(flatten)]
         session: Session,
-        /// Also run the egress proxy, on this loopback address. The agent's web
-        /// traffic and tool calls then count as one session.
-        #[arg(long)]
-        egress: Option<SocketAddr>,
+        #[command(flatten)]
+        beside: Beside,
         /// The server's command line, after `--`.
         #[arg(last = true, required = true)]
         server: Vec<String>,
@@ -60,9 +59,8 @@ enum Command {
         /// The server's MCP endpoint.
         #[arg(long)]
         upstream: Url,
-        /// Also run the egress proxy, on this loopback address.
-        #[arg(long)]
-        egress: Option<SocketAddr>,
+        #[command(flatten)]
+        beside: Beside,
     },
     /// Run a forward proxy for the agent's own HTTP and HTTPS traffic. Point
     /// HTTP_PROXY and HTTPS_PROXY at it.
@@ -73,11 +71,21 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8809")]
         listen: SocketAddr,
     },
+    /// Run commands and open files for the agent, in the workspace of the
+    /// configuration. Give the socket to `agenttaint-sh`.
+    Workspace {
+        #[command(flatten)]
+        session: Session,
+        /// Unix socket to create.
+        #[arg(long)]
+        listen: PathBuf,
+    },
     /// Decide messages read from stdin, one JSON object per line, and print
     /// where each would go. Lines with "result" or "error" are server
     /// responses, {"http": {...}} is an HTTP request, {"redirect": {...}} an
-    /// answer to one that points elsewhere, {"observe": {...}} content the agent
-    /// has read, the rest is client traffic. Exits with 1 if anything was not
+    /// answer to one that points elsewhere, {"workspace": {...}} a command or
+    /// file access, {"observe": {...}} content the agent has read, the rest is
+    /// client traffic. Exits with 1 if anything was not
     /// let through.
     Evaluate {
         #[command(flatten)]
@@ -148,6 +156,30 @@ struct Session {
     session: Option<String>,
 }
 
+/// Other ways to act that count as part of the same session.
+#[derive(Args)]
+struct Beside {
+    /// Also run the egress proxy, on this loopback address.
+    #[arg(long)]
+    egress: Option<SocketAddr>,
+    /// Also run commands and open files in the workspace, through this Unix
+    /// socket.
+    #[arg(long)]
+    workspace: Option<PathBuf>,
+}
+
+impl Beside {
+    fn start(&self, session: &Session, firewall: &Arc<Mutex<McpFirewall>>) -> Result<(), Failure> {
+        if let Some(listen) = self.egress {
+            std::thread::spawn(start_egress(session, listen, firewall)?);
+        }
+        if let Some(listen) = &self.workspace {
+            std::thread::spawn(start_workspace(session, listen, firewall)?);
+        }
+        Ok(())
+    }
+}
+
 impl Session {
     fn open(&self) -> Result<McpFirewall, Failure> {
         let id = match &self.session {
@@ -170,13 +202,19 @@ impl Session {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Init { dir } => init(&dir),
-        Command::Proxy { session, egress, server } => proxy(&session, egress, &server),
-        Command::ServeMcp { session, listen, upstream, egress } => {
-            serve_mcp(&session, listen, upstream, egress)
+        Command::Proxy { session, beside, server } => proxy(&session, &beside, &server),
+        Command::ServeMcp { session, listen, upstream, beside } => {
+            serve_mcp(&session, listen, upstream, &beside)
         }
         Command::Egress { session, listen } => session
             .open()
             .and_then(|firewall| start_egress(&session, listen, &Arc::new(Mutex::new(firewall))))
+            .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
+        Command::Workspace { session, listen } => session
+            .open()
+            .and_then(|firewall| {
+                start_workspace(&session, &listen, &Arc::new(Mutex::new(firewall)))
+            })
             .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
         Command::Evaluate { session } => evaluate(&session),
         Command::Approve {
@@ -248,6 +286,7 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Failure> {
 
 fn evaluate(session: &Session) -> Result<ExitCode, Failure> {
     let mut firewall = session.open()?;
+    let root = Config::load(&session.config)?.workspace.map(|w| w.root);
     let mut all_passed = true;
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -267,6 +306,17 @@ fn evaluate(session: &Session) -> Result<ExitCode, Failure> {
                     Ok(gateway.authorize_redirect(&agent, &id, &from, &location, None)?)
                 })
             };
+            all_passed &= matches!(outcome, Ok(Outcome::Released(_)));
+            match outcome {
+                Ok(outcome) => json!({ "decision": outcome.decision() }),
+                Err(error) => json!({ "error": error.to_string() }),
+            }
+        } else if let Some(asked) = parsed.get("workspace") {
+            let (agent, id) = (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
+            let outcome = parse(asked).and_then(|request| {
+                let root = root.as_deref().ok_or("the configuration has no workspace")?;
+                Ok(firewall.gateway().authorize_workspace(&agent, &id, root, &request)?)
+            });
             all_passed &= matches!(outcome, Ok(Outcome::Released(_)));
             match outcome {
                 Ok(outcome) => json!({ "decision": outcome.decision() }),
@@ -338,39 +388,38 @@ fn start_egress(
     Ok(move || Ok(Egress::serve(&listener, firewall, allow_internal)?))
 }
 
-fn run_egress_beside(
+/// [`start_egress`] for the workspace.
+fn start_workspace(
     session: &Session,
-    listen: Option<SocketAddr>,
+    listen: &Path,
     firewall: &Arc<Mutex<McpFirewall>>,
-) -> Result<(), Failure> {
-    if let Some(listen) = listen {
-        let serve = start_egress(session, listen, firewall)?;
-        std::thread::spawn(serve);
-    }
-    Ok(())
+) -> Result<impl FnOnce() -> Result<(), Failure> + Send + use<>, Failure> {
+    let sandbox = std::env::current_exe()?.with_file_name("agenttaint-sandbox");
+    let config = Config::load(&session.config)?;
+    let workspace = Workspace::new(&config, Arc::clone(firewall), sandbox)
+        .map_err(|e| format!("no workspace: {e}"))?;
+    let listener = workspace::bind(listen).map_err(|e| format!("{}: {e}", listen.display()))?;
+    eprintln!("Workspace on {}", listen.display());
+    Ok(move || Ok(workspace.serve(&listener)?))
 }
 
 fn serve_mcp(
     session: &Session,
     listen: SocketAddr,
     upstream: Url,
-    egress: Option<SocketAddr>,
+    beside: &Beside,
 ) -> Result<ExitCode, Failure> {
     let listener = bind(listen)?;
     let firewall = Arc::new(Mutex::new(session.open()?));
-    run_egress_beside(session, egress, &firewall)?;
+    beside.start(session, &firewall)?;
     eprintln!("MCP on http://{}/mcp", listener.local_addr()?);
     McpHttp::serve(&listener, upstream, firewall)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn proxy(
-    session: &Session,
-    egress: Option<SocketAddr>,
-    server: &[String],
-) -> Result<ExitCode, Failure> {
+fn proxy(session: &Session, beside: &Beside, server: &[String]) -> Result<ExitCode, Failure> {
     let firewall = Arc::new(Mutex::new(session.open()?));
-    run_egress_beside(session, egress, &firewall)?;
+    beside.start(session, &firewall)?;
     let (program, arguments) = server.split_first().ok_or("no server command given")?;
     let mut child = Process::new(program)
         .args(arguments)

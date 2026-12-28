@@ -27,6 +27,7 @@ const REASONS = {
   "confirm-medium-unknown-origin": "origin unknown",
   "confirm-medium-untrusted-influence": "contains untrusted content",
   "confirm-unknown-high-risk": "high risk, origin unknown",
+  "allow-sandboxed-command": "trusted program, runs in the sandbox",
   "confirm-untrusted-influence": "contains untrusted content",
   "decision-timeout": "the decision took too long",
   "denied-by-approver": "denied by a person",

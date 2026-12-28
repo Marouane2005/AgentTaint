@@ -62,6 +62,15 @@ when {
   context.cfg_allow_trusted_authority
 };
 
+// Commands run in the sandbox, so an unknown flag or operand can only reach
+// what the operator put there. The program itself still has to be trusted.
+@id("allow-sandboxed-command")
+permit (principal, action == Action::"execute", resource)
+when {
+  context.tier == "HIGH" && context.sandboxed && !context.influenced &&
+  !context.critical_unverified && !context.cfg_block_unknown
+};
+
 @id("block-unknown-high-risk")
 forbid (principal, action, resource)
 when {

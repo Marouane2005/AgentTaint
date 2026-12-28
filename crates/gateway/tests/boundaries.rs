@@ -13,7 +13,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("taint-engine", &["contracts"]),
     ("policy-engine", &["contracts"]),
     ("audit-log", &["contracts"]),
-    ("gateway", &["contracts", "taint-engine", "policy-engine", "audit-log"]),
+    ("graphql-inspect", &[]),
+    ("gateway", &["contracts", "taint-engine", "policy-engine", "audit-log", "graphql-inspect"]),
 ];
 
 #[test]

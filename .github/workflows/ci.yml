@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        crate: [contracts, taint-engine, policy-engine, audit-log, sandbox-process, gateway]
+        crate: [contracts, taint-engine, policy-engine, audit-log, sandbox-process, graphql-inspect, gateway]
     steps:
       - uses: actions/checkout@v4
       # Ubuntu denies this by default. Without it, the sandbox tests can only

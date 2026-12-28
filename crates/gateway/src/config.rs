@@ -1,7 +1,7 @@
 use agent_os_audit_log::{
     KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
 };
-use agent_os_contracts::{ArgumentKind, RiskTier, Trust};
+use agent_os_contracts::{ArgumentKind, NetworkPolicy, ResourceLimits, RiskTier, Trust};
 use agent_os_policy_engine::PolicyConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,6 +18,8 @@ pub enum ConfigError {
     Syntax { path: PathBuf, source: serde_json::Error },
     #[error("configuration version {0} is not supported")]
     Version(u32),
+    #[error("{0} is inside the workspace, where commands could change it")]
+    Exposed(PathBuf),
     #[error(transparent)]
     Key(#[from] KeyError),
 }
@@ -38,6 +40,23 @@ pub struct ToolConfig {
 
 fn untrusted() -> Trust {
     Trust::Untrusted
+}
+
+/// Where the gateway runs commands and opens files for the agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    /// The only folder that is read and written. Trusted as if it were in the
+    /// allowlist.
+    pub root: PathBuf,
+    /// What commands may read besides the system's programs.
+    #[serde(default)]
+    pub read_only_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub environment: Vec<(String, String)>,
+    #[serde(default)]
+    pub network: NetworkPolicy,
+    pub limits: ResourceLimits,
 }
 
 /// Gateway configuration, read from JSON. Unknown keys are errors, and
@@ -72,6 +91,8 @@ pub struct Config {
     /// Such a destination must also be trusted to be reached.
     #[serde(default)]
     pub egress_allow_internal: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceConfig>,
     #[serde(default = "max_session_bytes")]
     pub max_session_bytes: usize,
     #[serde(default = "decision_timeout_ms")]
@@ -119,6 +140,7 @@ impl Config {
             approver_public_key: "approver.pub".into(),
             approvals_dir: "approvals".into(),
             egress_allow_internal: Vec::new(),
+            workspace: None,
             max_session_bytes: max_session_bytes(),
             decision_timeout_ms: decision_timeout_ms(),
         }
@@ -142,6 +164,27 @@ impl Config {
             &mut config.approvals_dir,
         ] {
             *file = base.join(&*file);
+        }
+        if let Some(workspace) = &mut config.workspace {
+            let real = |path: &Path| {
+                std::fs::canonicalize(path)
+                    .map_err(|source| ConfigError::Io { path: path.to_owned(), source })
+            };
+            workspace.root = real(&base.join(&workspace.root))?;
+            // Whoever may write there could forge the log or approve itself.
+            for file in [
+                path,
+                &config.audit_log,
+                &config.audit_signing_key,
+                &config.approver_public_key,
+                &config.approvals_dir,
+            ] {
+                let folder = file.parent().filter(|p| !p.as_os_str().is_empty());
+                let folder = real(folder.unwrap_or(Path::new(".")))?;
+                if folder.join(file.file_name().unwrap_or_default()).starts_with(&workspace.root) {
+                    return Err(ConfigError::Exposed(file.to_owned()));
+                }
+            }
         }
         if let Some(file) = config.policy_file.take() {
             config.policy.extra_policies.push('\n');

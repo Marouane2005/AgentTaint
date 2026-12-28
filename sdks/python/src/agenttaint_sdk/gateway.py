@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -256,7 +257,7 @@ def _refusal(answer: dict[str, Any]) -> Exception:
 class Listener:
     """A gateway process that listens on this machine. Stops with ``close``."""
 
-    def __init__(self, arguments: list[str]) -> None:
+    def __init__(self, arguments: list[str], ready: str = r"http://\S+") -> None:
         self._process = subprocess.Popen(
             [find_program(GATEWAY), *arguments],
             stdin=subprocess.DEVNULL,
@@ -266,13 +267,14 @@ class Listener:
         )
         assert self._process.stderr is not None
         line = self._process.stderr.readline()
-        found = re.search(r"http://\S+", line)
+        found = re.search(ready, line)
         if found is None:
             self._process.kill()
             rest = self._process.stderr.read()
             self._process.wait()
             self._process.stderr.close()
             raise GatewayError(f"the gateway did not start: {(line + rest).strip()}")
+        #: Where it listens.
         self.url = found.group()
         self._relay = threading.Thread(target=self._pass_on_errors, daemon=True)
         self._relay.start()
@@ -324,6 +326,64 @@ def mcp_http(
     """Puts the gateway in front of an MCP server that speaks Streamable HTTP."""
     arguments = [*_session_arguments(config, task, session), f"--listen={listen}"]
     return Listener(["serve-mcp", *arguments, f"--upstream={upstream}"])
+
+
+def workspace(
+    config: Any,
+    socket_path: Any,
+    *,
+    task: str | None = None,
+    session: str | None = None,
+) -> Listener:
+    """Runs commands and opens files for an agent that has the socket.
+
+    The agent uses it with :class:`Workspace` or with ``agenttaint-sh``.
+    """
+    path = os.fspath(socket_path)
+    arguments = [*_session_arguments(config, task, session), f"--listen={path}"]
+    return Listener(["workspace", *arguments], re.escape(path))
+
+
+class Workspace:
+    """Commands and files in the workspace of a gateway, from the agent's side.
+
+    Everything raises :class:`Refused` if the gateway does not allow it, and
+    :class:`GatewayError` if it cannot be done.
+    """
+
+    def __init__(self, socket_path: Any) -> None:
+        self._path = os.fspath(socket_path)
+
+    def run(self, command: str, *, working_dir: str = "") -> subprocess.CompletedProcess[str]:
+        """Runs a shell command in the sandbox."""
+        answer = self._ask({"shell": {"command": command, "working_dir": working_dir}}, "exit")
+        return subprocess.CompletedProcess(
+            command, answer["exit"], answer["stdout"], answer["stderr"]
+        )
+
+    def read(self, path: str) -> str:
+        """The text of a file."""
+        return str(self._ask({"read": {"path": path}}, "content")["content"])
+
+    def write(self, path: str, content: str) -> None:
+        """Creates or replaces a file."""
+        self._ask({"write": {"path": path, "content": content}}, "written")
+
+    def _ask(self, request: dict[str, Any], expected: str) -> dict[str, Any]:
+        with socket.socket(socket.AF_UNIX) as connection:
+            try:
+                connection.connect(self._path)
+                connection.sendall(json.dumps(request).encode() + b"\n")
+                with connection.makefile("rb") as stream:
+                    answer = json.loads(stream.read())
+            except (OSError, ValueError) as error:
+                raise GatewayError(f"the workspace does not answer: {error}") from error
+        if expected in answer:
+            return dict(answer)
+        if refused := answer.get("refused"):
+            verdict = Verdict(refused["verdict"])
+            raise Refused(refused["explanation"], verdict, refused["reason"], refused["id"])
+        raise GatewayError(str(answer.get("error", answer)))
 
 
 def read_log(path: Any) -> list[dict[str, Any]]:

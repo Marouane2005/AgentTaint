@@ -302,7 +302,7 @@ pub(crate) fn error(id: &Value, code: i32, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
 
-fn summary(decision: &PolicyDecision) -> Value {
+pub(crate) fn summary(decision: &PolicyDecision) -> Value {
     json!({
         "id": decision.decision_id,
         "verdict": decision.verdict,

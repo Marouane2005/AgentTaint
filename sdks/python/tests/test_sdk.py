@@ -23,6 +23,7 @@ from agenttaint_sdk import (
     SandboxSpec,
     SandboxUnavailable,
     Verdict,
+    Workspace,
     check_sandbox,
     egress_proxy,
     guard_tool,
@@ -30,6 +31,7 @@ from agenttaint_sdk import (
     proxy_command,
     run_sandboxed,
     sandbox_command,
+    workspace,
 )
 
 SERVER = [sys.executable, str(Path(__file__).with_name("mcp_server.py"))]
@@ -243,6 +245,27 @@ def test_a_listener_that_cannot_start(setup):
             egress_proxy(setup.config, listen=f"127.0.0.1:{taken.getsockname()[1]}")
     with pytest.raises(GatewayError):
         egress_proxy(setup.config, listen="0.0.0.0:0")
+
+
+def test_the_workspace(setup, isolation):
+    root = setup.add_workspace()
+    setup.change(allowlist=["cat"])
+    path = setup.folder / "agent.sock"
+    with workspace(setup.config, path, task="Remove it with `rm note`"):
+        agent = Workspace(path)
+        agent.write("note", "hello")
+        assert (root / "note").read_text() == agent.read("note") == "hello"
+        done = agent.run("cat note missing")
+        assert (done.returncode, done.stdout) == (1, "hello")
+        with pytest.raises(Refused) as caught:
+            agent.run("mv note other")
+        assert caught.value.is_held and '"mv"' in caught.value.explanation
+        with pytest.raises(GatewayError):
+            agent.read("../approver.key")
+        assert agent.run("rm note").returncode == 0
+        assert not (root / "note").exists()
+    with pytest.raises(GatewayError):
+        agent.read("note")
 
 
 # Middleware

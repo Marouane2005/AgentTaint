@@ -108,6 +108,7 @@ def test_taint_propagation(driver, case):
 @pytest.mark.parametrize("case", cases("partial_argument.json") + cases("benign.json"))
 def test_decisions(setup, case, preset):
     setup.change(policy={"preset": preset}, allowlist=case.get("allowlist", []))
+    setup.add_workspace()
     with Gateway(setup.config) as gateway:
         for seen in case["context"]:
             if "user" in seen:
@@ -125,12 +126,14 @@ def test_decisions(setup, case, preset):
             elif "http" in case:
                 gateway.http(**case["http"])
             else:
-                redirect = case["redirect"]
-                first = {"method": "GET", "url": redirect["from"], "headers": {}, "body": None}
-                hop = {"from": first, "location": redirect["location"]}
-                verdict = gateway.ask(json.dumps({"redirect": hop}))["decision"]["verdict"]
+                line = {"workspace": case.get("workspace")}
+                if "redirect" in case:
+                    redirect = case["redirect"]
+                    first = {"method": "GET", "url": redirect["from"], "headers": {}, "body": None}
+                    line = {"redirect": {"from": first, "location": redirect["location"]}}
+                verdict = gateway.ask(json.dumps(line))["decision"]["verdict"]
                 if verdict != "ALLOW":
-                    raise Refused("redirect", Verdict(verdict))
+                    raise Refused("not allowed", Verdict(verdict))
             verdict = Verdict.ALLOW
         except Refused as refused:
             verdict = refused.verdict

@@ -46,6 +46,18 @@ class Setup:
         config.update(settings)
         self.config.write_text(json.dumps(config))
 
+    def add_workspace(self, **settings) -> Path:
+        root = self.folder / "workspace"
+        root.mkdir()
+        limits = {
+            "memory_bytes": 512 << 20,
+            "max_processes": 16,
+            "cpu_millis_per_second": 1000,
+            "wall_clock_ms": 20_000,
+        }
+        self.change(workspace={"root": "workspace", "limits": limits, **settings})
+        return root
+
     def verify(self) -> subprocess.CompletedProcess[str]:
         return verify(self.log, self.folder / "log.pub")
 

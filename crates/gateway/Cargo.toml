@@ -15,22 +15,28 @@ workspace = true
 name = "agenttaint-gateway"
 path = "src/main.rs"
 
+[[bin]]
+name = "agenttaint-sh"
+path = "src/bin/agenttaint-sh.rs"
+
 [dependencies]
 agent-os-audit-log.workspace = true
 agent-os-contracts.workspace = true
+agent-os-graphql-inspect.workspace = true
 agent-os-policy-engine.workspace = true
 agent-os-taint-engine.workspace = true
 clap.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 httparse.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-tempfile.workspace = true

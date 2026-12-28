@@ -2,7 +2,7 @@
 //! summarises sub-span provenance.
 
 use crate::{PolicyConfig, Preset};
-use agent_os_contracts::{PolicyInput, RiskTier, SpanRole, SubSpan, TaintLabel};
+use agent_os_contracts::{OperationKind, PolicyInput, RiskTier, SpanRole, SubSpan, TaintLabel};
 use serde::Serialize;
 use std::net::IpAddr;
 
@@ -37,6 +37,7 @@ pub(crate) struct Facts {
     influenced: bool,
     authority_trusted: bool,
     session_untrusted_seen: bool,
+    sandboxed: bool,
     cfg_allow_trusted_authority: bool,
     cfg_confirm_high_influence: bool,
     cfg_confirm_medium_influence: bool,
@@ -85,7 +86,11 @@ impl Facts {
             },
             taint_available: report
                 .is_some_and(|r| arguments.keys().all(|name| r.arguments.contains_key(name))),
-            denylisted: config.denylist_tools.contains(&input.request.target),
+            denylisted: config.denylist_tools.iter().any(|name| match input.request.operation {
+                // The method and, for GraphQL, the fields it selects.
+                OperationKind::HttpRequest => input.request.target.split(' ').any(|t| t == name),
+                _ => *name == input.request.target,
+            }),
             blocked_destination: any(&|p| names(p, &config.blocked_destinations)),
             internal_destination: any(&|p| {
                 p.span.critical
@@ -103,6 +108,7 @@ impl Facts {
                     !matches!(p.span.role, SpanRole::Text | SpanRole::JsonKey) && !trusted(p)
                 }),
             session_untrusted_seen: report.is_none_or(|r| r.session_untrusted_seen),
+            sandboxed: input.request.operation == OperationKind::ShellExec,
             cfg_allow_trusted_authority: config.preset != Preset::Strict,
             cfg_confirm_high_influence: config.preset == Preset::Permissive,
             cfg_confirm_medium_influence: config.preset != Preset::Strict,

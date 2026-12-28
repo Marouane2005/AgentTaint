@@ -3,6 +3,8 @@ use agent_os_contracts::{
     ActionRequest, ArgumentKind, ContractVersion, OperationKind, RiskTier, SourceKind, Trust,
     TypedArgument,
 };
+use agent_os_graphql_inspect::{Field, Unreadable, inspect_http};
+use agent_os_taint_engine::classify_argument;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -34,6 +36,8 @@ pub enum InvalidHttpRequest {
     #[error("redirect target {0:?} is malformed")]
     Redirect(String),
     #[error(transparent)]
+    GraphQl(#[from] Unreadable),
+    #[error(transparent)]
     Observe(#[from] ObserveError),
 }
 
@@ -47,7 +51,7 @@ fn action(
     session_id: &str,
     request: &HttpRequest,
 ) -> Result<(ActionRequest, RiskTier), InvalidHttpRequest> {
-    let risk = match request.method.as_str() {
+    let mut risk = match request.method.as_str() {
         "GET" | "HEAD" | "OPTIONS" => RiskTier::Medium,
         "POST" | "PUT" | "PATCH" | "DELETE" => RiskTier::High,
         other => return Err(InvalidHttpRequest::Method(other.to_owned())),
@@ -72,13 +76,51 @@ fn action(
             return Err(InvalidHttpRequest::Header(name.clone()));
         }
     }
-    Ok((http_action(agent_id, session_id, &request.method, arguments), risk))
+    let mut target = request.method.clone();
+    let mut named = BTreeMap::<String, usize>::new();
+    for field in graphql_fields(request)?.into_iter().flatten() {
+        if field.is_mutation() {
+            risk = RiskTier::High;
+        }
+        let times = named.entry(field.path.clone()).or_default();
+        *times += 1;
+        // Policies and approvers see the fields next to the method.
+        let label = match *times {
+            1 => {
+                target.push(' ');
+                target.push_str(&field.path);
+                field.path
+            }
+            again => format!("{}#{again}", field.path),
+        };
+        for (name, value) in field.arguments {
+            let argument = TypedArgument { kind: classify_argument(&name, &value), value };
+            arguments.insert(format!("graphql:{label}.{name}"), argument);
+        }
+    }
+    Ok((http_action(agent_id, session_id, &target, arguments), risk))
+}
+
+fn graphql_fields(request: &HttpRequest) -> Result<Option<Vec<Field>>, Unreadable> {
+    // An address that does not parse is reported by the analysis of the URL.
+    let Ok(url) = Url::parse(&request.url) else { return Ok(None) };
+    let mut segments = url.path_segments().into_iter().flatten();
+    let is_endpoint =
+        segments.any(|s| s.eq_ignore_ascii_case("graphql") || s.eq_ignore_ascii_case("gql"));
+    let parameters: Vec<_> = url.query_pairs().collect();
+    let content_type = request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+    inspect_http(
+        is_endpoint,
+        parameters.iter().map(|(name, value)| (name.as_ref(), value.as_ref())),
+        content_type.map_or("", |(_, value)| value),
+        request.body.as_deref(),
+    )
 }
 
 fn http_action(
     agent_id: &str,
     session_id: &str,
-    method: &str,
+    target: &str,
     arguments: BTreeMap<String, TypedArgument>,
 ) -> ActionRequest {
     ActionRequest {
@@ -86,7 +128,7 @@ fn http_action(
         agent_id: agent_id.to_owned(),
         session_id: session_id.to_owned(),
         operation: OperationKind::HttpRequest,
-        target: method.to_owned(),
+        target: target.to_owned(),
         arguments,
         declared_lineage: BTreeMap::new(),
         observed_inputs: Vec::new(),

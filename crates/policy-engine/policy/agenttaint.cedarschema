@@ -15,6 +15,7 @@ type Facts = {
   influenced: Bool,                    // any sub-span is tainted, not trusted
   authority_trusted: Bool,             // there are destinations and all are trusted
   session_untrusted_seen: Bool,
+  sandboxed: Bool,                     // a command the gateway runs itself
   cfg_allow_trusted_authority: Bool,
   cfg_confirm_high_influence: Bool,
   cfg_confirm_medium_influence: Bool,

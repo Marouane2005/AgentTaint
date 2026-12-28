@@ -31,9 +31,11 @@ from .gateway import (
     Listener,
     Permitted,
     Refused,
+    Workspace,
     egress_proxy,
     mcp_http,
     proxy_command,
+    workspace,
 )
 from .middleware import GuardedSession, guard_tool
 from .programs import ProgramNotFound, find_program
@@ -67,6 +69,7 @@ __all__ = [
     "Trust",
     "TypedArgument",
     "Verdict",
+    "Workspace",
     "check_sandbox",
     "egress_proxy",
     "find_program",
@@ -75,4 +78,5 @@ __all__ = [
     "proxy_command",
     "run_sandboxed",
     "sandbox_command",
+    "workspace",
 ]

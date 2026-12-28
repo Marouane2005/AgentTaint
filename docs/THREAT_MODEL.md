@@ -59,7 +59,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 
 | # | Invariant | Enforced by | Tested by |
 |---|---|---|---|
-| 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (2) |
+| 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (3) |
 | 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. | `policy-engine`: `invariant_02_*` (3); `gateway`: `invariant_02_*` (3), `fail_closed.json` |
 | 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. | `taint-engine`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
@@ -69,7 +69,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | Not enforced yet. `CapabilityToken` is defined. | Later phase |
 | 10 | **Attenuation** | `CapabilityToken` refuses to widen a grant. Nothing issues or revokes tokens yet. | `contracts`: `attenuation_refuses_every_kind_of_escalation` |
-| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. | `sandbox-process`: `invariant_11_*` (6) |
+| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. | `sandbox-process`: `invariant_11_*` (6); `gateway`: `invariant_11_*` |
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. | `policy-engine` and `gateway`: `invariant_12_*` |
 | 13 | **Budgets** | Not enforced yet | Later phase |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
@@ -84,6 +84,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 
 - Paraphrased, translated or computed values cannot be matched to their source. They come out as unknown, which holds or blocks critical parts and high-risk actions. A low-risk action whose critical parts are trusted still goes through with rewritten text in it.
 - Naming a value in the task trusts it, even in "do not write to eve@evil.example".
+- Allowlisting a program for the workspace trusts it with any untainted flag or operand. In the sandbox it can still change every file of the workspace.
 - On hosts where the path selects the owner, such as code hosting sites, a trusted domain says nothing about who owns the path. Allowlist the path, not the host.
 - A tool configured with trusted results can vouch for anything it returns.
 - Risk tiers are the operator's judgement. A dangerous tool marked `low` is only checked for critical parts.
@@ -91,6 +92,9 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 **Coverage**
 
 - Only traffic that goes through the gateway is checked. An agent with its own network or shell access can go around it, unless it runs in the sandbox with the egress proxy as its only connection.
+- The workspace refuses what the agent asks for, but it cannot take away access the agent has by other means. Run the agent where it cannot reach the folder.
+- Changes that a command makes to files are not decided one by one. A file read later counts as untrusted all the same.
+- GraphQL is recognised by its address or by parsing. Persisted queries and uploads are checked as plain requests.
 - Inside HTTPS, the egress proxy sees the host and port and nothing else. Data sent to a trusted host over TLS is not checked.
 - These MCP messages pass without a decision: listing, `initialize`, `prompts/get`, `completion/complete`, notifications, and the client's answers to requests the server makes. A server can receive data through them.
 - The egress proxy resolves names itself and connects only to the address it checked. Its refusal of an internal address is logged as an observation, because the decision on the name came first. A caller that uses the HTTP check as a library has to check the address on its own.

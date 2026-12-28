@@ -14,6 +14,7 @@ publish = false
 agent-os-contracts = { path = "crates/contracts" }
 agent-os-taint-engine = { path = "crates/taint-engine" }
 agent-os-policy-engine = { path = "crates/policy-engine" }
+agent-os-graphql-inspect = { path = "crates/graphql-inspect" }
 agent-os-audit-log = { path = "crates/audit-log" }
 
 base64 = "0.22"
@@ -24,6 +25,7 @@ ed25519-dalek = "3"
 fs4 = "0.13"
 getrandom = "0.3"
 hex = "0.4"
+graphql-parser = "0.4"
 httparse = "1.10"
 idna = "1.1"
 landlock = "0.4.8"

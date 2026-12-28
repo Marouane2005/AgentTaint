@@ -70,6 +70,20 @@ with egress_proxy("gateway/agenttaint.json", task=task) as proxy:
 
 The variables only ask a program to use the proxy. To leave it no other way out, run it in the sandbox with `NetworkPolicy(proxy_address)`.
 
+## Commands and files
+
+With a `workspace` in its configuration, the gateway runs commands and opens files for the agent:
+
+```python
+with workspace("gateway/agenttaint.json", "/run/user/1000/agent.sock", task=task):
+    ...
+
+# In the agent, which has the socket and not the folder:
+files = Workspace("/run/user/1000/agent.sock")
+files.write("notes.md", "All tests pass.")
+print(files.run("cargo test").stdout)
+```
+
 ## Approvals
 
 A held call raises `Refused` with `is_held` set. A person answers, and the agent repeats exactly the same call:

@@ -70,6 +70,31 @@ To let the proxy see what the agent's tools returned, run both in one process: `
 
 The variables only ask a program to use the proxy. Use the sandbox to leave it no other way.
 
+GraphQL requests are taken apart: every argument of every field is checked, through variables, fragments and aliases. `policy.denylist_tools` can name fields, such as `mutation.deleteTeam`.
+
+### Commands and files
+
+Give the agent a socket instead of the folder it works on. The gateway decides on each command and file access, and carries it out itself:
+
+```json
+"workspace": {
+  "root": "/srv/project",
+  "limits": {"memory_bytes": 1073741824, "max_processes": 64, "cpu_millis_per_second": 1000, "wall_clock_ms": 60000}
+},
+"allowlist": ["cat", "ls", "cargo"]
+```
+
+```sh
+agenttaint-gateway workspace --config demo/agenttaint.json --task "…" --listen /run/user/1000/agent.sock
+AGENTTAINT_WORKSPACE=/run/user/1000/agent.sock agenttaint-sh -c "cargo test 2>&1"
+```
+
+- **Commands** run in the sandbox, with nothing but the workspace, the system's programs and what `read_only_paths` and `network` add. Programs have to be in the allowlist or the task. Chained commands, redirections, substitutions and variable assignments are each checked.
+- **Files** are opened only inside `root`, and never through a symbolic link.
+- What a command prints or a file holds counts as untrusted from then on. Answers are text of at most 1 MiB.
+
+Allowlisting a program allows whatever it can do inside the sandbox. `agenttaint-sh` can stand in for `sh -c`; with `proxy --workspace SOCKET`, commands and tool calls share one session. The agent must not have access to the folder in any other way, so run it as another user or in a sandbox of its own.
+
 ### In a sandbox
 
 ```sh
@@ -116,8 +141,9 @@ URLs, paths, recipients and commands are logged in full because an approver has 
 | `policy.preset` | `strict`, `balanced` (default) or `permissive`. |
 | `policy_file` | Extra Cedar policies. They cannot lift the rule on critical parts. |
 | `allowlist` | Trusted in every session: `*@corp.example`, `https://api.example/v1/`, `/workspace/` or an exact value. |
-| `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. |
+| `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. Tools, HTTP methods and GraphQL fields; domains and recipients. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
+| `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment` and `network`. |
 | `default_risk` | For tools not listed. `high` by default. |
 | `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 
@@ -132,7 +158,8 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
-| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, dashboard, `agenttaint-gateway`. |
+| [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
+| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, dashboard, `agenttaint-gateway`. |
 
 [`conformance/`](conformance) holds the language-neutral test cases. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
 
@@ -157,7 +184,6 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 
 - release packages and container images, for the programs and the SDK
 - parser fuzzing in CI
-- mediation of shell commands, files and GraphQL below the tool call
 - capability tokens and several agents in one session
 
 ## License

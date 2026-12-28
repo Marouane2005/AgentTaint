@@ -6,6 +6,7 @@ mod support;
 
 use agent_os_audit_log::verify_log;
 use agent_os_contracts::*;
+use agent_os_gateway::workspace::Request;
 use agent_os_gateway::{HttpRequest, McpFirewall, Route};
 use agent_os_policy_engine::{CedarPolicyEngine, PolicyConfig, Preset};
 use serde::Deserialize;
@@ -83,6 +84,7 @@ struct DecisionCase {
     context: Vec<Seen>,
     call: Option<ToolCall>,
     http: Option<HttpRequest>,
+    workspace: Option<Request>,
     redirect: Option<Redirect>,
     /// Strict, balanced, permissive.
     expect: [Verdict; 3],
@@ -99,7 +101,7 @@ struct Redirect {
 impl DecisionCase {
     /// The recorded decision, read back from the audit log.
     fn run(&self, preset: Preset) -> PolicyDecision {
-        let setup = Setup::new(preset, self.allowlist.clone());
+        let setup = Setup::with_workspace(preset, self.allowlist.clone());
         let mut firewall = setup.firewall();
         for seen in &self.context {
             match seen {
@@ -111,6 +113,9 @@ impl DecisionCase {
             firewall.from_client(&support::call(1, &call.name, call.arguments.clone().into()));
         } else if let Some(request) = &self.http {
             firewall.gateway().authorize_http("agent", SESSION, request, None).unwrap();
+        } else if let Some(request) = &self.workspace {
+            let root = setup.workspace();
+            firewall.gateway().authorize_workspace("agent", SESSION, &root, request).unwrap();
         } else if let Some(Redirect { from, location }) = &self.redirect {
             let from = HttpRequest {
                 method: "GET".into(),
