@@ -159,7 +159,18 @@ proptest! {
         let (policy, found) = check(&source);
         let policy = policy.unwrap_or_else(|| panic!("{found:?}\n{source}"));
         let set = load(&policy.to_cedar());
+        let small = policy.optimized();
+        let small_set = load(&small.to_cedar());
+        prop_assert!(small.to_cedar().len() <= policy.to_cedar().len(), "{}", source);
+        prop_assert_eq!(&small.optimized(), &small);
         for case in &cases {
+            // Also what no gateway asks: a tier without a name, no destinations.
+            for (fact, odd) in [("tier", json!("other")), ("destinations", json!([]))] {
+                let mut odd_case = case.clone();
+                odd_case.3[fact] = odd;
+                prop_assert_eq!(policy.ask(&question(&odd_case)), small.ask(&question(&odd_case)));
+            }
+            prop_assert_eq!(ask(&set, &question(case)), ask(&small_set, &question(case)));
             let (allowed, mut rules) = policy.ask(&question(case));
             rules.sort_unstable();
             let rules: Vec<_> = rules.into_iter().map(str::to_owned).collect();

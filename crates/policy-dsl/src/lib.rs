@@ -2,13 +2,14 @@
 //! knows about an action, refuses rules that would let untrusted input through
 //! unsaid, and compiles to Cedar.
 //!
-//! source → [`syntax`] → [`check()`] → [`ir`] → Cedar. There are no loops and no
+//! source → [`syntax`] → [`check()`] → [`ir`] → optimizer → Cedar. There are no loops and no
 //! recursion, and the size of every rule is bounded.
 
 mod check;
 pub mod ir;
 pub mod lsp;
 mod migrate;
+mod opt;
 pub mod syntax;
 mod vocabulary;
 
@@ -43,7 +44,7 @@ impl Diagnostic {
 pub fn compile(source: &str) -> Result<String, String> {
     let (policy, found) = check(source);
     match policy {
-        Some(policy) => Ok(policy.to_cedar()),
+        Some(policy) => Ok(policy.optimized().to_cedar()),
         None => Err(render(source, &found)),
     }
 }

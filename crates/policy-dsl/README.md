@@ -64,7 +64,9 @@ agenttaint-policy lsp                      # language server for an editor
 
 There are no loops and no recursion. A rule has at most 1000 tests, with named conditions written out.
 
+Before it becomes Cedar, a policy is made smaller: tests that are repeated or already decided by another one are left out, and so are rules that never match. That changes neither a decision nor the rules named in the log.
+
 - **Contract version:** `ContractVersion::CURRENT` (`POLICY_SCHEMA`)
 - **Invariants:** 2 and 3, for policies an operator adds.
 - **Depends on:** `agent-os-contracts`
-- **Test:** `cargo test -p agent-os-policy-dsl`. Compiled policies are compared with the interpreter in `ir` and with Cedar written by hand. The gateway's tests compare the shipped policy with its migrated form for every combination of facts.
+- **Test:** `cargo test -p agent-os-policy-dsl`. Compiled policies, before and after they are made smaller, are compared with the interpreter in `ir` and with Cedar written by hand. The gateway's tests compare the shipped policy with its migrated form for every combination of facts.
