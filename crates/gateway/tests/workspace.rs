@@ -118,7 +118,7 @@ fn an_allowed_program_cannot_reach_beyond_the_sandbox() {
     if isolated(&listed) {
         assert!(!listed.to_string().contains("log.key"), "{listed}");
         let shown = agent.shell("env");
-        assert!(!shown["stdout"].as_str().unwrap().contains("CARGO"), "{shown}");
+        assert!(shown["stdout"].as_str().is_some_and(|out| !out.contains("CARGO")), "{shown}");
     }
 }
 

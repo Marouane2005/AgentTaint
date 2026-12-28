@@ -14,6 +14,7 @@ publish = false
 agent-os-contracts = { path = "crates/contracts" }
 agent-os-taint-engine = { path = "crates/taint-engine" }
 agent-os-policy-engine = { path = "crates/policy-engine" }
+agent-os-capabilities = { path = "crates/capabilities" }
 agent-os-graphql-inspect = { path = "crates/graphql-inspect" }
 agent-os-audit-log = { path = "crates/audit-log" }
 

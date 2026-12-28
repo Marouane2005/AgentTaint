@@ -10,7 +10,7 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | Data the agent can read | Have it sent to a destination they control. |
 | The audit log | Hide what happened, or invent something that did not. |
 | Approvals | Get an action through that nobody agreed to. |
-| Keys: log signing key, approver key | Forge the two above. |
+| Keys: log signing key, approver key, capability issuer key | Forge the two above. |
 | Policy and configuration | Weaken the rules for everything that follows. |
 
 ## Attackers
@@ -20,7 +20,7 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | **Prompt injection through content** | Text in pages, emails, documents and tool results | Everything a tool returns is untrusted unless configured otherwise. The agent may believe the text, but a destination or command taken from it is blocked or held. |
 | **Malicious MCP server** | Tool descriptions, results, notifications, requests to the client | All of it is registered as untrusted before the agent sees it. Malformed and unsolicited responses are dropped. |
 | **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is limited only if it runs in the sandbox. |
-| **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Several agents behind one gateway session are not told apart. |
+| **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Agents in one session are told apart by their capabilities, if configured; what one of them read taints the actions of all. |
 | **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
 | **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs its access token, and a CSRF token for every change. |
 
@@ -67,11 +67,11 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks. | `gateway`: `invariant_06_*` (2) |
 | 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors | `audit-log`: `invariant_07_*` (6); `audit_tamper.json` |
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
-| 9 | **Least privilege** | Not enforced yet. `CapabilityToken` is defined. | Later phase |
-| 10 | **Attenuation** | `CapabilityToken` refuses to widen a grant. Nothing issues or revokes tokens yet. | `contracts`: `attenuation_refuses_every_kind_of_escalation` |
+| 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
+| 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*`; `contracts`: `attenuation_refuses_every_kind_of_escalation` |
 | 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. | `sandbox-process`: `invariant_11_*` (6); `gateway`: `invariant_11_*` |
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. | `policy-engine` and `gateway`: `invariant_12_*` |
-| 13 | **Budgets** | Not enforced yet | Later phase |
+| 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
 | 15 | **Control-plane accountability** | Approvals and denials are signed and written to the approver's own signed log before they take effect. Configuration changes are not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
@@ -104,6 +104,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 **Audit log**
 
 - Whoever can read the log signing key can rewrite the log. Run the gateway as a different user from the agent.
+- Whoever obtains a capability can use it in its session. It is not bound to a key of the agent.
 - Restoring an older copy of all three log files is only detected with an anchor kept elsewhere.
 - The log contains destinations, commands and short excerpts in clear text.
 

@@ -21,6 +21,13 @@ const REASONS = {
   "block-unknown-high-risk": "high risk, origin unknown",
   "block-untrusted-influence": "contains untrusted content",
   "blocked-destination": "destination is on the block list",
+  "capability-exhausted": "the budget of its capability is used up",
+  "capability-expired": "its capability has expired",
+  "capability-invalid": "its capability is not genuine",
+  "capability-missing": "no capability was presented",
+  "capability-not-granted": "its capability does not cover this",
+  "capability-of-another-holder": "its capability belongs to another agent or session",
+  "capability-revoked": "its capability was revoked",
   "confirm-critical-sub-span-tainted": "untrusted content chose a critical part",
   "confirm-high-risk": "high risk",
   "confirm-low-critical-unverified": "a critical part has no known origin",
@@ -165,10 +172,10 @@ function describe(event) {
       inside: [facts({ Origin: payload.origin, Session: event.session, Size: `${number.format(payload.bytes)} bytes`, "SHA-256": payload.sha256, Id: payload.span_id, Event: event.sequence })],
     };
   }
-  const word = { approval_granted: "Approved", approval_denied: "Denied", approval_consumed: "Used", log_recovered: "Recovered" }[kind];
-  const type = { approval_granted: "ALLOW", approval_denied: "BLOCK" }[kind] ?? "read";
+  const word = { approval_granted: "Approved", approval_denied: "Denied", approval_consumed: "Used", capability_revoked: "Revoked", log_recovered: "Recovered" }[kind];
+  const type = { approval_granted: "ALLOW", approval_denied: "BLOCK", capability_revoked: "BLOCK" }[kind] ?? "read";
   return {
-    type, word, name: kind === "log_recovered" ? "log" : "approval", gist: event.decision_id ?? "",
+    type, word, name: { log_recovered: "log", capability_revoked: "capability" }[kind] ?? "approval", gist: event.decision_id ?? payload.capability ?? "",
     reason: payload.approver ? `by ${payload.approver}` : "",
     inside: [facts({ Session: event.session, Decision: event.decision_id, Log: event.log, Event: event.sequence })],
   };

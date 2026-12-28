@@ -15,6 +15,8 @@ pub enum EventKind {
     /// A person refused a held decision. Kept in the approver's log, and in the
     /// gateway's once it acts on it.
     ApprovalDenied,
+    /// The issuer took a capability back, and with it all that came from it.
+    CapabilityRevoked,
     /// Bytes past the signed head were discarded after an interrupted append.
     LogRecovered,
 }
@@ -42,4 +44,8 @@ pub struct DecisionRecord {
     pub action: ActionRequest,
     /// The approval this decision used up, if any.
     pub approval: Option<ApprovalClaims>,
+    /// The capabilities it was made under: the operator's first, the agent's
+    /// last. A released action counts against the budget of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }

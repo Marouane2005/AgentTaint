@@ -102,7 +102,7 @@ impl View {
                     self.pending.retain(|_, held| held["decision_id"] != id.as_str());
                 }
             }
-            EventKind::InputObserved | EventKind::LogRecovered => {}
+            EventKind::InputObserved | EventKind::CapabilityRevoked | EventKind::LogRecovered => {}
         }
         let shown = json!({
             "n": number,

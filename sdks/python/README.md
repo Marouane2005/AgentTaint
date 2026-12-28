@@ -96,6 +96,18 @@ approver.approve(refused.decision_id)  # or approver.deny(...)
 
 An approval works once, for one action, until it expires. Use `Approver` in the program the person uses, not in the agent: whoever can read the key can approve anything.
 
+## Capabilities
+
+If the configuration asks for capabilities, give the agent's own to the session, and that of a helper to its calls:
+
+```python
+with Gateway(config, task=task, session="s1", capability="lead.json") as gateway:
+    gateway.call_tool("email.send", arguments)
+    gateway.call_tool("email.send", arguments, capability=json.loads(helper_chain))
+```
+
+`agenttaint-sdk capability` issues, delegates and revokes them.
+
 ## Sandbox
 
 ```python

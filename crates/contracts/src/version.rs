@@ -20,7 +20,7 @@ pub enum VersionError {
 }
 
 impl ContractVersion {
-    pub const CURRENT: Self = Self { major: 1, minor: 1 };
+    pub const CURRENT: Self = Self { major: 1, minor: 2 };
 }
 
 impl FromStr for ContractVersion {

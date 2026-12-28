@@ -1,0 +1,23 @@
+[package]
+name = "agent-os-capabilities"
+description = "Issues, delegates, revokes and checks capability tokens and their budgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agent-os-contracts.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

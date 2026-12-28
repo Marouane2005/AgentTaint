@@ -113,6 +113,23 @@ agenttaint-gateway approve --config demo/agenttaint.json DECISION_ID \
 
 This shows the action and the reason. Add `--yes` to approve it. The agent then repeats the same call in the same session, and it goes through once. Approvals expire after 10 minutes unless `--minutes` says otherwise. Move `approver.key` to an account the agent and the gateway cannot read; anyone who has it can approve. `--deny` refuses the call for the rest of the session.
 
+### Limit what an agent may do
+
+Trusted arguments say where an action may go. Capabilities say who may act at all, and how often:
+
+```sh
+agenttaint-gateway capability init demo          # issuer.key and issuer.pub
+mkdir demo/revocations
+# in demo/agenttaint.json:
+#   "capabilities": {"issuer_public_key": "issuer.pub", "revocations_dir": "revocations"}
+
+agenttaint-gateway capability issue --key demo/issuer.key --agent agent --session s1 \
+  --operation mcp_tool --resource "email.*" --calls 50 --children 2 > lead.json
+agenttaint-gateway proxy --config demo/agenttaint.json --session s1 --capability lead.json --task "…" -- your-mcp-server
+```
+
+Every action then needs a capability that covers it, and no approval can replace one. A helper agent gets its own with `capability delegate --from lead.json`, never for more than the original, and presents it in `_meta` as `agenttaint/capability`. Its calls are logged under its own name and count against both budgets. `capability revoke` takes a capability back, with all that came from it. The [crate's README](crates/capabilities/README.md) lists what a resource can be.
+
 ### Dashboard
 
 ```sh
@@ -144,6 +161,7 @@ URLs, paths, recipients and commands are logged in full because an approver has 
 | `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. Tools, HTTP methods and GraphQL fields; domains and recipients. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
 | `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment` and `network`. |
+| `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `default_risk` | For tools not listed. `high` by default. |
 | `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 
@@ -158,6 +176,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
+| [`capabilities`](crates/capabilities) | Issues, delegates, revokes and checks capability tokens and their budgets. |
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
 | [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, dashboard, `agenttaint-gateway`. |
 
@@ -184,7 +203,7 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 
 - release packages and container images, for the programs and the SDK
 - parser fuzzing in CI
-- capability tokens and several agents in one session
+- scheduling and messages between agents
 
 ## License
 

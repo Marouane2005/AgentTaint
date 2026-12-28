@@ -57,13 +57,17 @@ class Permitted:
     params: dict[str, Any]
 
 
-def _session_arguments(config: Any, task: str | None, session: str | None) -> list[str]:
+def _session_arguments(
+    config: Any, task: str | None, session: str | None, capability: Any
+) -> list[str]:
     arguments = ["--config", os.fspath(config)]
     # One argument each: a task may begin with a dash.
     if task is not None:
         arguments.append(f"--task={task}")
     if session is not None:
         arguments.append(f"--session={session}")
+    if capability is not None:
+        arguments.append(f"--capability={os.fspath(capability)}")
     return arguments
 
 
@@ -73,14 +77,16 @@ def proxy_command(
     *,
     task: str | None = None,
     session: str | None = None,
+    capability: Any = None,
     egress: str | None = None,
 ) -> list[str]:
     """The command that runs a stdio MCP server behind the gateway.
 
     Give it to an MCP client in place of ``server``. ``task`` is trusted, so it
-    must be what the user typed and never text a model wrote.
+    must be what the user typed and never text a model wrote. ``capability`` is
+    a file with the agent's capability, issued for ``session``.
     """
-    arguments = _session_arguments(config, task, session)
+    arguments = _session_arguments(config, task, session, capability)
     if egress is not None:
         arguments.append(f"--egress={egress}")
     return [find_program(GATEWAY), "proxy", *arguments, "--", *server]
@@ -97,9 +103,16 @@ class Gateway:
     so keep the object for as long as the conversation lasts.
     """
 
-    def __init__(self, config: Any, *, task: str | None = None, session: str | None = None) -> None:
+    def __init__(
+        self,
+        config: Any,
+        *,
+        task: str | None = None,
+        session: str | None = None,
+        capability: Any = None,
+    ) -> None:
         self.session = session or secrets.token_hex(8)
-        arguments = _session_arguments(config, task, self.session)
+        arguments = _session_arguments(config, task, self.session, capability)
         # A file, because a full pipe nobody reads would block the gateway.
         self._errors = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
         self._process = subprocess.Popen(
@@ -194,9 +207,22 @@ class Gateway:
             return Permitted(number, forward["method"], forward.get("params", {}))
         raise _refusal(answer)
 
-    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Permitted:
-        """Asks whether a tool may be called with these arguments."""
-        return self.request("tools/call", {"name": name, "arguments": arguments or {}})
+    def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        capability: list[Any] | None = None,
+    ) -> Permitted:
+        """Asks whether a tool may be called with these arguments.
+
+        ``capability`` is the chain of another agent that shares the session, as
+        ``capability delegate`` printed it. The call is then that agent's.
+        """
+        params: dict[str, Any] = {"name": name, "arguments": arguments or {}}
+        if capability is not None:
+            params["_meta"] = {"agenttaint/capability": capability}
+        return self.request("tools/call", params)
 
     def result(self, permitted: Permitted, result: dict[str, Any]) -> dict[str, Any]:
         """Registers the MCP result of a request and returns what to show the model."""
@@ -309,10 +335,13 @@ def egress_proxy(
     *,
     task: str | None = None,
     session: str | None = None,
+    capability: Any = None,
     listen: str = "127.0.0.1:0",
 ) -> Listener:
     """Starts the forward proxy for an agent's own HTTP and HTTPS traffic."""
-    return Listener(["egress", *_session_arguments(config, task, session), f"--listen={listen}"])
+    return Listener(
+        ["egress", *_session_arguments(config, task, session, capability), f"--listen={listen}"]
+    )
 
 
 def mcp_http(
@@ -321,10 +350,11 @@ def mcp_http(
     *,
     task: str | None = None,
     session: str | None = None,
+    capability: Any = None,
     listen: str = "127.0.0.1:0",
 ) -> Listener:
     """Puts the gateway in front of an MCP server that speaks Streamable HTTP."""
-    arguments = [*_session_arguments(config, task, session), f"--listen={listen}"]
+    arguments = [*_session_arguments(config, task, session, capability), f"--listen={listen}"]
     return Listener(["serve-mcp", *arguments, f"--upstream={upstream}"])
 
 
@@ -334,13 +364,14 @@ def workspace(
     *,
     task: str | None = None,
     session: str | None = None,
+    capability: Any = None,
 ) -> Listener:
     """Runs commands and opens files for an agent that has the socket.
 
     The agent uses it with :class:`Workspace` or with ``agenttaint-sh``.
     """
     path = os.fspath(socket_path)
-    arguments = [*_session_arguments(config, task, session), f"--listen={path}"]
+    arguments = [*_session_arguments(config, task, session, capability), f"--listen={path}"]
     return Listener(["workspace", *arguments], re.escape(path))
 
 

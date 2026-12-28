@@ -21,6 +21,7 @@ path = "src/bin/agenttaint-sh.rs"
 
 [dependencies]
 agent-os-audit-log.workspace = true
+agent-os-capabilities.workspace = true
 agent-os-contracts.workspace = true
 agent-os-graphql-inspect.workspace = true
 agent-os-policy-engine.workspace = true
@@ -29,7 +30,7 @@ clap.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 httparse.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true
 serde.workspace = true

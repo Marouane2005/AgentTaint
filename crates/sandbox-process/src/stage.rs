@@ -12,6 +12,7 @@ use nix::sys::signal::Signal;
 use nix::sys::socket::{
     AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, recv, sendto, socket,
 };
+use nix::sys::stat::umask;
 use nix::sys::wait::{WaitStatus, wait};
 use nix::unistd::{Pid, close, getgid, getppid, getuid, setsid};
 use rustix::thread::{
@@ -70,6 +71,8 @@ pub fn stage_main(arguments: &[String]) -> ExitCode {
         let text = step("read the job", std::env::var(JOB_VARIABLE))?;
         step("read the job", serde_json::from_str(&text))
     };
+    // The caller's may keep the program out of its own root.
+    umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
     let result = match arguments {
         [stage] if stage == "1" => job().and_then(|job| {
             let mut report = open_report(&job)?;

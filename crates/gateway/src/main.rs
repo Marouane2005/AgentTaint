@@ -1,13 +1,17 @@
 //! Command line of the AgentTaint Gateway.
 
 use agent_os_audit_log::{generate_key_pair, read_signing_key, read_verifying_key, verify_log};
-use agent_os_contracts::{SourceKind, Trust};
+use agent_os_capabilities::{Chain, delegate, ids, issue, revoke};
+use agent_os_contracts::{
+    CapabilityBudget, CapabilityClaims, ContractVersion, OperationKind, ResourceScope, SourceKind,
+    Trust,
+};
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::egress::Egress;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
-    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, explain,
+    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, explain, system_clock,
 };
 use clap::{Args, Parser, Subcommand};
 use serde::Deserialize;
@@ -134,6 +138,11 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8810")]
         listen: SocketAddr,
     },
+    /// Say what an agent may do: issue, delegate or revoke a capability.
+    Capability {
+        #[command(subcommand)]
+        action: CapabilityAction,
+    },
     /// Check an audit log. `agenttaint-verify` does the same without the rest
     /// of the gateway.
     Verify {
@@ -154,6 +163,75 @@ struct Session {
     /// Session id; random unless given.
     #[arg(long)]
     session: Option<String>,
+    /// The agent's capability, as `capability issue` or `delegate` printed it.
+    /// It names the session, so `--session` has to be given too.
+    #[arg(long, requires = "session")]
+    capability: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum CapabilityAction {
+    /// Create the issuer's keys, `issuer.key` and `issuer.pub`.
+    Init { dir: PathBuf },
+    /// Print a capability for an agent.
+    Issue {
+        /// The issuer's private key.
+        #[arg(long)]
+        key: PathBuf,
+        #[command(flatten)]
+        grant: Grant,
+    },
+    /// Print a capability that grants part of another one.
+    Delegate {
+        /// The issuer's private key.
+        #[arg(long)]
+        key: PathBuf,
+        /// The capability to take it from.
+        #[arg(long)]
+        from: PathBuf,
+        #[command(flatten)]
+        grant: Grant,
+    },
+    /// Take back a capability and everything delegated from it.
+    Revoke {
+        /// The issuer's private key.
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        config: PathBuf,
+        id: String,
+    },
+}
+
+#[derive(Args)]
+struct Grant {
+    /// The agent it is for.
+    #[arg(long)]
+    agent: String,
+    /// The session it is for.
+    #[arg(long)]
+    session: String,
+    /// `mcp_tool`, `http_request`, `shell_exec`, `file_open` or `file_write`.
+    /// Can be repeated.
+    #[arg(long = "operation", required = true, value_parser = operation)]
+    operations: Vec<OperationKind>,
+    /// Tool, address, file or folder; everything that starts with it if it ends
+    /// in `*`. Can be repeated.
+    #[arg(long = "resource", required = true)]
+    resources: Vec<String>,
+    /// Actions it is good for.
+    #[arg(long, default_value_t = 100)]
+    calls: u64,
+    /// How many capabilities can be delegated from it.
+    #[arg(long, default_value_t = 0)]
+    children: u32,
+    /// A delegated capability ends with the one it comes from at the latest.
+    #[arg(long, default_value_t = 60)]
+    minutes: u64,
+}
+
+fn operation(name: &str) -> Result<OperationKind, String> {
+    serde_json::from_value(name.into()).map_err(|_| "unknown operation".to_owned())
 }
 
 /// Other ways to act that count as part of the same session.
@@ -184,13 +262,12 @@ impl Session {
     fn open(&self) -> Result<McpFirewall, Failure> {
         let id = match &self.session {
             Some(id) => id.clone(),
-            None => {
-                let mut bytes = [0u8; 8];
-                getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-                hex::encode(bytes)
-            }
+            None => random_id()?,
         };
         let mut firewall = McpFirewall::open(&Config::load(&self.config)?, &id)?;
+        if let Some(file) = &self.capability {
+            firewall.gateway().present(read_chain(file)?);
+        }
         if let Some(task) = &self.task {
             let (source, trust) = (SourceKind::UserInstruction, Trust::Trusted);
             firewall.gateway().observe(&id, source, trust, "task", task.clone())?;
@@ -241,6 +318,7 @@ fn main() -> ExitCode {
             approver_for(&config, &key, &log_public_key, &approver)
                 .and_then(|approver| dashboard(approver, time, listen))
         }
+        Command::Capability { action } => capability(action),
         Command::Verify { log, public_key } => verify(&log, &public_key),
     };
     result.unwrap_or_else(|error| {
@@ -259,6 +337,62 @@ fn init(dir: &Path) -> Result<ExitCode, Failure> {
     std::fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&config)?))?;
     println!("Wrote {}", path.display());
     println!("Move approver.key to where only the approver can read it.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn random_id() -> Result<String, Failure> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(hex::encode(bytes))
+}
+
+fn read_chain(path: &Path) -> Result<Chain, Failure> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?)
+}
+
+fn capability(action: CapabilityAction) -> Result<ExitCode, Failure> {
+    let claims = |grant: Grant, parents: Vec<String>| -> Result<CapabilityClaims, Failure> {
+        Ok(CapabilityClaims {
+            contract_version: ContractVersion::CURRENT,
+            issuer: "operator".into(),
+            subject_agent: grant.agent,
+            session_id: grant.session,
+            operations: grant.operations,
+            resources: grant.resources.into_iter().map(ResourceScope).collect(),
+            budget: CapabilityBudget { max_calls: grant.calls, max_children: grant.children },
+            expires_at_ms: system_clock().saturating_add(grant.minutes.saturating_mul(60_000)),
+            revocation_id: random_id()?,
+            parents,
+        })
+    };
+    let chain = match action {
+        CapabilityAction::Init { dir } => {
+            generate_key_pair(&dir, "issuer")?;
+            println!("Move issuer.key to where no agent can read it.");
+            return Ok(ExitCode::SUCCESS);
+        }
+        CapabilityAction::Revoke { key, config, id } => {
+            let text = revoke(&id, &read_signing_key(&key)?)?;
+            let config = Config::load(&config)?;
+            let folder = config.capabilities.ok_or("the configuration has no capabilities")?;
+            let path = folder.revocations_dir.join(format!("{id}.revoked"));
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        CapabilityAction::Issue { key, grant } => {
+            issue(claims(grant, Vec::new())?, &read_signing_key(&key)?)?
+        }
+        CapabilityAction::Delegate { key, from, grant } => {
+            let parent = read_chain(&from)?;
+            let mut claims = claims(grant, ids(&parent))?;
+            if let Some(last) = parent.last() {
+                claims.expires_at_ms = claims.expires_at_ms.min(last.claims.expires_at_ms);
+            }
+            delegate(&parent, claims, &read_signing_key(&key)?)?
+        }
+    };
+    println!("{}", serde_json::to_string(&chain)?);
     Ok(ExitCode::SUCCESS)
 }
 

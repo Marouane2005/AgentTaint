@@ -26,6 +26,7 @@ from agenttaint_sdk import (
     Workspace,
     check_sandbox,
     egress_proxy,
+    find_program,
     guard_tool,
     mcp_http,
     proxy_command,
@@ -33,6 +34,7 @@ from agenttaint_sdk import (
     sandbox_command,
     workspace,
 )
+from agenttaint_sdk.gateway import read_log
 
 SERVER = [sys.executable, str(Path(__file__).with_name("mcp_server.py"))]
 HELD = {"to": "someone@elsewhere.example", "body": "hello"}
@@ -162,6 +164,39 @@ def test_an_unknown_decision_cannot_be_approved(setup):
             setup.approver.approve(name)
         with pytest.raises(GatewayError):
             setup.approver.describe(name)
+
+
+def test_capabilities_limit_an_agent_and_its_helper(setup):
+    program = [find_program("agenttaint-gateway"), "capability"]
+
+    def grant(name, *arguments):
+        rights = ["--session=s1", "--operation=mcp_tool", "--resource=email.*"]
+        command = [*program, *arguments, f"--key={setup.folder / 'issuer.key'}", *rights]
+        text = subprocess.run(command, capture_output=True, check=True, text=True).stdout
+        (setup.folder / name).write_text(text)
+        return setup.folder / name
+
+    subprocess.run([*program, "init", setup.folder], capture_output=True, check=True)
+    (setup.folder / "revocations").mkdir()
+    setup.change(
+        capabilities={"issuer_public_key": "issuer.pub", "revocations_dir": "revocations"},
+        allowlist=["*@corp.example"],
+    )
+    lead = grant("lead.json", "issue", "--agent=agent", "--children=1")
+    helper = grant("helper.json", "delegate", f"--from={lead}", "--agent=helper", "--calls=1")
+    mail = {"to": "dana@corp.example", "body": "hi"}
+    with Gateway(setup.config, session="s1", capability=lead) as gateway:
+        chain = json.loads(helper.read_text())
+        gateway.call_tool("email.send", mail, capability=chain)
+        assert read_log(setup.log)[-1]["payload"]["action"]["agent_id"] == "helper"
+        for tool, arguments, whose, reason in [
+            ("email.send", mail, chain, "capability-exhausted"),
+            ("http.get", {"url": "https://corp.example/"}, None, "capability-not-granted"),
+        ]:
+            with pytest.raises(Refused) as caught:
+                gateway.call_tool(tool, arguments, capability=whose)
+            assert caught.value.reason == reason
+        gateway.call_tool("email.send", mail)
 
 
 # MCP servers and listeners

@@ -91,7 +91,9 @@ impl Approver {
                     EventKind::ApprovalConsumed
                     | EventKind::ApprovalGranted
                     | EventKind::ApprovalDenied => settled = true,
-                    EventKind::InputObserved | EventKind::LogRecovered => {}
+                    EventKind::InputObserved
+                    | EventKind::CapabilityRevoked
+                    | EventKind::LogRecovered => {}
                 }
             }
         })?;

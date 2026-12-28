@@ -16,12 +16,14 @@ pub mod mcp_http;
 mod wire;
 pub mod workspace;
 
+pub use agent_os_capabilities::Chain;
 pub use approvals::{Approver, Resolution, ResolveError};
-pub use config::{Config, ConfigError, ToolConfig, WorkspaceConfig};
+pub use config::{CapabilityConfig, Config, ConfigError, ToolConfig, WorkspaceConfig};
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
 
-use agent_os_audit_log::{ApprovalError, ApprovalLedger, AuditLog, OpenError, SigningKey};
+use agent_os_audit_log::{ApprovalError, ApprovalLedger, AuditLog, OpenError, Record, SigningKey};
+use agent_os_capabilities::{CapabilityLedger, ids, is_id};
 use agent_os_contracts::{
     ActionRequest, ArgumentKind, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind,
     ObservedInput, PolicyDecision, PolicyEngine, PolicyInput, RiskTier, SourceKind, SpanId,
@@ -109,8 +111,17 @@ pub struct Components {
     pub decision_timeout: Duration,
 }
 
+/// Set when actions need a capability.
+struct Rights {
+    ledger: CapabilityLedger,
+    /// The session's own capability, for requests that present none.
+    own: Chain,
+    revocations: PathBuf,
+}
+
 pub struct Gateway {
     parts: Components,
+    rights: Option<Rights>,
     /// Every input recorded per session. The taint engine must account for
     /// all of them, which it cannot after a restart.
     observed: HashMap<String, Vec<SpanId>>,
@@ -125,7 +136,7 @@ pub fn system_clock() -> u64 {
 
 impl Gateway {
     pub fn new(parts: Components) -> Self {
-        Self { parts, observed: HashMap::new(), answers: None }
+        Self { parts, rights: None, observed: HashMap::new(), answers: None }
     }
 
     /// Builds a gateway from configuration. Fails if the policy does not load
@@ -137,11 +148,22 @@ impl Gateway {
         let taint = TaintEngine::new(&allowlist, config.max_session_bytes)?;
         let mut approvals = ApprovalLedger::new(config.approver_key()?);
         let mut observed: HashMap<String, Vec<SpanId>> = HashMap::new();
+        let mut rights = match &config.capabilities {
+            Some(capabilities) => Some(Rights {
+                ledger: CapabilityLedger::new(capabilities.issuer_key()?),
+                own: Chain::new(),
+                revocations: capabilities.revocations_dir.clone(),
+            }),
+            None => None,
+        };
         let key: SigningKey = config.log_key()?;
         let now = system_clock();
         let audit =
             AuditLog::open(&config.audit_log, key, config.checkpoint_every, now, |record| {
                 approvals.restore(record);
+                if let Some(rights) = &mut rights {
+                    rights.restore(record);
+                }
                 if record.event.kind == EventKind::InputObserved {
                     let payload: Option<serde_json::Value> =
                         serde_json::from_str(record.payload.get()).ok();
@@ -161,6 +183,7 @@ impl Gateway {
             decision_timeout: Duration::from_millis(config.decision_timeout_ms),
         });
         gateway.observed = observed;
+        gateway.rights = rights;
         gateway.answers = Some(config.approvals_dir.clone());
         Ok(gateway)
     }
@@ -198,21 +221,48 @@ impl Gateway {
         Ok(id)
     }
 
+    /// Sets the capability of requests that do not present their own.
+    pub fn present(&mut self, chain: Chain) {
+        if let Some(rights) = &mut self.rights {
+            rights.own = chain;
+        }
+    }
+
     /// Decides one action. The decision is on disk before this returns, and an
     /// action whose decision could not be recorded is not released.
     pub fn authorize(
         &mut self,
+        request: ActionRequest,
+        risk: RiskTier,
+        approval: Option<&str>,
+    ) -> Outcome {
+        let own = self.rights.as_ref().map(|r| r.own.clone()).unwrap_or_default();
+        self.authorize_under(own, request, risk, approval)
+    }
+
+    /// [`Self::authorize`] for an agent that presents a capability of its own,
+    /// such as one that was delegated to it. The action is then that agent's.
+    pub fn authorize_under(
+        &mut self,
+        chain: Chain,
         mut request: ActionRequest,
         risk: RiskTier,
         approval: Option<&str>,
     ) -> Outcome {
         let started = Instant::now();
+        let holder = self.rights.as_ref().and_then(|r| r.ledger.holder(&chain).ok());
+        if let Some(holder) = holder {
+            request.agent_id = holder.to_owned();
+        }
         let session = request.session_id.clone();
         request.observed_inputs = self.observed.get(&session).cloned().unwrap_or_default();
         let digest = request.digest();
         let policy_digest = self.parts.policy.policy_digest().to_owned();
 
-        if self.settle_denials(&digest, &session).is_err() {
+        let settled = self
+            .settle_revocations(&chain, &session)
+            .and_then(|()| self.settle_denials(&digest, &session));
+        if settled.is_err() {
             return Outcome::Blocked(PolicyDecision::fail_closed(
                 &request,
                 self.parts.audit.next_sequence(),
@@ -221,8 +271,15 @@ impl Gateway {
             ));
         }
         let denied = self.parts.approvals.is_denied(&digest, &session);
+        let now = (self.parts.clock)();
+        let right = match &self.rights {
+            Some(rights) => rights.ledger.check(&chain, &request, now).map(|()| ids(&chain)),
+            None => Ok(Vec::new()),
+        };
         // Stock clients can only repeat a call; they cannot attach a token.
         let tokens = match approval {
+            // Nobody can approve what the agent has no right to do.
+            _ if right.is_err() => Vec::new(),
             Some(token) => vec![token.to_owned()],
             None if denied => Vec::new(),
             None => self.answers(&digest, &session, "token"),
@@ -286,8 +343,16 @@ impl Gateway {
         if denied {
             decision = fail("denied-by-approver");
         }
+        if let Err(error) = &right {
+            decision = fail(error.code());
+        }
 
-        let record = DecisionRecord { decision, action: redact(request.clone()), approval: spent };
+        let record = DecisionRecord {
+            decision,
+            action: redact(request.clone()),
+            approval: spent,
+            capabilities: right.unwrap_or_default(),
+        };
         let recorded = serde_json::to_value(&record)
             .map_err(|e| AuditError(e.to_string()))
             .and_then(|payload| {
@@ -301,6 +366,9 @@ impl Gateway {
             });
         if recorded.is_err() {
             return Outcome::Blocked(fail("audit-unavailable"));
+        }
+        if let Some(rights) = &mut self.rights {
+            rights.count(&record);
         }
         let decision = record.decision;
         match decision.verdict {
@@ -322,6 +390,31 @@ impl Gateway {
         texts.map(|text| text.trim().to_owned()).collect()
     }
 
+    /// Takes over revocations of the capabilities in `chain`. They are recorded,
+    /// so removing the file does not give the right back.
+    fn settle_revocations(&mut self, chain: &Chain, session: &str) -> Result<(), AuditError> {
+        let Some(rights) = &mut self.rights else { return Ok(()) };
+        for id in ids(chain) {
+            // Anything else than an id would name a file elsewhere.
+            if rights.ledger.is_revoked(&id) || !is_id(&id) {
+                continue;
+            }
+            let file = rights.revocations.join(format!("{id}.revoked"));
+            let text = match std::fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(AuditError(format!("{}: {e}", file.display()))),
+            };
+            // One that is not signed by the issuer means nothing.
+            if rights.ledger.revoke(&id, &text) {
+                let payload = json!({ "capability": id });
+                let (kind, now) = (EventKind::CapabilityRevoked, (self.parts.clock)());
+                self.parts.audit.append(session, kind, &payload, None, now)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Takes over denials of this action. They are recorded, so a restart does
     /// not forget them.
     fn settle_denials(&mut self, digest: &str, session: &str) -> Result<(), AuditError> {
@@ -333,6 +426,33 @@ impl Gateway {
             self.parts.audit.append(session, EventKind::ApprovalDenied, &payload, id, now)?;
         }
         Ok(())
+    }
+}
+
+impl Rights {
+    /// Replays one verified audit record.
+    fn restore(&mut self, record: &Record) {
+        let payload = record.payload.get();
+        match record.event.kind {
+            EventKind::Decision => {
+                if let Ok(found) = serde_json::from_str(payload) {
+                    self.count(&found);
+                }
+            }
+            EventKind::CapabilityRevoked => {
+                let payload: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
+                if let Some(id) = payload.get("capability").and_then(|id| id.as_str()) {
+                    self.ledger.restore_revocation(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn count(&mut self, record: &DecisionRecord) {
+        if record.decision.verdict == Verdict::Allow {
+            self.ledger.record(&record.capabilities);
+        }
     }
 }
 

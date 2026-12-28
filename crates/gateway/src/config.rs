@@ -59,6 +59,21 @@ pub struct WorkspaceConfig {
     pub limits: ResourceLimits,
 }
 
+/// Makes every action need a capability token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilityConfig {
+    pub issuer_public_key: PathBuf,
+    /// Where `capability revoke` leaves revocations.
+    pub revocations_dir: PathBuf,
+}
+
+impl CapabilityConfig {
+    pub(crate) fn issuer_key(&self) -> Result<VerifyingKey, ConfigError> {
+        Ok(read_verifying_key(&self.issuer_public_key)?)
+    }
+}
+
 /// Gateway configuration, read from JSON. Unknown keys are errors, and
 /// relative paths are relative to the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +108,8 @@ pub struct Config {
     pub egress_allow_internal: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<CapabilityConfig>,
     #[serde(default = "max_session_bytes")]
     pub max_session_bytes: usize,
     #[serde(default = "decision_timeout_ms")]
@@ -141,6 +158,7 @@ impl Config {
             approvals_dir: "approvals".into(),
             egress_allow_internal: Vec::new(),
             workspace: None,
+            capabilities: None,
             max_session_bytes: max_session_bytes(),
             decision_timeout_ms: decision_timeout_ms(),
         }
@@ -165,6 +183,14 @@ impl Config {
         ] {
             *file = base.join(&*file);
         }
+        if let Some(capabilities) = &mut config.capabilities {
+            for file in [&mut capabilities.issuer_public_key, &mut capabilities.revocations_dir] {
+                *file = base.join(&*file);
+                // Without its folder, a revocation would go unnoticed.
+                std::fs::metadata(&*file)
+                    .map_err(|source| ConfigError::Io { path: file.clone(), source })?;
+            }
+        }
         if let Some(workspace) = &mut config.workspace {
             let real = |path: &Path| {
                 std::fs::canonicalize(path)
@@ -172,13 +198,17 @@ impl Config {
             };
             workspace.root = real(&base.join(&workspace.root))?;
             // Whoever may write there could forge the log or approve itself.
-            for file in [
+            let of_capabilities = config.capabilities.iter();
+            let of_capabilities =
+                of_capabilities.flat_map(|c| [&c.issuer_public_key, &c.revocations_dir]);
+            let own = [
                 path,
                 &config.audit_log,
                 &config.audit_signing_key,
                 &config.approver_public_key,
                 &config.approvals_dir,
-            ] {
+            ];
+            for file in own.into_iter().chain(of_capabilities.map(PathBuf::as_path)) {
                 let folder = file.parent().filter(|p| !p.as_os_str().is_empty());
                 let folder = real(folder.unwrap_or(Path::new(".")))?;
                 if folder.join(file.file_name().unwrap_or_default()).starts_with(&workspace.root) {

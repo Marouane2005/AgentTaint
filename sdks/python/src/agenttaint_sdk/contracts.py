@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, ClassVar, TypeVar, Union
 
-CONTRACT_VERSION = "1.1"
+CONTRACT_VERSION = "1.2"
 
 # Unsigned numbers as wide as in the Rust types.
 U8 = Annotated[int, 2**8]
@@ -140,6 +140,7 @@ class Contract:
         return {
             f.name: _write(getattr(self, f.name))
             for f in dataclasses.fields(self)  # type: ignore[arg-type]
+            if getattr(self, f.name) or not f.metadata.get("left_out_if_empty")
         }
 
 
@@ -244,6 +245,7 @@ class EventKind(str, Enum):
     APPROVAL_CONSUMED = "approval_consumed"
     APPROVAL_GRANTED = "approval_granted"
     APPROVAL_DENIED = "approval_denied"
+    CAPABILITY_REVOKED = "capability_revoked"
     LOG_RECOVERED = "log_recovered"
 
 
@@ -400,6 +402,10 @@ class DecisionRecord(Contract):
     decision: PolicyDecision
     action: ActionRequest
     approval: ApprovalClaims | None = None
+    #: Ids of the capabilities it was made under, the operator's first.
+    capabilities: tuple[str, ...] = field(
+        default=(), metadata={"optional": True, "left_out_if_empty": True}
+    )
 
 
 @dataclass(frozen=True)

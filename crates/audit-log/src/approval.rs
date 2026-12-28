@@ -70,7 +70,10 @@ impl ApprovalLedger {
                     self.record_denial(&claims);
                 }
             }
-            EventKind::ApprovalGranted | EventKind::InputObserved | EventKind::LogRecovered => {}
+            EventKind::ApprovalGranted
+            | EventKind::InputObserved
+            | EventKind::CapabilityRevoked
+            | EventKind::LogRecovered => {}
         }
     }
 

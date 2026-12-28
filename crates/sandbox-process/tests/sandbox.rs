@@ -435,6 +435,23 @@ fn the_environment_starts_empty() {
     assert_eq!(names, ["GRANTED", "PATH"]);
 }
 
+#[test]
+fn the_callers_umask_does_not_reach_the_sandbox() {
+    let fixture = Fixture::new(&["sh", "-c", "umask > umask"]);
+    let path = fixture.path("spec.json");
+    fs::write(&path, serde_json::to_string(&fixture.spec).unwrap()).unwrap();
+    let output = Command::new("sh")
+        .args(["-c", "umask 0777; exec \"$0\" run --spec \"$1\"", HELPER])
+        .arg(path)
+        .output()
+        .unwrap();
+    if !host_isolates() {
+        return assert_eq!(output.status.code(), Some(125));
+    }
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(fixture.path("rw/umask")).unwrap().trim(), "0022");
+}
+
 // ------------------------------------------------------------- fail closed
 
 #[test]

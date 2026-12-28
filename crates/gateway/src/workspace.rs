@@ -15,9 +15,10 @@ use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -123,18 +124,24 @@ impl Gateway {
 
 /// Creates the socket, readable and writable for this user only.
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    if UnixStream::connect(path).is_err() && path.exists() {
-        // Left behind by a gateway that is gone. Anything else is not ours.
-        use std::os::unix::fs::FileTypeExt;
-        if !path.symlink_metadata()?.file_type().is_socket() {
-            return Err(io::Error::new(ErrorKind::AlreadyExists, "it exists and is no socket"));
-        }
-        std::fs::remove_file(path)?;
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::new(ErrorKind::AddrInUse, "another gateway uses it"));
     }
-    let before = rustix::process::umask(Mode::XUSR | Mode::RWXG | Mode::RWXO);
-    let listener = UnixListener::bind(path);
-    rustix::process::umask(before);
-    listener
+    // A socket that nobody answers was left behind. Anything else is not ours.
+    if path.symlink_metadata().is_ok_and(|found| !found.file_type().is_socket()) {
+        return Err(io::Error::new(ErrorKind::AlreadyExists, "it exists and is no socket"));
+    }
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // Made in a private folder first, so that at no time others can connect.
+    let private = tempfile::Builder::new()
+        .prefix(".agenttaint")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(folder)?;
+    let made = private.path().join("s");
+    let listener = UnixListener::bind(&made)?;
+    std::fs::set_permissions(&made, Permissions::from_mode(0o600))?;
+    std::fs::rename(&made, path)?;
+    Ok(listener)
 }
 
 /// Sends one request to the gateway behind `socket`.

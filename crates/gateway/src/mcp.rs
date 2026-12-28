@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 const META_APPROVAL: &str = "agenttaint/approval";
 const META_LINEAGE: &str = "agenttaint/lineage";
 const META_SPAN: &str = "agenttaint/span";
+/// A capability chain, for agents that share a session.
+const META_CAPABILITY: &str = "agenttaint/capability";
 const META_DECISION: &str = "agenttaint/decision";
 
 /// Client methods that do not act on the outside world. `tools/call` and
@@ -264,7 +266,15 @@ impl McpFirewall {
             observed_inputs: Vec::new(),
         };
         let presented = meta.and_then(|m| m.get(META_APPROVAL)?.as_str());
-        match self.gateway.authorize(request, risk, presented) {
+        let outcome = match meta.and_then(|m| m.get(META_CAPABILITY)) {
+            // One that cannot be read must not fall back to the session's own.
+            Some(chain) => {
+                let chain = serde_json::from_value(chain.clone()).unwrap_or_default();
+                self.gateway.authorize_under(chain, request, risk, presented)
+            }
+            None => self.gateway.authorize(request, risk, presented),
+        };
+        match outcome {
             Outcome::Released(permit) => Ok(permit),
             refusal => Err(refusal),
         }
