@@ -19,6 +19,7 @@ fuzz_target!(|input: &[u8]| {
     round::<ApprovalClaims>(input);
     round::<AuditEvent>(input);
     round::<CapabilityToken>(input);
+    round::<CollectionStatus>(input);
     round::<DecisionRecord>(input);
     round::<ObservedInput>(input);
     round::<PolicyDecision>(input);

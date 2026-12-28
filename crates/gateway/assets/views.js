@@ -7,14 +7,6 @@ const svg = (tag, attributes) => {
   for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
   return node;
 };
-const seconds = (ms) => `${number.format(ms / 1000)} s`;
-const size = (bytes) => (bytes >= 2 ** 30 ? `${number.format(bytes / 2 ** 30)} GiB` : `${number.format(Math.round(bytes / 2 ** 20))} MiB`);
-
-function notice(node, kind, text) {
-  node.hidden = !text;
-  node.replaceChildren(...(text ? [mark(kind), el("span", {}, text)] : []));
-}
-
 /* Agents */
 
 let stopping = null;
@@ -183,18 +175,6 @@ async function recall(event) {
   } catch (error) {
     if (isCurrent()) $("known").replaceChildren(el("p", { class: "note" }, `Not available: ${error.message}.`));
   }
-}
-
-function known({ input, call: asked }) {
-  const raw = el("details", { class: "raw" }, el("summary", {}, "The request as it was recorded"), el("pre", { tabindex: 0 }, JSON.stringify(asked, null, 2)));
-  if (!input) return [el("p", { class: "note" }, "This request led to no decision."), raw];
-  const parts = Object.entries(input.provenance?.arguments ?? {}).map(([name, found]) =>
-    el("div", { class: "why" }, el("h4", {}, name, el("span", { class: "extra" }, found.label)),
-      el("ol", {}, ...found.sub_spans.map((part) => el("li", {}, mark(part.tainted ? "tainted" : part.label === "KNOWN" ? "trusted" : "read"),
-        el("span", {}, `${words(part.span.role)} `, el("code", {}, part.span.text), ` ${origin(part)}`, part.span.critical ? ", decides where it lands" : ""))))));
-  const about = facts({ Risk: input.risk, Approved: input.approval_validated ? "yes, once" : "no", "Read before": `${number.format(input.request.observed_inputs.length)} inputs` });
-  about.classList.remove("why");
-  return [about, ...(parts.length ? parts : [el("p", { class: "note" }, input.provenance ? "It had no arguments." : "Origins could not be checked.")]), raw];
 }
 
 function openMoment(sequence) {
@@ -391,28 +371,6 @@ opened.policy = loadPolicy;
 
 /* Sandbox */
 
-const decided = (id) => events.find((event) => event.kind === "decision" && event.decision_id === id);
-const commandOf = (event) => decided(event.decision_id)?.payload.action.arguments.command?.value ?? "";
-
-function ending({ exit, denied, denied_omitted: omitted }) {
-  const refused = denied.length + omitted;
-  const end = exit === 125 ? "not run" : exit === 124 ? "out of time" : exit === null || exit === 137 ? "killed" : `exit ${exit}`;
-  return refused ? `${end}, ${number.format(refused)} refused` : end;
-}
-
-function runDetails(event) {
-  const { spec, denied, denied_omitted: omitted, duration_ms: time } = event.payload;
-  const refusals = denied.map((d) => el("li", {}, mark("BLOCK"), el("span", {}, `${d.program ?? "a program"} `, el("code", {}, d.call ?? "?"), ` ${d.path ?? d.address ?? ""} ${d.error ?? ""}`)));
-  if (omitted) refusals.push(el("li", {}, mark("BLOCK"), el("span", {}, `${number.format(omitted)} more`)));
-  return [
-    el("pre", { class: "value" }, commandOf(event) || "The command is no longer shown here."),
-    refusals.length ? el("div", { class: "why" }, el("h4", {}, "Refused"), el("ol", {}, ...refusals)) : null,
-    facts({ Agent: spec.agent_id, Session: event.session, Time: seconds(time), Writable: spec.writable_paths.join("\n"), "Read only": spec.read_only_paths.join("\n"), Network: networkOf(spec.network), Decision: event.decision_id, Event: event.sequence }),
-  ];
-}
-
-const networkOf = (network) => (network === "deny_all" ? "none" : `only the proxy at ${network.proxy_only.address}`);
-
 async function showSandbox() {
   showRuns();
   $("sandbox-status").textContent = "Asking the sandbox.";
@@ -446,7 +404,6 @@ async function showSandbox() {
 
 function fill(id, found) {
   $(id).replaceChildren(...found.slice(-100).reverse().map((event) => row(event, false)));
-  for (const node of $(id).children) node.hidden = false;
   $(id).hidden = !found.length;
   $(`${id}-empty`).hidden = found.length > 0;
 }
@@ -487,7 +444,7 @@ async function showPeople() {
       const canChange = may("manage_people") && !isOperator;
       const pick = hasAccount ? el("span", {}, `${role}, by group`) : canChange && known.links ? el("select", { "aria-label": `Role of ${name}`, onchange: () => changeRole(name, pick.value) }, ...choice(role)) : el("span", {}, role);
       return el("div", { class: "person" }, el("b", {}, name), pick,
-        canChange ? el("button", { class: "act", "aria-label": `${hasAccount ? "Sign out" : "Remove"} ${name}`, onclick: () => changeRole(name, null, hasAccount) }, hasAccount ? "Sign out" : "Remove") : el("span", { class: "note" }, isOperator ? "has the key" : ""));
+        canChange ? el("button", { class: "act", "aria-label": `${hasAccount ? "Sign out" : "Remove"} ${name}`, onclick: () => changeRole(name, null, {}, hasAccount) }, hasAccount ? "Sign out" : "Remove") : el("span", { class: "note" }, isOperator ? "has the key" : ""));
     }));
   }
   const rights = Object.keys(RIGHTS);
@@ -498,45 +455,9 @@ async function showPeople() {
         ...known.roles.map(({ may: allowed }) => el("td", {}, allowed.includes(right) ? mark("ALLOW") : "", el("span", { class: "unseen" }, allowed.includes(right) ? "yes" : "no")))))));
 }
 
-async function changeRole(name, role, hasAccount) {
-  $("invitation").hidden = true;
-  try {
-    const { token } = await call("/api/people", { name, role });
-    notice($("people-status"), role ? "ALLOW" : "read", role ? `${name} is ${role} now. Earlier links no longer work.` : hasAccount ? `${name} is signed out. To keep them out, change their groups at the identity provider.` : `${name} has no role any more, and is signed out.`);
-    if (token) {
-      $("link").value = `${location.origin}/?token=${token}`;
-      document.querySelector("#invitation label").textContent = `Link for ${name}`;
-      $("copy").textContent = "Copy";
-      $("invitation").hidden = false;
-    }
-    $("add").reset();
-  } catch (error) {
-    notice($("people-status"), "BLOCK", `Nothing was changed: ${error.message}.`);
-  }
-  document.activeElement?.blur();
-  await showPeople();
-}
-
 $("add").addEventListener("submit", (event) => {
   event.preventDefault();
   changeRole($("name").value, $("role").value);
-});
-$("sign-out").addEventListener("click", async () => {
-  try {
-    await call("/api/sign-out", {});
-    location.assign("/");
-  } catch (error) {
-    notice($("people-status"), "BLOCK", `Signing out was not recorded: ${error.message}.`);
-  }
-});
-$("copy").addEventListener("click", async () => {
-  $("link").select();
-  try {
-    await navigator.clipboard.writeText($("link").value);
-    $("copy").textContent = "Copied";
-  } catch {
-    $("copy").textContent = "Press Ctrl+C";
-  }
 });
 opened.people = showPeople;
 changed.people = showPeople;

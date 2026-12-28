@@ -9,6 +9,7 @@
 #![cfg(unix)]
 
 use agent_os_audit_log::{LogReader, VerifyError, VerifyingKey};
+use agent_os_contracts::{CollectionAlarm, CollectionStatus, ContractVersion};
 use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
 use std::fs::{DirBuilder, File, OpenOptions};
@@ -177,6 +178,42 @@ impl Copy {
         std::fs::rename(self.incoming.join(CHECKPOINTS), self.folder.join(CHECKPOINTS))?;
         File::open(&self.folder)?.sync_all()?;
         Ok(Received { events: report.events, new })
+    }
+
+    /// Stores next to the copy how a transfer at `now_ms` ended, for whoever
+    /// reads the copy. The first alarm stays until somebody removes the file.
+    pub fn note(
+        &self,
+        result: &Result<Received, CollectError>,
+        now_ms: u64,
+    ) -> Result<(), CollectError> {
+        let path = self.folder.join(CollectionStatus::FILE);
+        let alarm = |error: String| CollectionAlarm { at_ms: now_ms, error };
+        let (contact, earlier) = match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<CollectionStatus>(&text) {
+                Ok(status) => (status.contact_at_ms, status.alarm),
+                // It may have held an alarm.
+                Err(e) => (None, Some(alarm(format!("the earlier status is not readable: {e}")))),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => (None, None),
+            Err(e) => return Err(e.into()),
+        };
+        let new = match result {
+            Err(error @ (CollectError::Tampered(_) | CollectError::Damaged(_))) => {
+                Some(alarm(error.to_string()))
+            }
+            _ => None,
+        };
+        let status = CollectionStatus {
+            contract_version: ContractVersion::CURRENT,
+            tried_at_ms: now_ms,
+            contact_at_ms: if result.is_ok() { Some(now_ms) } else { contact },
+            error: result.as_ref().err().map(ToString::to_string),
+            alarm: earlier.or(new),
+        };
+        let temporary = self.incoming.join(CollectionStatus::FILE);
+        write(&temporary, &serde_json::to_string(&status).map_err(io::Error::from)?)?;
+        Ok(std::fs::rename(&temporary, &path)?)
     }
 
     /// Runs `command`, which has to end up in [`send`], and adds what it writes.

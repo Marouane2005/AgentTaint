@@ -558,7 +558,7 @@ fn hostile_names_reach_the_page_as_data_only() {
     // The page is the same whatever is in the log, and its script has no way to
     // turn text into markup.
     assert!(!page.get("/").contains("onerror"));
-    let script = page.get("/dashboard.js") + &page.get("/views.js");
+    let script = ["/shared.js", "/dashboard.js", "/views.js"].map(|path| page.get(path)).concat();
     for sink in [
         "innerHTML",
         "outerHTML",
@@ -624,7 +624,7 @@ fn long_logs_arrive_in_parts() {
 #[test]
 fn every_built_in_rule_has_words() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = std::fs::read_to_string(root.join("assets/dashboard.js")).unwrap();
+    let script = std::fs::read_to_string(root.join("assets/shared.js")).unwrap();
     let policy = root.join("../policy-engine/policy/agenttaint.cedar");
     let policy = std::fs::read_to_string(policy).unwrap();
     let rules: Vec<&str> =

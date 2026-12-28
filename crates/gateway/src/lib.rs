@@ -6,11 +6,14 @@
 //! its answer. An action can only be carried out with a [`Permit`], and a
 //! `Permit` only exists once the decision behind it is durably recorded.
 
+mod access;
 pub mod agents;
 mod approvals;
+mod collected;
 mod config;
 pub mod dashboard;
 pub mod egress;
+pub mod fleet;
 mod http;
 pub mod interceptors;
 mod mcp;
@@ -548,6 +551,9 @@ impl Gateway {
             action: redact(request.clone()),
             approval: spent,
             capabilities: right.unwrap_or_default(),
+            decided_in_us: self.world.ask(None, || {
+                Some(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX))
+            }),
         };
         let decided_at = self.now();
         let recorded = serde_json::to_value(&record)

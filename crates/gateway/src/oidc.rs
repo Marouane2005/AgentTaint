@@ -6,7 +6,7 @@
 
 use crate::config::{SignInConfig, is_private};
 use crate::mcp_http::Upstream;
-use crate::{Role, dashboard::secret};
+use crate::{Role, access::secret};
 use agent_os_contracts::sha256_hex;
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::signature::{
@@ -17,6 +17,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -55,14 +56,18 @@ pub(crate) struct Account {
     pub name: String,
     pub sha256: String,
     pub subject: String,
-    /// Those of the person's groups that have a role.
+    /// Those of the person's groups that count here.
     pub groups: Vec<String>,
-    pub role: Option<Role>,
+    /// What these groups give, or why it is not enough to get in.
+    pub role: Result<Role, Reason>,
+    pub tenants: BTreeSet<String>,
 }
 
 pub(crate) struct Provider {
     pub config: SignInConfig,
     client_secret: Option<String>,
+    /// What each group sees of a fleet. None on the page of a single gateway.
+    tenants: Option<BTreeMap<String, BTreeSet<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -83,9 +88,17 @@ fn read_secret(path: &Path) -> io::Result<String> {
 }
 
 impl Provider {
-    pub fn new(config: &SignInConfig) -> io::Result<Self> {
+    pub fn new(config: SignInConfig) -> io::Result<Self> {
         let client_secret = config.client_secret_file.as_deref().map(read_secret).transpose()?;
-        Ok(Self { config: config.clone(), client_secret })
+        Ok(Self { config, client_secret, tenants: None })
+    }
+
+    /// Nobody gets in without a group that sees one of the tenants, either.
+    pub fn for_fleet(
+        config: SignInConfig,
+        tenants: BTreeMap<String, BTreeSet<String>>,
+    ) -> io::Result<Self> {
+        Ok(Self { tenants: Some(tenants), ..Self::new(config)? })
     }
 
     /// Where to send the browser, and what to remember until it is back at
@@ -177,10 +190,18 @@ impl Provider {
             Some(Value::String(group)) => vec![group.as_str()],
             _ => Vec::new(),
         };
-        let mapped = groups.iter().filter_map(|g| self.config.roles.get_key_value(*g));
-        let (groups, roles): (Vec<_>, Vec<_>) = mapped.map(|(g, role)| (g.clone(), *role)).unzip();
         // Nobody has two roles: the first in the order of `Role::ALL` counts.
-        Ok(Account { name, sha256, subject, groups, role: roles.into_iter().min() })
+        let role = groups.iter().filter_map(|g| self.config.roles.get(*g)).min();
+        let mut role = role.copied().ok_or("no-role");
+        let sees = |group: &str| self.tenants.as_ref()?.get(group);
+        let tenants: BTreeSet<_> =
+            groups.iter().filter_map(|g| sees(g)).flatten().cloned().collect();
+        if self.tenants.is_some() && tenants.is_empty() {
+            role = role.and(Err("no-tenant"));
+        }
+        let counts = |g: &&str| self.config.roles.contains_key(*g) || sees(g).is_some();
+        let groups = groups.into_iter().filter(counts).map(str::to_owned).collect();
+        Ok(Account { name, sha256, subject, groups, role, tenants })
     }
 }
 

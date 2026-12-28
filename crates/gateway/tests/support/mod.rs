@@ -1,6 +1,7 @@
 //! Shared by the gateway's integration tests.
 #![allow(dead_code)]
 
+pub mod browser;
 pub mod corpus;
 pub mod net;
 pub mod office;
@@ -159,21 +160,23 @@ pub fn mail(to: &str) -> ActionRequest {
     }
 }
 
-/// The sandbox program. It belongs to another crate, so it is built on demand.
+/// The sandbox program.
 pub fn sandbox_program() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let build = || {
-        let folder = Path::new(gateway_program()).parent().unwrap();
-        let mut cargo = std::process::Command::new(std::env::var("CARGO").unwrap());
-        cargo.args(["build", "--quiet", "--locked", "-p", "agent-os-sandbox-process", "--bins"]);
-        cargo.arg("--target-dir").arg(folder.parent().unwrap());
-        if folder.ends_with("release") {
-            cargo.arg("--release");
-        }
-        assert!(cargo.current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-        folder.join("agenttaint-sandbox")
-    };
-    BUILT.get_or_init(build).clone()
+    BUILT.get_or_init(|| build("agent-os-sandbox-process", "agenttaint-sandbox")).clone()
+}
+
+/// A program of another crate, which is built on demand.
+pub fn build(package: &str, program: &str) -> PathBuf {
+    let folder = Path::new(gateway_program()).parent().unwrap();
+    let mut cargo = std::process::Command::new(std::env::var("CARGO").unwrap());
+    cargo.args(["build", "--quiet", "--locked", "-p", package, "--bins"]);
+    cargo.arg("--target-dir").arg(folder.parent().unwrap());
+    if folder.ends_with("release") {
+        cargo.arg("--release");
+    }
+    assert!(cargo.current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
+    folder.join(program)
 }
 
 /// `env!` is not there for the example that shares this folder.

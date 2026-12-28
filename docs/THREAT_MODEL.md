@@ -1,6 +1,6 @@
 # Threat model
 
-Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is the local dashboard.
+Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is the local dashboard, and the fleet page for many gateways.
 
 ## Assets
 
@@ -76,7 +76,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. With `recording` configured, a replay reproduces the log byte by byte. | `policy-engine` and `gateway`: `invariant_12_*`; the gateway replays every case of the corpus |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
-| 15 | **Control-plane accountability** | Everybody signs in with a link of their own or at the identity provider, and can do only what their role allows. An ID token counts if a published key signed it with an accepted algorithm, for this client, this attempt and this time; anything else is refused. Sign-ins, failed ones, sign-outs, refusals, role changes, approvals, denials, stops, saved policies, simulations, replays and exports are written to the approver's own signed log, under the person's name, before they take effect. Roles come only from that log; if it was changed, nobody but the operator can act. Whoever holds the approver's key can sign under any name. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
+| 15 | **Control-plane accountability** | Everybody signs in with a link of their own or at the identity provider, and can do only what their role allows. An ID token counts if a published key signed it with an accepted algorithm, for this client, this attempt and this time; anything else is refused. Sign-ins, failed ones, sign-outs, refusals, role changes, approvals, denials, stops, saved policies, simulations, replays and exports are written to the approver's own signed log, under the person's name, before they take effect. Roles come only from that log; if it was changed, nobody but the operator can act. The fleet page does the same with a key, roles and a log of its own. There, everybody but the operator sees only the tenants they or their groups were given, and if that log was changed, nobody but the operator gets in. Whoever holds the approver's key can sign under any name. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
 
 A timeout (2) is measured after the work is done: a slow decision is refused, not interrupted.
@@ -129,11 +129,18 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 
 **Signing in**
 
-- Groups are read when somebody signs in. Who loses a group keeps the role until the session ends, or an admin ends it.
+- Groups are read when somebody signs in. Who loses a group keeps the role, and on the fleet page the tenants, until the session ends, or an admin ends it.
 - The session cookie has no `Secure` attribute, because the page is served over plain HTTP on this machine. Whoever can read this machine's traffic or the browser's files can take over a session.
 - Of failures that any web page can cause, such as a return from the provider that nobody asked for, 10 per minute are recorded. All are refused.
-- With `links` turned off, nobody can act on the page once the approver's log was changed. The command line still can, with the key.
+- With `links` turned off, nobody can act on the dashboard, or get into the fleet page, once the log that has the roles was changed. The command line still can, with the key.
 - Groups that the provider leaves out of the ID token, as some do for people in very many, give no role.
+
+**Fleet page**
+
+- Tenants are kept apart by the page, not by files: whoever can read the collector's store or the memory of the process sees all of them. A log listed under the wrong tenant is shown to that tenant.
+- The collector's `status.json` is not signed. Whoever can write to the store can hide an alarm or make a contact look recent, but cannot change an event unnoticed.
+- What the page shows is as old as the last transfer.
+- A person has one role for all their tenants. Whoever is an admin through one group is an admin of every tenant that their other groups see.
 
 **Availability**
 

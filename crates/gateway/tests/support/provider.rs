@@ -2,16 +2,16 @@
 //! protocol, and signs whatever a test wants it to.
 #![allow(dead_code)]
 
-use super::net::body;
+use super::net::{body, header, send, status, with_length};
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::{Url, form_urlencoded};
@@ -209,4 +209,71 @@ fn redeem(request: &str, issuer: &str, conduct: &mut Conduct) -> Option<Value> {
     let access = format!("access-{}", conduct.secrets.len());
     conduct.secrets.extend([token.clone(), access.clone()]);
     Some(json!({"id_token": token, "access_token": access, "token_type": "Bearer"}))
+}
+
+/// Keeps cookies as a browser does.
+pub struct Browser {
+    pub address: SocketAddr,
+    pub cookies: BTreeMap<String, String>,
+    /// Where the page gets its state from.
+    pub home: &'static str,
+}
+
+impl Browser {
+    pub fn new(address: SocketAddr, home: &'static str) -> Self {
+        Self { address, cookies: BTreeMap::new(), home }
+    }
+
+    fn head(&self) -> String {
+        let cookies: Vec<_> = self.cookies.iter().map(|(n, v)| format!("{n}={v}")).collect();
+        format!("Host: {}\r\nCookie: {}\r\n", self.address, cookies.join("; "))
+    }
+
+    pub fn get(&mut self, path: &str) -> String {
+        let answer = send(self.address, &format!("GET {path} HTTP/1.1\r\n{}\r\n", self.head()));
+        for line in answer.lines().take_while(|line| !line.is_empty()) {
+            let Some(cookie) = line.strip_prefix("set-cookie: ") else { continue };
+            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
+            assert!(cookie.contains("; HttpOnly; SameSite="), "{cookie}");
+            match cookie.contains("Max-Age=0") {
+                true => _ = self.cookies.remove(name),
+                false => _ = self.cookies.insert(name.into(), value.into()),
+            }
+        }
+        answer
+    }
+
+    /// Goes to the provider and stops before it comes back; returns with what.
+    pub fn go(&mut self) -> String {
+        let answer = self.get("/sso/start");
+        assert_eq!(status(&answer), 303, "{answer}");
+        let to = Url::parse(header(&answer, "location").unwrap()).unwrap();
+        let there = to.socket_addrs(|| None).unwrap().into_iter().find(|a| a.is_ipv4()).unwrap();
+        let target = &to[url::Position::BeforePath..];
+        let answer = send(there, &format!("GET {target} HTTP/1.1\r\nHost: {there}\r\n\r\n"));
+        let back = answer.lines().find_map(|l| l.strip_prefix("Location: ")).unwrap();
+        back.strip_prefix(&format!("http://{}", self.address)).unwrap().to_owned()
+    }
+
+    pub fn sign_in(&mut self) -> String {
+        let back = self.go();
+        self.get(&back)
+    }
+
+    pub fn state(&mut self) -> Value {
+        let answer = self.get(self.home);
+        assert_eq!(status(&answer), 200, "{answer}");
+        serde_json::from_str(body(&answer)).unwrap()
+    }
+
+    pub fn post(&self, path: &str, headers: &str, content: &Value) -> u16 {
+        let head = format!("POST {path} HTTP/1.1\r\n{}{headers}", self.head());
+        status(&send(self.address, &with_length(&head, &content.to_string())))
+    }
+
+    pub fn call(&mut self, path: &str, content: &Value) -> u16 {
+        let csrf = self.state()["csrf"].as_str().unwrap().to_owned();
+        let own = format!("Origin: http://{}\r\nX-CSRF-Token: {csrf}\r\n", self.address);
+        self.post(path, &own, content)
+    }
 }

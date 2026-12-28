@@ -17,8 +17,9 @@ use agent_os_gateway::{AgentsConfig, Chain, Config, HttpRequest, McpFirewall, Si
 use agent_os_policy_engine::Preset;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use support::browser::{Running, chrome, look};
 use support::office::Office;
 use support::provider::{CLIENT, Provider, SECRET};
 use support::*;
@@ -120,33 +121,9 @@ fn work(office: &Office, session: &str, was_careful: bool) {
     *firewall.lock().unwrap() = balanced().firewall();
 }
 
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn found(program: &str) -> bool {
-    Command::new(program).arg("--version").output().is_ok_and(|done| done.status.success())
-}
-
 #[test]
 fn the_page_works_on_phone_and_desktop() {
-    let mut node = Command::new("node");
-    node.args(["-e", "process.exit(globalThis.WebSocket ? 0 : 1)"]);
-    let has_node = node.status().is_ok_and(|status| status.success());
-    let named = std::env::var("CHROME").ok();
-    let names = ["google-chrome", "chromium", "chromium-browser"].map(str::to_owned);
-    let chrome = named.into_iter().chain(names).find(|name| found(name));
-    let (true, Some(chrome)) = (has_node, chrome) else {
-        assert!(std::env::var_os("AGENTTAINT_BROWSER").is_none(), "no Node.js 22 or no Chrome");
-        eprintln!("skipped: needs Node.js 22 and Chrome");
-        return;
-    };
-
+    let Some(chrome) = chrome() else { return };
     let provider = Provider::start();
     provider.is("1", "lee", json!(["/ops"]));
     let office = office(&provider);
@@ -161,12 +138,7 @@ fn the_page_works_on_phone_and_desktop() {
     let mut url = String::new();
     BufReader::new(dashboard.0.stdout.take().unwrap()).read_line(&mut url).unwrap();
 
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/page.mjs");
-    let mut look = Command::new("node");
-    look.args([script, &chrome, url.trim()]).args(std::env::var_os("AGENTTAINT_SCREENSHOTS"));
-    let looked = look.output().unwrap();
-    let said = String::from_utf8_lossy(&looked.stdout);
-    assert!(looked.status.success(), "{said}{}", String::from_utf8_lossy(&looked.stderr));
+    look(&chrome, "page.mjs", url.trim());
 
     // What was done on the page is on record, under the name of who did it.
     let saved = std::fs::read_to_string(office.setup.path("team.policy")).unwrap();

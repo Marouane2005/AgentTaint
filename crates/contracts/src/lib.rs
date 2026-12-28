@@ -25,7 +25,9 @@ pub use capability::{
 };
 pub use decision::{Evidence, PolicyDecision, PolicyInput, Verdict};
 pub use digest::{canonical_json, sha256_hex};
-pub use event::{AuditEvent, DecisionRecord, EventKind, GENESIS_HASH};
+pub use event::{
+    AuditEvent, CollectionAlarm, CollectionStatus, DecisionRecord, EventKind, GENESIS_HASH,
+};
 pub use provenance::{
     AgentMessage, ArgumentSpan, EvidenceKind, ObservedInput, Provenance, ProvenanceReport,
     SourceKind, SpanId, SpanRole, SubSpan, TaintLabel, Trust,

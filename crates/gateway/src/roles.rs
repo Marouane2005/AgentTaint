@@ -8,7 +8,7 @@ use agent_os_audit_log::Record;
 use agent_os_capabilities::is_id;
 use agent_os_contracts::EventKind;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +64,9 @@ pub(crate) struct RoleChange {
     /// Digest of the account whose groups gave the role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_sha256: Option<String>,
+    /// What they see of a fleet. Without any, nothing.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tenants: BTreeSet<String>,
 }
 
 /// Records role changes that follow from somebody's groups. Nobody can have
@@ -77,10 +80,11 @@ pub(crate) struct Member {
     /// Changes with every change of the role, which ends all sessions.
     pub token_sha256: String,
     pub account_sha256: Option<String>,
+    pub tenants: BTreeSet<String>,
 }
 
 /// Everybody with a role, as the approver's log has it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct People(BTreeMap<String, Member>);
 
 impl People {
@@ -91,16 +95,23 @@ impl People {
         }
         // One that cannot be read must not leave an old role in force.
         match serde_json::from_str::<RoleChange>(record.payload.get()) {
-            Ok(RoleChange { name, role: Some(role), token_sha256, account_sha256, .. }) => {
-                self.0.insert(name, Member { role, token_sha256, account_sha256 });
+            Ok(RoleChange {
+                name,
+                role: Some(role),
+                token_sha256,
+                account_sha256,
+                tenants,
+                ..
+            }) => {
+                self.0.insert(name, Member { role, token_sha256, account_sha256, tenants });
             }
             Ok(RoleChange { name, role: None, .. }) => _ = self.0.remove(&name),
             Err(_) => self.0.clear(),
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Member)> {
-        self.0.iter()
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Member)> {
+        self.0.iter().map(|(name, member)| (name.as_str(), member))
     }
 
     pub fn get(&self, name: &str) -> Option<&Member> {
@@ -120,6 +131,9 @@ pub(crate) struct Person {
     /// Records under this person's name.
     pub approver: Approver,
     pub role: Role,
+    pub tenants: BTreeSet<String>,
+    /// Whether the role comes from groups at the identity provider.
+    pub has_account: bool,
     /// Holds the approver's key, so no role can be taken from them.
     pub is_operator: bool,
 }
@@ -127,5 +141,9 @@ pub(crate) struct Person {
 impl Person {
     pub fn may(&self, right: Right) -> bool {
         self.role.rights().contains(&right)
+    }
+
+    pub fn sees(&self, tenant: &str) -> bool {
+        self.is_operator || self.tenants.contains(tenant)
     }
 }

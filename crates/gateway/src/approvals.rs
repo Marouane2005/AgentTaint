@@ -76,6 +76,13 @@ impl Approver {
         }
     }
 
+    /// Somebody who answers nothing, and only records what is done, in
+    /// `control.log` in `folder`.
+    pub(crate) fn recording(key: SigningKey, name: &str, folder: &Path) -> Self {
+        let (log, log_key) = (folder.join("control.log"), key.verifying_key());
+        Self { key, name: name.to_owned(), log, log_key, folder: folder.to_owned() }
+    }
+
     /// The same, on behalf of somebody else.
     pub(crate) fn named(&self, name: &str) -> Self {
         Self { name: name.to_owned(), ..self.clone() }

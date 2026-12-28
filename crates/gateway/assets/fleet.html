@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AgentTaint Fleet</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/fleet.css">
+<script src="/shared.js" defer></script>
+<script src="/fleet.js" defer></script>
+</head>
+<body class="fleet">
+<header class="bar">
+  <h1 class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3H3v18h6M15 3h6v18h-6"/><rect x="9" y="9" width="6" height="6"/></svg>
+    AgentTaint Fleet
+  </h1>
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button role="tab" id="tab-overview" aria-controls="view-overview">Overview</button>
+    <button role="tab" id="tab-search" aria-controls="view-search">Search</button>
+    <button role="tab" id="tab-access" aria-controls="view-access">Access</button>
+    <span class="marker" aria-hidden="true"></span>
+  </div>
+  <p id="chain" class="chain" role="status"></p>
+</header>
+<main>
+  <div id="filters" class="filters" role="group" aria-label="What is shown">
+    <label class="pick">Tenant <select id="tenant"></select></label>
+    <label class="pick">Gateway <select id="gateway"></select></label>
+    <div class="segments" role="group" aria-label="Time">
+      <button data-last="3600" aria-pressed="false">1 h</button>
+      <button data-last="86400" aria-pressed="true">24 h</button>
+      <button data-last="604800" aria-pressed="false">7 d</button>
+      <button data-last="2592000" aria-pressed="false">30 d</button>
+      <button data-last="" aria-pressed="false">All</button>
+    </div>
+  </div>
+  <section role="tabpanel" id="view-overview" aria-labelledby="tab-overview" hidden>
+    <h2 class="unseen">Overview</h2>
+    <div id="alerts" role="status"></div>
+    <div id="summary" hidden>
+      <div class="cells figures">
+        <div><h3>Decisions</h3><p class="figure"><b id="decisions"></b></p><p id="rate" class="note"></p></div>
+        <div><h3>Blocked</h3><p class="figure"><b id="blocked"></b></p><p id="blocked-share" class="note"></p></div>
+        <div><h3>Held</h3><p class="figure"><b id="held"></b></p><p id="waiting" class="note"></p></div>
+        <div><h3>Approved</h3><p class="figure"><b id="approved"></b></p><p id="denied" class="note"></p></div>
+        <div><h3>Time per decision</h3><p class="figure"><b id="typical"></b></p><p id="slowest" class="note"></p></div>
+      </div>
+      <figure class="timeline">
+        <div id="timeline" class="bars" aria-hidden="true"></div>
+        <figcaption>
+          <span id="from"></span>
+          <span class="legend"><span><i class="swatch"></i>allowed</span><span><i class="swatch held"></i>held</span><span><i class="swatch blocked"></i>blocked</span></span>
+          <span id="until">now</span>
+        </figcaption>
+      </figure>
+    </div>
+    <div id="tenants"></div>
+    <p id="fleet-empty" class="empty" hidden>There is no gateway that you may see.</p>
+  </section>
+  <section role="tabpanel" id="view-search" aria-labelledby="tab-search" hidden>
+    <h2 class="unseen">Search</h2>
+    <form id="find" class="find" role="search">
+      <input id="text" type="search" aria-label="Text in an event" placeholder="Recipient, address, command, tool, session or digest" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button class="act primary">Search</button>
+      <div class="segments" role="group" aria-label="Decision">
+        <button type="button" data-verdict="" aria-pressed="true">All</button>
+        <button type="button" data-verdict="ALLOW" aria-pressed="false">Allowed</button>
+        <button type="button" data-verdict="CONFIRM" aria-pressed="false">Held</button>
+        <button type="button" data-verdict="BLOCK" aria-pressed="false">Blocked</button>
+      </div>
+    </form>
+    <p id="session" class="notice" hidden></p>
+    <p id="left-out" class="notice" role="status" hidden></p>
+    <div id="found" class="stream"></div>
+    <div class="further">
+      <p id="found-status" class="note" role="status"></p>
+      <button id="further" class="act" hidden></button>
+    </div>
+  </section>
+  <section role="tabpanel" id="view-access" aria-labelledby="tab-access" hidden>
+    <div class="head">
+      <h2>Access</h2>
+      <div class="tools">
+        <p id="me" class="note"></p>
+        <button id="sign-out" class="act">Sign out</button>
+      </div>
+    </div>
+    <p id="people-status" class="notice" role="status" hidden></p>
+    <div id="invitation" class="panel invitation" hidden>
+      <label for="link"></label>
+      <div><input id="link" readonly><button id="copy" class="act">Copy</button></div>
+      <p class="note">It is shown only now. It opens the page on this machine, or through a tunnel to it, until the access changes.</p>
+    </div>
+    <div id="people" class="list"></div>
+    <form id="add" class="add" hidden>
+      <label>Name <input id="name" required maxlength="64" pattern="[A-Za-z0-9_\-]+" autocomplete="off" autocapitalize="off" spellcheck="false" title="Letters, digits, - and _"></label>
+      <label>Role <select id="role"></select></label>
+      <button class="act primary">Give access</button>
+      <fieldset><legend>Tenants</legend><div id="choices"></div></fieldset>
+    </form>
+    <div class="head second"><h2>Roles</h2></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="What each role may do"><table id="roles"></table></div>
+  </section>
+</main>
+</body>
+</html>

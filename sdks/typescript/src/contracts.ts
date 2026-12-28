@@ -6,7 +6,7 @@
  * with another major version is refused.
  */
 
-export const CONTRACT_VERSION = "1.4";
+export const CONTRACT_VERSION = "1.5";
 
 /** A message is malformed or of a version this package does not know. */
 export class ContractError extends Error {
@@ -321,6 +321,9 @@ const DecisionRecord = object("DecisionRecord", {
     const found = optional(list(text), () => [])(value, where);
     return found.length > 0 ? found : undefined;
   },
+  /** How long the gateway took, in microseconds. */
+  decided_in_us: (value, where): number | undefined =>
+    nullable(whole(64))(value, where) ?? undefined,
 });
 export type DecisionRecord = Read<typeof DecisionRecord>;
 

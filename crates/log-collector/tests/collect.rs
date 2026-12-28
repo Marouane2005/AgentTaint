@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use agent_os_audit_log::{AuditLog, SigningKey, verify_log};
-use agent_os_contracts::{AuditSink, EventKind};
+use agent_os_contracts::{AuditSink, CollectionStatus, EventKind};
 use agent_os_log_collector::{CollectError, Copy, Received, send};
 use serde_json::{Value, json};
 use std::fs;
@@ -176,6 +176,39 @@ fn a_copy_that_was_only_half_stored_still_verifies() {
     assert_eq!(machine.collect(&mut copy).unwrap(), Received { events: 10, new: 0 });
 }
 
+#[test]
+fn invariant_07_an_alarm_stays_after_the_log_was_put_right() {
+    let machine = Machine::new();
+    machine.append(4, "a");
+    let mut copy = machine.copy();
+    let mut collect = |now| {
+        let result = machine.collect(&mut copy);
+        copy.note(&result, now).unwrap();
+        let status = fs::read_to_string(machine.path("copy/status.json")).unwrap();
+        serde_json::from_str::<CollectionStatus>(&status).unwrap()
+    };
+    let status = collect(1);
+    assert_eq!((status.contact_at_ms, status.error, status.alarm), (Some(1), None, None));
+
+    let good = machine.state();
+    machine.set(&Default::default());
+    fs::remove_file(machine.path("audit.log.checkpoints")).unwrap();
+    fs::remove_file(machine.path("audit.log.head")).unwrap();
+    machine.append(9, "forged");
+    let forged = collect(2);
+    assert_eq!((forged.tried_at_ms, forged.contact_at_ms), (2, Some(1)));
+    let alarm = forged.alarm.unwrap();
+    assert_eq!((alarm.at_ms, Some(&alarm.error)), (2, forged.error.as_ref()));
+
+    machine.set(&good);
+    let again = collect(3);
+    assert_eq!((again.contact_at_ms, again.error, again.alarm), (Some(3), None, Some(alarm)));
+    fs::write(machine.path("copy/status.json"), "{").unwrap();
+    assert!(collect(4).alarm.is_some(), "an alarm could be hidden by breaking the file");
+    fs::remove_file(machine.path("copy/status.json")).unwrap();
+    assert_eq!(collect(5).alarm, None);
+}
+
 fn run(config: &Path) -> (Option<i32>, Vec<Value>) {
     let output = Command::new(PROGRAM).arg("collect").arg(config).output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
@@ -209,6 +242,7 @@ fn one_program_collects_from_many_machines() {
     let (code, lines) = run(&config);
     assert_eq!(code, Some(0), "{lines:?}");
     assert_eq!(lines[2], json!({"log": "osaka", "status": "ok", "events": 4, "new": 4}));
+    assert!(centre.path().join("logs/osaka/status.json").exists());
 
     // One is gone and one was rewritten. The third is collected all the same.
     logs["berlin"]["command"] = json!(["false"]);

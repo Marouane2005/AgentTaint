@@ -108,7 +108,8 @@ pub struct AgentsConfig {
     pub limits: Limits,
 }
 
-/// Lets people sign in to the dashboard at an OpenID Connect provider.
+/// Lets people sign in to the dashboard, or to the fleet page, at an OpenID
+/// Connect provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignInConfig {
@@ -131,6 +132,19 @@ pub struct SignInConfig {
     /// Whether links with an access token open the dashboard as well.
     #[serde(default = "yes")]
     pub links: bool,
+}
+
+impl SignInConfig {
+    /// Refuses an issuer that others could listen in on or pass for, and makes
+    /// the path relative to `base`.
+    pub(crate) fn settle(&mut self, base: &Path) -> Result<(), ConfigError> {
+        let issuer = Url::parse(&self.issuer).ok().filter(is_private);
+        if !issuer.is_some_and(|url| url.query().is_none() && url.fragment().is_none()) {
+            return Err(ConfigError::Issuer(self.issuer.clone()));
+        }
+        self.client_secret_file = self.client_secret_file.take().map(|file| base.join(file));
+        Ok(())
+    }
 }
 
 fn scopes() -> Vec<String> {
@@ -324,12 +338,7 @@ impl Config {
         }
         config.recording = config.recording.take().map(|file| base.join(file));
         if let Some(sign_in) = &mut config.sign_in {
-            let issuer = Url::parse(&sign_in.issuer).ok().filter(is_private);
-            if !issuer.is_some_and(|url| url.query().is_none() && url.fragment().is_none()) {
-                return Err(ConfigError::Issuer(sign_in.issuer.clone()));
-            }
-            let secret = sign_in.client_secret_file.take();
-            sign_in.client_secret_file = secret.map(|file| base.join(file));
+            sign_in.settle(base)?;
         }
         if let Some(capabilities) = &mut config.capabilities {
             for file in [&mut capabilities.issuer_public_key, &mut capabilities.revocations_dir] {

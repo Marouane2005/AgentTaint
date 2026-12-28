@@ -10,14 +10,12 @@ use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::mcp_http::bind;
 use agent_os_gateway::{Approver, Config, ConfigError};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
-use support::net::{body, header, send, status, with_length};
-use support::provider::{CLIENT, Provider, SECRET, Signer, now};
+use support::net::{body, header, status};
+use support::provider::{Browser, CLIENT, Provider, SECRET, Signer, now};
 use support::*;
-use url::Url;
 
 struct Site {
     setup: Setup,
@@ -61,7 +59,7 @@ impl Site {
     }
 
     fn browser(&self) -> Browser {
-        Browser { address: self.address, cookies: BTreeMap::new() }
+        Browser::new(self.address, "/api/state")
     }
 
     /// Payloads of the approver's log, which has to verify.
@@ -87,67 +85,6 @@ impl Site {
             (&json!("sign_in_failed"), &json!(reason))
         );
         last
-    }
-}
-
-/// Keeps cookies as a browser does.
-struct Browser {
-    address: SocketAddr,
-    cookies: BTreeMap<String, String>,
-}
-
-impl Browser {
-    fn head(&self) -> String {
-        let cookies: Vec<_> = self.cookies.iter().map(|(n, v)| format!("{n}={v}")).collect();
-        format!("Host: {}\r\nCookie: {}\r\n", self.address, cookies.join("; "))
-    }
-
-    fn get(&mut self, path: &str) -> String {
-        let answer = send(self.address, &format!("GET {path} HTTP/1.1\r\n{}\r\n", self.head()));
-        for line in answer.lines().take_while(|line| !line.is_empty()) {
-            let Some(cookie) = line.strip_prefix("set-cookie: ") else { continue };
-            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
-            assert!(cookie.contains("; HttpOnly; SameSite="), "{cookie}");
-            match cookie.contains("Max-Age=0") {
-                true => _ = self.cookies.remove(name),
-                false => _ = self.cookies.insert(name.into(), value.into()),
-            }
-        }
-        answer
-    }
-
-    /// Goes to the provider and stops before it comes back; returns with what.
-    fn go(&mut self) -> String {
-        let answer = self.get("/sso/start");
-        assert_eq!(status(&answer), 303, "{answer}");
-        let to = Url::parse(header(&answer, "location").unwrap()).unwrap();
-        let there = to.socket_addrs(|| None).unwrap().into_iter().find(|a| a.is_ipv4()).unwrap();
-        let target = &to[url::Position::BeforePath..];
-        let answer = send(there, &format!("GET {target} HTTP/1.1\r\nHost: {there}\r\n\r\n"));
-        let back = answer.lines().find_map(|l| l.strip_prefix("Location: ")).unwrap();
-        back.strip_prefix(&format!("http://{}", self.address)).unwrap().to_owned()
-    }
-
-    fn sign_in(&mut self) -> String {
-        let back = self.go();
-        self.get(&back)
-    }
-
-    fn state(&mut self) -> Value {
-        let answer = self.get("/api/state");
-        assert_eq!(status(&answer), 200, "{answer}");
-        serde_json::from_str(body(&answer)).unwrap()
-    }
-
-    fn post(&self, path: &str, headers: &str, content: &Value) -> u16 {
-        let head = format!("POST {path} HTTP/1.1\r\n{}{headers}", self.head());
-        status(&send(self.address, &with_length(&head, &content.to_string())))
-    }
-
-    fn call(&mut self, path: &str, content: &Value) -> u16 {
-        let csrf = self.state()["csrf"].as_str().unwrap().to_owned();
-        let own = format!("Origin: http://{}\r\nX-CSRF-Token: {csrf}\r\n", self.address);
-        self.post(path, &own, content)
     }
 }
 
@@ -260,7 +197,7 @@ fn invariant_15_only_the_browser_that_asked_gets_in_and_only_once() {
     let back = sam.go();
     let cookies = sam.cookies.clone();
     assert_eq!(status(&sam.get(&back)), 200);
-    let mut again = Browser { address: site.address, cookies };
+    let mut again = Browser { cookies, ..site.browser() };
     site.failed_with(&again.get(&back), "sign-in-expired");
     assert_eq!(status(&again.get("/api/state")), 401);
 

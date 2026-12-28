@@ -25,6 +25,8 @@ agenttaint-collector collect collector.json --every 60   # keep going
 
 Each log gets a line of JSON with the status `ok`, `failed` (not reachable or not stored) or `tampered`. After the last two the copy is as it was. A single run exits with 0, 2 or 1.
 
+`status.json` in the folder of a copy says when the last transfer worked, why the last one did not, and when a log first failed to continue its copy. That alarm stays even if the log is right again later: it was changed twice then. Look into it, and then remove the file. The [fleet dashboard](../../README.md#one-dashboard-for-many-gateways) shows all of this.
+
 The approver's `control.log` is a log like any other: give it an entry of its own, with `approver.pub`. To let the collecting machine read a log and nothing else, tie its SSH key to it in `authorized_keys`:
 
 ```text
