@@ -15,6 +15,9 @@ mod sandbox;
 mod traits;
 mod version;
 
+/// What a policy can ask about an action, as a Cedar schema.
+pub const POLICY_SCHEMA: &str = include_str!("../policy/agenttaint.cedarschema");
+
 pub use action::{ActionRequest, ArgumentKind, OperationKind, RiskTier, ToolCall, TypedArgument};
 pub use approval::ApprovalClaims;
 pub use capability::{

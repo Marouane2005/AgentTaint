@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 agent-os-contracts = { path = "crates/contracts" }
 agent-os-taint-engine = { path = "crates/taint-engine" }
+agent-os-policy-dsl = { path = "crates/policy-dsl" }
 agent-os-policy-engine = { path = "crates/policy-engine" }
 agent-os-capabilities = { path = "crates/capabilities" }
 agent-os-graphql-inspect = { path = "crates/graphql-inspect" }

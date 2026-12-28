@@ -25,6 +25,7 @@ agent-os-capabilities.workspace = true
 agent-os-contracts.workspace = true
 agent-os-graphql-inspect.workspace = true
 agent-os-kernel-bus.workspace = true
+agent-os-policy-dsl.workspace = true
 agent-os-policy-engine.workspace = true
 agent-os-scheduler.workspace = true
 agent-os-taint-engine.workspace = true
@@ -42,4 +43,5 @@ thiserror.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+cedar-policy.workspace = true
 proptest.workspace = true

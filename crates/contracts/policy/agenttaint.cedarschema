@@ -5,6 +5,11 @@ entity Operation;
 // cfg_allow_trusted_authority is on, contained exactly in a trusted source.
 type Facts = {
   tier: String,                        // LOW, MEDIUM or HIGH
+  operation: String,                   // as in the contracts, such as http_request
+  parts: Set<String>,                  // roles of the sub-spans, as in the contracts
+  parts_tainted: Set<String>,          // roles with one that is tainted, not trusted
+  parts_unverified: Set<String>,       // roles with one that is not trusted
+  destinations: Set<String>,           // domains and recipients, in lower case
   taint_available: Bool,               // every argument was analysed
   denylisted: Bool,
   blocked_destination: Bool,

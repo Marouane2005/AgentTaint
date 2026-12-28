@@ -7,8 +7,8 @@
 mod facts;
 
 use agent_os_contracts::{
-    ContractVersion, Evidence, PolicyDecision, PolicyEngine, PolicyInput, SpanRole, SubSpan,
-    Verdict, canonical_json, sha256_hex,
+    ContractVersion, Evidence, POLICY_SCHEMA, PolicyDecision, PolicyEngine, PolicyInput, SpanRole,
+    SubSpan, Verdict, canonical_json, sha256_hex,
 };
 use cedar_policy::{
     Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicyId,
@@ -18,8 +18,8 @@ use facts::Facts;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-const POLICY: &str = include_str!("../policy/agenttaint.cedar");
-const SCHEMA: &str = include_str!("../policy/agenttaint.cedarschema");
+/// The rules every gateway has.
+pub const POLICY: &str = include_str!("../policy/agenttaint.cedar");
 const DECLASSIFIED: &str = "declassify-trusted-authority";
 const MAX_EVIDENCE: usize = 64;
 const MAX_EXCERPT_CHARS: usize = 160;
@@ -79,7 +79,7 @@ pub struct CedarPolicyEngine {
 impl CedarPolicyEngine {
     pub fn new(config: PolicyConfig) -> Result<Self, PolicyLoadError> {
         let invalid = |e: &dyn std::fmt::Display| PolicyLoadError::Invalid(e.to_string());
-        let (schema, _) = Schema::from_cedarschema_str(SCHEMA).map_err(|e| invalid(&e))?;
+        let (schema, _) = Schema::from_cedarschema_str(POLICY_SCHEMA).map_err(|e| invalid(&e))?;
         let mut policies = PolicySet::new();
         let mut order = Vec::new();
         for source in [POLICY, &config.extra_policies] {
@@ -106,7 +106,8 @@ impl CedarPolicyEngine {
         if let Some(error) = validation.validation_errors().next() {
             return Err(invalid(error));
         }
-        let bundle = serde_json::to_value((&config, POLICY, SCHEMA)).map_err(|e| invalid(&e))?;
+        let bundle =
+            serde_json::to_value((&config, POLICY, POLICY_SCHEMA)).map_err(|e| invalid(&e))?;
         let entity = |text: &str| EntityUid::from_str(text).map_err(|e| invalid(&e));
         let type_name = |text: &str| EntityTypeName::from_str(text).map_err(|e| invalid(&e));
         Ok(Self {

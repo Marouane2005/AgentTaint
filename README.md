@@ -160,6 +160,19 @@ agenttaint-gateway stop --config demo/agenttaint.json --key demo/approver.key --
 
 `proxy` and `serve-mcp` take `--agents SOCKET`, so that tool calls and agents share one session.
 
+### Your own rules
+
+```sh
+cat > demo/team.policy <<'EOF'
+let partner = some destination in ["partner.example"];
+guard ask-partner when partner and not approval_validated;
+confirm ask-partner-first when partner;
+EOF
+agenttaint-policy check demo/team.policy    # then set "policy_file": "team.policy"
+```
+
+The compiler refuses a rule that would let untrusted input through without saying so. [Its README](crates/policy-dsl/README.md) has the whole language, the language server for editors and the tool that converts Cedar policies.
+
 ### Dashboard
 
 ```sh
@@ -186,7 +199,7 @@ URLs, paths, recipients and commands are logged in full because an approver has 
 | Key | Meaning |
 |---|---|
 | `policy.preset` | `strict`, `balanced` (default) or `permissive`. |
-| `policy_file` | Extra Cedar policies. They cannot lift the rule on critical parts. |
+| `policy_file` | Extra policies, in [the language for them](crates/policy-dsl) if the file ends in `.policy`, and in Cedar otherwise. They cannot lift the rule on critical parts. |
 | `allowlist` | Trusted in every session: `*@corp.example`, `https://api.example/v1/`, `/workspace/` or an exact value. |
 | `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. Tools, HTTP methods and GraphQL fields; domains and recipients. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
@@ -205,6 +218,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`contracts`](crates/contracts) | Versioned types and traits. The only crate the others share. |
 | [`taint-engine`](crates/taint-engine) | Remembers what a session read and labels each part of an argument. |
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
+| [`policy-dsl`](crates/policy-dsl) | A language for your own policies, compiled to Cedar: `agenttaint-policy`. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |

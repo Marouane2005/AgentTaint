@@ -2,6 +2,7 @@ use agent_os_audit_log::{
     KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
 };
 use agent_os_contracts::{ArgumentKind, NetworkPolicy, ResourceLimits, RiskTier, Trust};
+use agent_os_policy_dsl::compile;
 use agent_os_policy_engine::PolicyConfig;
 use agent_os_scheduler::Limits;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,8 @@ pub enum ConfigError {
     Exposed(PathBuf),
     #[error("agents can only be told apart by their capabilities, and none are configured")]
     AgentsWithoutCapabilities,
+    #[error("{0} is not valid:\n{1}")]
+    Policy(PathBuf, String),
     #[error(transparent)]
     Key(#[from] KeyError),
 }
@@ -99,7 +102,8 @@ pub struct Config {
     pub agent_id: String,
     #[serde(default)]
     pub policy: PolicyConfig,
-    /// Cedar file appended to `policy.extra_policies`.
+    /// Appended to `policy.extra_policies`. A `.policy` file is compiled first;
+    /// any other is Cedar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_file: Option<PathBuf>,
     /// Values and scopes trusted in every session: `*@corp.example`,
@@ -244,8 +248,13 @@ impl Config {
             }
         }
         if let Some(file) = config.policy_file.take() {
+            let path = base.join(file);
+            let mut policies = read(&path)?;
+            if path.extension().is_some_and(|e| e == "policy") {
+                policies = compile(&policies).map_err(|e| ConfigError::Policy(path, e))?;
+            }
             config.policy.extra_policies.push('\n');
-            config.policy.extra_policies.push_str(&read(&base.join(file))?);
+            config.policy.extra_policies.push_str(&policies);
         }
         Ok(config)
     }

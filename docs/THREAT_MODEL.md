@@ -60,8 +60,8 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | # | Invariant | Enforced by | Tested by |
 |---|---|---|---|
 | 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (3) |
-| 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. | `policy-engine`: `invariant_02_*` (3); `gateway`: `invariant_02_*` (3), `fail_closed.json` |
-| 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. | `taint-engine`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
+| 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. | `policy-engine`: `invariant_02_*` (3); `policy-dsl`: `invariant_02_*`; `gateway`: `invariant_02_*` (3), `fail_closed.json` |
+| 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. A rule in the policy language that lets one pass has to say so. | `taint-engine` and `policy-dsl`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
 | 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
 | 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks. | `gateway`: `invariant_06_*` (2) |
@@ -87,6 +87,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - Allowlisting a program for the workspace trusts it with any untainted flag or operand. In the sandbox it can still change every file of the workspace.
 - On hosts where the path selects the owner, such as code hosting sites, a trusted domain says nothing about who owns the path. Allowlist the path, not the host.
 - A tool configured with trusted results can vouch for anything it returns.
+- Extra policies in Cedar are not checked for tainted input that they let through. Those in the policy language are.
 - Risk tiers are the operator's judgement. A dangerous tool marked `low` is only checked for critical parts.
 
 **Coverage**

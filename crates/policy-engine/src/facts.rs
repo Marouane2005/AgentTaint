@@ -4,6 +4,7 @@
 use crate::{PolicyConfig, Preset};
 use agent_os_contracts::{OperationKind, PolicyInput, RiskTier, SpanRole, SubSpan, TaintLabel};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 const SENSITIVE_ROOTS: &[&str] = &["/etc", "/root", "/boot", "/dev", "/proc", "/sys"];
@@ -27,6 +28,11 @@ const SENSITIVE_COMPONENTS: &[&str] = &[
 #[derive(Debug, Serialize)]
 pub(crate) struct Facts {
     tier: &'static str,
+    operation: OperationKind,
+    parts: BTreeSet<SpanRole>,
+    parts_tainted: BTreeSet<SpanRole>,
+    parts_unverified: BTreeSet<SpanRole>,
+    destinations: BTreeSet<String>,
     taint_available: bool,
     denylisted: bool,
     blocked_destination: bool,
@@ -74,9 +80,13 @@ impl Facts {
         });
         let has_critical = any(&|p| p.span.critical);
         let critical_unverified = not_understood || any(&|p| p.span.critical && !trusted(p));
+        let roles = |test: &dyn Fn(&SubSpan) -> bool| {
+            parts.iter().filter(|p| test(p)).map(|p| p.span.role).collect()
+        };
+        let is_destination =
+            |p: &SubSpan| matches!(p.span.role, SpanRole::RegistrableDomain | SpanRole::Recipient);
         let names = |p: &SubSpan, list: &[String]| {
-            matches!(p.span.role, SpanRole::RegistrableDomain | SpanRole::Recipient)
-                && list.iter().any(|entry| entry.eq_ignore_ascii_case(&p.span.text))
+            is_destination(p) && list.iter().any(|entry| entry.eq_ignore_ascii_case(&p.span.text))
         };
         Self {
             tier: match effective_tier(input.risk, &parts) {
@@ -84,6 +94,15 @@ impl Facts {
                 RiskTier::Medium => "MEDIUM",
                 RiskTier::High => "HIGH",
             },
+            operation: input.request.operation,
+            parts: roles(&|_| true),
+            parts_tainted: roles(&|p| p.tainted && !trusted(p)),
+            parts_unverified: roles(&|p| !trusted(p)),
+            destinations: parts
+                .iter()
+                .filter(|p| is_destination(p))
+                .map(|p| p.span.text.to_ascii_lowercase())
+                .collect(),
             taint_available: report
                 .is_some_and(|r| arguments.keys().all(|name| r.arguments.contains_key(name))),
             denylisted: config.denylist_tools.iter().any(|name| match input.request.operation {
