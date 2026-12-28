@@ -91,6 +91,7 @@ AGENTTAINT_WORKSPACE=/run/user/1000/agent.sock agenttaint-sh -c "cargo test 2>&1
 
 - **Commands** run in the sandbox, with nothing but the workspace, the system's programs and what `read_only_paths` and `network` add. Programs have to be in the allowlist or the task. Chained commands, redirections, substitutions and variable assignments are each checked. A command with a here-document is always held.
 - **Files** are opened only inside `root`, and never through a symbolic link.
+- **The log** has every run: what the command was granted, how it ended and how long it took.
 - What a command prints or a file holds counts as untrusted from then on. Answers are text of at most 1 MiB.
 
 Allowlisting a program allows whatever it can do inside the sandbox. `agenttaint-sh` can stand in for `sh -c`; with `proxy --workspace SOCKET`, commands and tool calls share one session. The agent must not have access to the folder in any other way, so run it as another user or in a sandbox of its own.
@@ -132,7 +133,7 @@ agenttaint-gateway capability issue --key demo/issuer.key --agent agent --sessio
 agenttaint-gateway proxy --config demo/agenttaint.json --session s1 --capability lead.json --task "…" -- your-mcp-server
 ```
 
-Every action then needs a capability that covers it, and no approval can replace one. A helper agent gets its own with `capability delegate --from lead.json`, never for more than the original, and presents it in `_meta` as `agenttaint/capability`. Its calls are logged under its own name and count against both budgets. `capability revoke` takes a capability back, with all that came from it. The [crate's README](crates/capabilities/README.md) lists what a resource can be.
+Every action then needs a capability that covers it, and no approval can replace one. A helper agent gets its own with `capability delegate --from lead.json`, never for more than the original, and presents it in `_meta` as `agenttaint/capability`. Its calls are logged under its own name and count against both budgets. What a capability grants is logged when it is first used. `capability revoke` takes a capability back, with all that came from it. The [crate's README](crates/capabilities/README.md) lists what a resource can be.
 
 ### Several agents
 
@@ -220,7 +221,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `allowlist` | Trusted in every session: `*@corp.example`, `https://api.example/v1/`, `/workspace/` or an exact value. |
 | `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. Tools, HTTP methods and GraphQL fields; domains and recipients. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
-| `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment`, `network` and `sandbox`, the program that runs the commands. |
+| `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment`, `network`, `sandbox`, the program that runs the commands, and `denials`, to log what they were refused (with `agenttaint-sandbox-ebpf`). |
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |

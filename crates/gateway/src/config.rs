@@ -67,6 +67,10 @@ pub struct WorkspaceConfig {
     /// path.
     #[serde(default = "process_sandbox")]
     pub sandbox: PathBuf,
+    /// Logs what commands were refused. The sandbox has to know `--denials`,
+    /// as `agenttaint-sandbox-ebpf` does.
+    #[serde(default)]
+    pub denials: bool,
 }
 
 /// Makes every action need a capability token.
@@ -243,7 +247,8 @@ impl Config {
             if has_folder {
                 workspace.sandbox = real(&base.join(&workspace.sandbox))?;
             }
-            // Whoever may write there could forge the log or approve itself.
+            // Whoever may write there could forge the log, approve itself or
+            // change the rules.
             let of_capabilities = config.capabilities.iter();
             let of_capabilities =
                 of_capabilities.flat_map(|c| [&c.issuer_public_key, &c.revocations_dir]);
@@ -255,8 +260,12 @@ impl Config {
                 &config.approvals_dir,
             ];
             let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
-            let more =
-                of_capabilities.chain(issuer_key).chain(&config.recording).map(PathBuf::as_path);
+            let policy_file = config.policy_file.as_ref().map(|file| base.join(file));
+            let more = of_capabilities
+                .chain(issuer_key)
+                .chain(&config.recording)
+                .chain(&policy_file)
+                .map(PathBuf::as_path);
             // Nor may a command replace the sandbox of the next one.
             let sandbox = has_folder.then_some(workspace.sandbox.as_path());
             for file in own.into_iter().chain(more).chain(sandbox) {

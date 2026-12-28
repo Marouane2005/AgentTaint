@@ -338,6 +338,9 @@ impl Replay {
             Call::Identify { session, chain } => {
                 let _ = gateway.identify(&session, &chain);
             }
+            Call::Ran { session, decision_id, run } => {
+                let _ = gateway.record_run(&session, &decision_id, run);
+            }
         }
         if let Some((sequence, expected, found)) = lock(seen).different.take() {
             return Err(ReplayError::Different { sequence, expected, found });

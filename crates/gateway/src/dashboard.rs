@@ -105,6 +105,8 @@ impl View {
             EventKind::InputObserved
             | EventKind::CapabilityRevoked
             | EventKind::AgentSpawned
+            | EventKind::CapabilityPresented
+            | EventKind::SandboxRan
             | EventKind::SessionStopped
             | EventKind::LogRecovered => {}
         }

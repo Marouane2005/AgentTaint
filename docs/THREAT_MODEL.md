@@ -114,7 +114,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - In tiers T1 and T2, sandboxed programs share the host's kernel. A hole in it can defeat both layers. In T3 they have a kernel of their own; there, the way out is a hole in KVM or the monitor.
 - What a microVM sends back is checked against the spec, not for sense: like every sandboxed program, it can write anything it likes to the writable files.
 - Whoever can write to the parts of a microVM (kernel, image, guest programs, snapshot) decides what runs in it. Keep them where the agent cannot write.
-- The gateway runs workspace commands in the process sandbox unless `workspace.sandbox` names another. The kernel layer needs root and is started on its own; its denials go to its own file, not to the audit log.
+- The gateway runs workspace commands in the process sandbox unless `workspace.sandbox` names another. The kernel layer needs root. Its denials reach the audit log only with `workspace.denials`, and only the first 100 of each command.
 
 **Audit log**
 

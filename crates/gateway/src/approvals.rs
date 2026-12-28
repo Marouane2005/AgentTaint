@@ -95,6 +95,8 @@ impl Approver {
                     | EventKind::ApprovalDenied => settled = true,
                     EventKind::InputObserved
                     | EventKind::AgentSpawned
+                    | EventKind::CapabilityPresented
+                    | EventKind::SandboxRan
                     | EventKind::SessionStopped
                     | EventKind::CapabilityRevoked
                     | EventKind::LogRecovered => {}

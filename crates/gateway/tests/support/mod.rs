@@ -52,6 +52,7 @@ impl Setup {
                 root: "workspace".into(),
                 read_only_paths: Vec::new(),
                 environment: Vec::new(),
+                denials: false,
                 network: NetworkPolicy::DenyAll,
                 limits: ResourceLimits {
                     memory_bytes: 512 << 20,

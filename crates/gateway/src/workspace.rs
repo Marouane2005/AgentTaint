@@ -6,7 +6,7 @@
 //! or a file holds is registered before the agent sees it.
 
 use crate::mcp::summary;
-use crate::{Chain, Config, Gateway, McpFirewall, Outcome, WorkspaceConfig, explain};
+use crate::{Chain, Config, Gateway, McpFirewall, Outcome, Permit, WorkspaceConfig, explain};
 use agent_os_contracts::{
     ActionRequest, ArgumentKind, ContractVersion, OperationKind, PolicyDecision, RiskTier,
     SandboxSpec, SourceKind, Trust, TypedArgument,
@@ -14,20 +14,23 @@ use agent_os_contracts::{
 pub use agent_os_kernel_bus::{ask, bind};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Instant;
 
 /// Everything the agent reads stays in memory, so single answers are bounded.
 const MAX_CONTENT: u64 = 1 << 20;
 const MAX_CONNECTIONS: usize = 16;
+/// Refusals logged per command.
+const MAX_DENIALS: usize = 100;
 /// Exit code of `agenttaint-sandbox` when it did not run the program.
 const NOT_RUN: i32 = 125;
 
@@ -183,9 +186,7 @@ impl Workspace {
         };
         match permit.request().operation {
             OperationKind::ShellExec => {
-                // The agent that was allowed to, which a capability can name.
-                let agent = &permit.request().agent_id;
-                self.run(agent, argument("command")?, argument("working_dir")?)
+                self.run(&permit, argument("command")?, argument("working_dir")?)
             }
             OperationKind::FileOpen => self.read(argument("path")?),
             OperationKind::FileWrite => self.write(argument("path")?, argument("content")?),
@@ -200,12 +201,12 @@ impl Workspace {
         kept.map(drop).map_err(|_| "the answer is withheld: it could not be recorded".to_owned())
     }
 
-    fn run(&self, agent: &str, command: &str, working_dir: &str) -> Result<Value, String> {
-        let session_id = self.firewall()?.session_id().to_owned();
-        let spec = SandboxSpec {
+    fn run(&self, permit: &Permit, command: &str, working_dir: &str) -> Result<Value, String> {
+        let mut spec = SandboxSpec {
             contract_version: ContractVersion::CURRENT,
-            agent_id: agent.to_owned(),
-            session_id,
+            // The agent that was allowed to, which a capability can name.
+            agent_id: permit.request().agent_id.clone(),
+            session_id: permit.request().session_id.clone(),
             command: ["/bin/sh", "-c", command].map(str::to_owned).to_vec(),
             working_dir: working_dir.into(),
             environment: self.config.environment.clone(),
@@ -215,11 +216,21 @@ impl Workspace {
             limits: self.config.limits.clone(),
         };
         let failed = |e: io::Error| format!("the command was not run: {e}");
-        let mut file = tempfile::NamedTempFile::new().map_err(failed)?;
-        serde_json::to_writer(&mut file, &spec).map_err(|e| failed(e.into()))?;
-        let mut child = Command::new(&self.sandbox)
-            .args(["run", "--spec"])
-            .arg(file.path())
+        // Not in `/tmp` itself: the kernel keeps a sandbox that runs as root from
+        // opening files of others there.
+        let folder = tempfile::tempdir().map_err(failed)?;
+        let (file, denials) = (folder.path().join("spec.json"), folder.path().join("denials"));
+        let text = serde_json::to_vec(&spec).map_err(|e| failed(e.into()))?;
+        std::fs::write(&file, text).map_err(failed)?;
+        let reported =
+            File::create_new(&denials).and_then(|_| File::open(&denials)).map_err(failed)?;
+        let mut run = Command::new(&self.sandbox);
+        run.args(["run", "--spec"]).arg(&file);
+        if self.config.denials {
+            run.arg("--denials").arg(&denials);
+        }
+        let started = Instant::now();
+        let mut child = run
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -229,6 +240,22 @@ impl Workspace {
         let errors = thread::spawn(|| drain(stderr));
         let (stdout, stderr) = (drain(stdout), errors.join().unwrap_or_default());
         let code = child.wait().map_err(failed)?.code();
+        let (denied, omitted) = read_denials(reported);
+        // The decision has the command, and values may be secrets.
+        spec.command.clear();
+        spec.environment.iter_mut().for_each(|(_, value)| value.clear());
+        let ran = json!({
+            "sandbox": self.sandbox.file_name().map(|name| name.to_string_lossy()),
+            "spec": spec,
+            "exit": code,
+            "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "denied": denied,
+            "denied_omitted": omitted,
+        });
+        self.firewall()?
+            .gateway()
+            .record_run(&spec.session_id, &permit.decision().decision_id, ran)
+            .map_err(|_| "the answer is withheld: it could not be recorded".to_owned())?;
         let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
             return Err(format!("the command wrote more than {MAX_CONTENT} bytes"));
         };
@@ -287,6 +314,21 @@ pub(crate) fn refusal(decision: &PolicyDecision) -> Value {
         told.insert("explanation".into(), explain(decision).into());
     }
     json!({ "refused": told })
+}
+
+/// What the sandbox reported as refused, one JSON object per line, and how many
+/// refusals are missing from it.
+fn read_denials(file: impl Read) -> (Vec<Value>, u64) {
+    let (mut denied, mut omitted) = (Vec::new(), 0);
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let mut line: Map<String, Value> = serde_json::from_str(&line).unwrap_or_default();
+        match line.get("lost").and_then(Value::as_u64) {
+            Some(lost) => omitted += lost,
+            None if denied.len() < MAX_DENIALS => denied.extend(line.remove("denied")),
+            None => omitted += 1,
+        }
+    }
+    (denied, omitted)
 }
 
 /// What a program wrote, or `None` if that is too much. The pipe is closed then,

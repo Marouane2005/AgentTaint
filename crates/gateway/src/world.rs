@@ -20,6 +20,7 @@ pub(crate) enum Call {
     Spawn { session: String, chain: Chain, new: Spawn },
     Send { session: String, chain: Chain, to: String, text: String },
     Identify { session: String, chain: Chain },
+    Ran { session: String, decision_id: String, run: Value },
 }
 
 /// How an append to the log ended.

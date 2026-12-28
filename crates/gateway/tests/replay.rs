@@ -119,7 +119,7 @@ fn invariant_12_a_replay_reproduces_every_decision_bit_for_bit() {
     let setup = &office.setup;
     let kinds: std::collections::BTreeSet<_> =
         log(setup).iter().map(|e| e["event"]["kind"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(kinds.len(), 7, "{kinds:?}");
+    assert_eq!(kinds.len(), 8, "{kinds:?}");
     let report = setup.check_replay();
     assert!(report.decisions > 15, "{report:?}");
     for _ in 0..20 {
@@ -170,7 +170,7 @@ fn a_replay_can_go_to_any_event() {
                 .map_or(input.digest().unwrap(), str::to_owned)
         );
     }
-    let moment = replay.moment(3).unwrap();
+    let moment = replay.moment(4).unwrap();
     let to = &moment.input.unwrap().provenance.unwrap().arguments["to"];
     assert!(to.tainted && to.sub_spans.iter().any(|s| !s.source_span_ids.is_empty()));
     let beyond = events.len() as u64;

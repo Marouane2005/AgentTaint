@@ -243,6 +243,7 @@ impl Gateway {
         if let Some(swarms) = &mut self.swarms {
             swarms.record(session, &started.capability);
         }
+        self.introduce(&longer, session, now).map_err(|e| e.to_string())?;
         Ok(longer)
     }
 

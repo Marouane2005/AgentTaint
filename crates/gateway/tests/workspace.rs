@@ -123,6 +123,58 @@ fn an_allowed_program_cannot_reach_beyond_the_sandbox() {
 }
 
 #[test]
+fn invariant_14_a_run_is_logged_with_what_the_command_was_granted_and_refused() {
+    let mut setup =
+        Setup::with_workspace(Preset::Balanced, ["true", "sleep"].map(str::to_owned).into());
+    setup.config.recording = Some(setup.path("recording"));
+    let workspace = setup.config.workspace.as_mut().unwrap();
+    workspace.environment = vec![("TOKEN".into(), "hunter2".into())];
+    // Stands in for the sandbox that needs root: it reports, then runs the other.
+    let reporting = setup.path("reporting");
+    let script = format!(
+        r#"#!/bin/sh
+[ "$4" = --denials ] || exit 125
+for path in $(seq 1 101); do echo "{{\"denied\": {{\"path\": \"/$path\"}}}}"; done > "$5"
+echo '{{"lost": 7}}' >> "$5"
+exec {} "$1" "$2" "$3"
+"#,
+        sandbox().display()
+    );
+    for (denials, program) in [(false, sandbox()), (true, reporting.clone())] {
+        std::fs::write(&reporting, &script).unwrap();
+        std::fs::set_permissions(&reporting, PermissionsExt::from_mode(0o755)).unwrap();
+        setup.config.workspace.as_mut().unwrap().denials = denials;
+        let firewall = Arc::new(Mutex::new(
+            McpFirewall::open(&setup.config, &format!("s-{denials}")).unwrap(),
+        ));
+        let workspace = Workspace::new(&setup.config, Arc::clone(&firewall), program).unwrap();
+        let socket = setup.path(&format!("{denials}.sock"));
+        let listener = bind(&socket).unwrap();
+        std::thread::spawn(move || workspace.serve(&listener));
+        let answer = ask(&socket, &json!({"shell": {"command": "true"}})).unwrap();
+        if !isolated(&answer) {
+            return;
+        }
+        let log = std::fs::read_to_string(&setup.config.audit_log).unwrap();
+        assert!(!log.contains("hunter2"));
+        let events: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let [.., decision, run, _output] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!(run["event"]["kind"], "sandbox_ran");
+        assert_eq!(run["event"]["decision_id"], decision["event"]["decision_id"]);
+        let run = &run["payload"];
+        assert_eq!((&run["exit"], &run["spec"]["agent_id"]), (&json!(0), &json!("agent")));
+        assert_eq!(run["spec"]["writable_paths"], json!([setup.workspace()]));
+        assert_eq!(run["spec"]["environment"], json!([["TOKEN", ""]]));
+        let denied = run["denied"].as_array().unwrap();
+        assert_eq!(denied.len(), if denials { 100 } else { 0 });
+        assert_eq!(run["denied_omitted"], if denials { 8 } else { 0 });
+        // The next gateway needs the log to itself.
+        *firewall.lock().unwrap() = McpFirewall::open(&balanced().config, SESSION).unwrap();
+    }
+    setup.check_replay();
+}
+
+#[test]
 fn the_shell_program_behaves_like_a_shell() {
     let agent = Agent::new(&["cat", "ls"]);
     std::fs::write(agent.setup.workspace().join("notes"), "hello\n").unwrap();
@@ -255,4 +307,9 @@ fn keys_and_logs_cannot_lie_in_the_workspace() {
         std::fs::write(&path, config.to_string()).unwrap();
         assert!(matches!(Config::load(&path), Err(ConfigError::Exposed(_))), "{exposed}");
     }
+    let mut config: Value = serde_json::from_str(&text).unwrap();
+    std::fs::write(setup.path("workspace/team.policy"), "allow all;").unwrap();
+    config["policy_file"] = json!("workspace/team.policy");
+    std::fs::write(&path, config.to_string()).unwrap();
+    assert!(matches!(Config::load(&path), Err(ConfigError::Exposed(_))));
 }

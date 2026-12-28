@@ -280,6 +280,17 @@ fn invariant_13_a_fork_bomb_of_agents_is_contained() {
     assert!(reasons.iter().all(|r| ["agent-depth-limit", "agent-limit"].contains(&r.as_str())));
     let on_record = team.log().iter().filter(|e| e["event"]["kind"] == "agent_spawned").count();
     assert_eq!(on_record, 20);
+    // The log says what each of them may do: the 20, and the 2 that were given
+    // their capability by the operator.
+    let log = team.log();
+    let granted = log.iter().filter(|e| e["event"]["kind"] == "capability_presented");
+    let granted: std::collections::BTreeMap<_, _> =
+        granted.map(|e| (e["payload"]["revocation_id"].as_str().unwrap(), &e["payload"])).collect();
+    assert_eq!(granted.len(), 22);
+    for chain in &started {
+        let claims = &chain.last().unwrap().claims;
+        assert_eq!(granted[claims.revocation_id.as_str()], &json!(claims));
+    }
 
     // A restart gives no room for more, and forgets nobody.
     let Team { office, firewall, .. } = team;

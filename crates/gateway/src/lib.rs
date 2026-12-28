@@ -36,16 +36,17 @@ use agent_os_audit_log::{
 };
 use agent_os_capabilities::{CapabilityLedger, ids, is_id};
 use agent_os_contracts::{
-    ActionRequest, ArgumentKind, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind,
-    ObservedInput, PolicyDecision, PolicyEngine, PolicyInput, ProvenanceReport, RiskTier,
-    SourceKind, SpanId, TaintAnalyzer, TaintError, Trust, Verdict, canonical_json, sha256_hex,
+    ActionRequest, ArgumentKind, AuditError, AuditSink, CapabilityClaims, ContractVersion,
+    DecisionRecord, EventKind, ObservedInput, PolicyDecision, PolicyEngine, PolicyInput,
+    ProvenanceReport, RiskTier, SourceKind, SpanId, TaintAnalyzer, TaintError, Trust, Verdict,
+    canonical_json, sha256_hex,
 };
 use agent_os_policy_engine::{CedarPolicyEngine, PolicyLoadError};
 use agent_os_replay_db::{Recorder, Run};
 use agent_os_taint_engine::{InvalidAllowlistEntry, TaintEngine};
 use agents::Swarms;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -134,6 +135,8 @@ struct Rights {
     /// The session's own capability, for requests that present none.
     own: Chain,
     revocations: PathBuf,
+    /// Capabilities whose claims are in the log.
+    introduced: HashSet<String>,
 }
 
 pub struct Gateway {
@@ -167,6 +170,7 @@ impl Memory {
                 ledger: CapabilityLedger::new(issuer),
                 own: Chain::new(),
                 revocations: capabilities.revocations_dir.clone(),
+                introduced: HashSet::new(),
             });
         let swarms = config.agents.as_ref().map(Swarms::new).transpose()?;
         let approvals = ApprovalLedger::new(approver);
@@ -447,6 +451,14 @@ impl Gateway {
             Some(rights) => rights.ledger.check(&chain, &request, now).map(|()| ids(&chain)),
             None => Ok(Vec::new()),
         };
+        if right.is_ok() && self.introduce(&chain, &session, now).is_err() {
+            return Outcome::Blocked(PolicyDecision::fail_closed(
+                &request,
+                self.parts.audit.next_sequence(),
+                &policy_digest,
+                "audit-unavailable",
+            ));
+        }
         // Stock clients can only repeat a call; they cannot attach a token.
         let tokens = match approval {
             // Nobody can approve what the agent has no right to do.
@@ -606,6 +618,41 @@ impl Gateway {
         Ok(())
     }
 
+    /// Records what the capabilities in `chain` grant, each of them once. The
+    /// decisions name only their ids.
+    fn introduce(&mut self, chain: &Chain, session: &str, now: u64) -> Result<(), AuditError> {
+        for token in chain {
+            let id = &token.claims.revocation_id;
+            if self.rights.as_ref().is_none_or(|r| r.introduced.contains(id)) {
+                continue;
+            }
+            let payload = json!(token.claims);
+            self.append(session, EventKind::CapabilityPresented, &payload, None, now)?;
+            if let Some(rights) = &mut self.rights {
+                rights.introduced.insert(id.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Records how a command ran that the decision `decision_id` allowed.
+    fn record_run(
+        &mut self,
+        session: &str,
+        decision_id: &str,
+        run: Value,
+    ) -> Result<(), AuditError> {
+        self.begin(|| Call::Ran {
+            session: session.to_owned(),
+            decision_id: decision_id.to_owned(),
+            run: run.clone(),
+        });
+        let now = self.now();
+        let done = self.append(session, EventKind::SandboxRan, &run, Some(decision_id), now);
+        self.finish()?;
+        done
+    }
+
     /// Takes over denials of this action. They are recorded, so a restart does
     /// not forget them.
     fn settle_denials(&mut self, digest: &str, session: &str) -> Result<(), AuditError> {
@@ -651,6 +698,11 @@ impl Rights {
                 let payload: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
                 if let Some(id) = payload.get("capability").and_then(|id| id.as_str()) {
                     self.ledger.restore_revocation(id);
+                }
+            }
+            EventKind::CapabilityPresented => {
+                if let Ok(claims) = serde_json::from_str::<CapabilityClaims>(payload) {
+                    self.introduced.insert(claims.revocation_id);
                 }
             }
             EventKind::AgentSpawned => {
