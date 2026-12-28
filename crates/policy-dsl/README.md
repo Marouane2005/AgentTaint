@@ -42,7 +42,7 @@ Conditions are joined with `and`, `or`, `not` and brackets. `let NAME = CONDITIO
 | `operation is shell_exec` | it is this kind of action |
 | `agent is "lead"`, `target in ["deploy", "release"]` | this agent asks, or this tool, method, file or folder is asked for |
 | `registrable_domain is trusted` | the action has such parts and all are trusted. Also `present`, `tainted` and `unverified`, for every role in the audit log |
-| `some destination in [...]`, `every destination in [...]` | the domains and recipients are in the list. `every` is false if there are none |
+| `some destination in [...]`, `every destination in [...]` | the domains and recipients are in the list. A mail address counts as a recipient and as a domain. `every` is false if there are none |
 | `reaches network` | this kind of action can bring data to the sink |
 
 ## Tainted input

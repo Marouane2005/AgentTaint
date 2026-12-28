@@ -178,7 +178,7 @@ EOF
 agenttaint-policy check demo/team.policy    # then set "policy_file": "team.policy"
 ```
 
-The compiler refuses a rule that would let untrusted input through without saying so. [Its README](crates/policy-dsl/README.md) has the whole language, the language server for editors and the tool that converts Cedar policies.
+[`policies/`](policies) has ready-made ones to start from. The compiler refuses a rule that would let untrusted input through without saying so. [Its README](crates/policy-dsl/README.md) has the whole language, the language server for editors and the tool that converts Cedar policies.
 
 ### Dashboard
 
@@ -312,6 +312,7 @@ PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
 AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs
 AGENTTAINT_MICROVM=machine.json cargo test -p agent-os-sandbox-microvm   # with /dev/kvm, for the machines
 cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
+TMPDIR=/dev/shm cargo bench -p agent-os-gateway --bench tenants   # 64 tenants at once; fails if p99 is over 10 ms
 cargo +nightly fuzz run --target x86_64-unknown-linux-gnu policy fuzz/corpus/policy fuzz/seeds/policy   # one of the fuzz targets
 (cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance
 (cd sdks/typescript && npm ci && npm run check && npm test)   # TypeScript SDK and conformance

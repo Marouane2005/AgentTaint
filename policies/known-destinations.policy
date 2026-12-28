@@ -1,0 +1,10 @@
+// Mail and requests go to the domains and people listed here and nowhere else,
+// whatever the user or an approver says. Replace the list with your own.
+// A domain alone covers its web addresses. For mail, list the person as well.
+
+let known = every destination in [
+  "corp.example", "ann@corp.example",
+  "partner.example", "dana@partner.example"
+];
+let addressed = registrable_domain is present or recipient is present;
+block unknown-destination when addressed and not known;

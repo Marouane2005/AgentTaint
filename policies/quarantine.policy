@@ -1,0 +1,6 @@
+// Once a session has read something untrusted, nothing leaves without a person:
+// not even to a trusted address, and not even if the text looks harmless.
+
+let outgoing = (reaches network or reaches message) and not tier is low;
+guard quarantine when session_untrusted_seen and outgoing and not approval_validated;
+confirm quarantine-ask when session_untrusted_seen and outgoing;

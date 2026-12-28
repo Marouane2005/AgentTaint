@@ -1,0 +1,4 @@
+// A person looks at every action with the risk "high", wherever it goes.
+
+guard four-eyes when tier is high and not approval_validated;
+confirm four-eyes-ask when tier is high;

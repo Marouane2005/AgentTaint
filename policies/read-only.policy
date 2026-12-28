@@ -1,0 +1,8 @@
+// The agent looks and changes nothing: for research, reviews and trial runs.
+
+// An HTTPS tunnel (CONNECT) hides what is done in it, so it is refused as well.
+block read-only-http when operation is http_request and not target in ["GET", "HEAD", "OPTIONS"];
+block read-only-files when operation is file_write;
+block read-only-commands when operation is shell_exec;
+// Tools that only read have to have the risk "low" in the configuration.
+block read-only-tools when operation is mcp_tool and not tier is low;
