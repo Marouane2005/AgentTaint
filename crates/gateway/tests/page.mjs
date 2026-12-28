@@ -218,13 +218,37 @@ try {
   await run(`location.hash = "replay"`);
   await until(READY.replay, "the replay of an auditor");
   const auditor = session;
+  // Chrome reports the refused requests that follow as errors.
+  await send("Log.disable");
   session = operator;
   await click("#people .person:nth-child(2) button");
   await until(`!$("people").textContent.includes("sam")`, "removing somebody");
   session = auditor;
-  // Chrome reports the refused requests that follow as errors.
-  await send("Log.disable");
   await until(`$("chain").textContent.includes("Signed out")`, "signing out who was removed");
+
+  // Somebody comes in through the identity provider, which is another site.
+  const { browserContextId: fresh } = await send("Target.createBrowserContext", {}, null);
+  const { targetId: third } = await send("Target.createTarget", { url: new URL("/", address).href, browserContextId: fresh }, null);
+  ({ sessionId: session } = await send("Target.attachToTarget", { targetId: third, flatten: true }, null));
+  await send("Runtime.enable");
+  const gate = `document.readyState === "complete" && document.querySelector("a[href='/sso/start']")?.checkVisibility()`;
+  await until(gate, "the page to sign in on");
+  await look("sign-in");
+  await click("a.act");
+  await until(`typeof me === "object" && me.name.startsWith("lee-") && me.role === "approver"`, "signing in at the provider");
+  if (await run(`location.pathname + location.search + document.cookie`) !== "/") problems.push("something of the sign-in is left in the page");
+  await run(`location.hash = "people"`);
+  await until(READY.people, "the people for an account");
+  if (!(await run(`$("people").textContent.includes("approver, by group")`))) problems.push("nothing says where the role comes from");
+  await look("account");
+  const account = session;
+  session = operator;
+  await until(`$("people").textContent.includes("lee-")`, "showing the account to the operator");
+  if (await run(`$("people").querySelector(".person:nth-child(2) select")`)) problems.push("the role of an account can be chosen here");
+  if (await run(`$("people").querySelector(".person:nth-child(2) button").textContent`) !== "Sign out") problems.push("an account cannot be signed out");
+  session = account;
+  await click("#sign-out");
+  await until(gate, "signing out");
   session = operator;
 
   // Asking for several replays at once is no error.

@@ -15,6 +15,10 @@ mod http;
 pub mod interceptors;
 mod mcp;
 pub mod mcp_http;
+#[cfg(not(fuzzing))]
+mod oidc;
+#[cfg(fuzzing)]
+pub mod oidc;
 mod policies;
 pub mod replay;
 mod roles;
@@ -29,7 +33,7 @@ pub use agent_os_capabilities::Chain;
 use approvals::stop_file;
 pub use approvals::{Approver, ExportError, Resolution, ResolveError};
 pub use config::{
-    AgentsConfig, CapabilityConfig, Config, ConfigError, ToolConfig, WorkspaceConfig,
+    AgentsConfig, CapabilityConfig, Config, ConfigError, SignInConfig, ToolConfig, WorkspaceConfig,
 };
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};

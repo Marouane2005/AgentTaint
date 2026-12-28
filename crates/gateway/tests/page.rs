@@ -13,13 +13,14 @@ use agent_os_audit_log::read_verifying_key;
 use agent_os_contracts::{OperationKind, ResourceScope, SourceKind, Trust};
 use agent_os_gateway::agents::Spawn;
 use agent_os_gateway::workspace::{Workspace, ask, bind};
-use agent_os_gateway::{AgentsConfig, Chain, Config, HttpRequest, McpFirewall};
+use agent_os_gateway::{AgentsConfig, Chain, Config, HttpRequest, McpFirewall, SignInConfig};
 use agent_os_policy_engine::Preset;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use support::office::Office;
+use support::provider::{CLIENT, Provider, SECRET};
 use support::*;
 
 const GATEWAY: &str = env!("CARGO_BIN_EXE_agenttaint-gateway");
@@ -30,7 +31,7 @@ guard ask-partner when partner and not approval_validated;
 confirm ask-partner-first when partner;
 ";
 
-fn office() -> Office {
+fn office(provider: &Provider) -> Office {
     let allowlist = ["*@corp.example", "https://api.corp.example/", "cat", "ls"];
     let allowlist = allowlist.map(str::to_owned).into();
     let mut setup = Setup::with_workspace(Preset::Balanced, allowlist).recorded();
@@ -40,6 +41,12 @@ fn office() -> Office {
         issuer_key: Some(setup.path("issuer.key")),
         ..AgentsConfig::default()
     });
+    std::fs::write(setup.path("client.secret"), SECRET).unwrap();
+    let sign_in = json!({
+        "issuer": provider.issuer, "client_id": CLIENT, "client_secret_file": "client.secret",
+        "roles": {"/ops": "approver"},
+    });
+    setup.config.sign_in = Some(serde_json::from_value::<SignInConfig>(sign_in).unwrap());
     let mut office = Office::in_setup(setup);
     let written = office.setup.path("agenttaint.json");
     office.setup.config = Config::load(&written).unwrap();
@@ -140,7 +147,9 @@ fn the_page_works_on_phone_and_desktop() {
         return;
     };
 
-    let office = office();
+    let provider = Provider::start();
+    provider.is("1", "lee", json!(["/ops"]));
+    let office = office(&provider);
     work(&office, "billing-0412", false);
     work(&office, "billing-0413", true);
     let path = |name: &str| office.setup.path(name).to_str().unwrap().to_owned();
@@ -172,6 +181,8 @@ fn the_page_works_on_phone_and_desktop() {
         ("control_action", "\"action\":\"replay\""),
         ("control_action", "\"action\":\"read_recording\""),
         ("control_action", "\"action\":\"sign_in\""),
+        ("control_action", "\"subject\":\"1\""),
+        ("control_action", "\"action\":\"sign_out\""),
         ("role_changed", "\"role\":\"auditor\""),
         ("session_stopped", "dana"),
     ] {

@@ -58,13 +58,30 @@ pub(crate) struct RoleChange {
     pub name: String,
     /// Nobody without a role gets in.
     pub role: Option<Role>,
-    /// Digest of what the person signs in with.
+    /// Digest of what the person signs in with. For an account at the identity
+    /// provider, of something that nobody knows.
     pub token_sha256: String,
+    /// Digest of the account whose groups gave the role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_sha256: Option<String>,
+}
+
+/// Records role changes that follow from somebody's groups. Nobody can have
+/// this name.
+pub(crate) const PROVIDER: &str = "identity-provider";
+
+/// Somebody with a role.
+#[derive(Clone)]
+pub(crate) struct Member {
+    pub role: Role,
+    /// Changes with every change of the role, which ends all sessions.
+    pub token_sha256: String,
+    pub account_sha256: Option<String>,
 }
 
 /// Everybody with a role, as the approver's log has it.
 #[derive(Default)]
-pub(crate) struct People(BTreeMap<String, (Role, String)>);
+pub(crate) struct People(BTreeMap<String, Member>);
 
 impl People {
     /// Takes over one verified record of the approver's log.
@@ -74,22 +91,26 @@ impl People {
         }
         // One that cannot be read must not leave an old role in force.
         match serde_json::from_str::<RoleChange>(record.payload.get()) {
-            Ok(RoleChange { name, role: Some(role), token_sha256, .. }) => {
-                self.0.insert(name, (role, token_sha256));
+            Ok(RoleChange { name, role: Some(role), token_sha256, account_sha256, .. }) => {
+                self.0.insert(name, Member { role, token_sha256, account_sha256 });
             }
             Ok(RoleChange { name, role: None, .. }) => _ = self.0.remove(&name),
             Err(_) => self.0.clear(),
         }
     }
 
-    /// Name, role and token digest of everybody.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, Role, &str)> {
-        self.0.iter().map(|(name, (role, token))| (name.as_str(), *role, token.as_str()))
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Member)> {
+        self.0.iter()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Member> {
+        self.0.get(name)
     }
 
     /// Names that look alike are one name.
     pub fn can_be_called(&self, name: &str, operator: &str) -> bool {
-        let mut others = self.0.keys().map(String::as_str).filter(|n| *n != name).chain([operator]);
+        let others = self.0.keys().map(String::as_str).filter(|n| *n != name);
+        let mut others = others.chain([operator, PROVIDER]);
         is_id(name) && !others.any(|other| other.eq_ignore_ascii_case(name))
     }
 }

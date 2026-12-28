@@ -211,6 +211,35 @@ The page answers only on this machine. Somebody else reaches it through a tunnel
 
 Replays and simulations need `recording`. Everything done on the page is recorded under the person's name in `approvals/control.log`, signed with the approver's key, before it happens. So is what a role did not allow. That includes looking at a recorded event, because the recording is in clear text.
 
+#### Sign in with an identity provider
+
+People can sign in with OpenID Connect instead of a link. Register a web application at the provider with the redirect address `http://127.0.0.1:8810/sso/callback` (with your own port, if you set one), have it put the groups into the ID token, and add this to `agenttaint.json`:
+
+```json
+"sign_in": {
+  "issuer": "https://login.corp.example/realms/main",
+  "client_id": "agenttaint",
+  "client_secret_file": "client.secret",
+  "roles": { "security-leads": "admin", "on-call": "approver", "audit": "auditor" }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `issuer` | Exactly as the provider names itself. `https://` only, except for a provider on this machine. |
+| `client_id`, `client_secret_file` | From the registration. The secret is sent with HTTP Basic (`client_secret_basic`). Leave out the file for a public client; PKCE is always used. |
+| `roles` | The role that each group gives, by the exact name in the token. With several, the first in the table above counts. Without one, nobody gets in. |
+| `groups_claim` | The claim with the groups. `groups` by default. |
+| `scopes` | Asked for besides `openid`. `["profile", "email"]` by default; some providers want `groups` as well. |
+| `session_minutes` | When a session ends, whatever is done in it. 480 by default. |
+| `links` | `false` turns off all links, also the operator's. Roles then come only from the provider. |
+
+The ID token has to be signed with RS256, PS256 or ES256, by a key the provider publishes at that moment, and name its `kid`. Clocks may be a minute apart. Certificates are checked against the system's authorities.
+
+A role that comes from a group is recorded in the approver's log like any other. It is looked at again at every sign-in: a changed role ends the person's other sessions, and a lost one takes the role back. In between, a change at the provider goes unnoticed until the session ends, so choose `session_minutes` accordingly. An admin can end somebody's sessions under **People**, but only the provider can keep them out.
+
+People appear under a name such as `dana-3c728298ecf3`. Its end belongs to the account, because many providers let people choose the rest. Sign-ins, failed ones with their reason, and sign-outs are recorded, never tokens, codes or secrets. Signing out ends the session here and not the one at the provider.
+
 ### Verify the log
 
 ```sh
@@ -269,6 +298,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
+| `sign_in` | Lets people [sign in to the dashboard](#sign-in-with-an-identity-provider) at an OpenID Connect provider. |
 | `default_risk` | For tools not listed. `high` by default. |
 | `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 
@@ -325,7 +355,6 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 
 - release packages and container images, for the programs and the SDKs
 - rules of a policy enforced in the kernel, inside programs that already run; there, only the sandbox spec holds
-- signing in to the dashboard with an identity provider
 - one dashboard for several gateways or tenants; each has its own
 
 ## License

@@ -207,9 +207,11 @@ function describe(event) {
     };
   }
   if (kind === "control_action") {
-    const isRefused = payload.action === "refused";
+    const { right, reason } = payload.detail;
+    const isRefused = Boolean(right || reason);
     return {
-      type: isRefused ? "BLOCK" : "read", word: isRefused ? "Refused" : "Used", name: words(isRefused ? payload.detail.right : payload.action), gist: "", reason: `${payload.person}, ${payload.role}`,
+      type: isRefused ? "BLOCK" : "read", word: isRefused ? "Refused" : "Used", name: words(right ?? (reason ? "sign_in" : payload.action)), gist: reason ? words(reason) : "",
+      reason: [payload.person ?? "unknown", payload.role].filter(Boolean).join(", "),
       inside: [facts({ ...payload.detail, Event: event.sequence })],
     };
   }
@@ -524,7 +526,7 @@ function showChain() {
   else extra = `${number.format(chain.events)} events, checked ${age(Date.now() + clockSkew - chain.checked_at)}`;
   badge.classList.toggle("broken", Boolean(bad));
   badge.title = chain?.broken ?? "";
-  badge.replaceChildren(mark(bad ? "BLOCK" : chain?.checked_at ? "ALLOW" : "read"), el("span", {}, text), extra ? el("span", { class: "extra" }, extra) : "");
+  badge.replaceChildren(mark(bad ? "BLOCK" : chain?.checked_at ? "ALLOW" : "read"), el("span", {}, text), extra ? el("span", { class: "extra" }, extra) : isSignedOut ? el("a", { href: "/" }, "Sign in") : "");
 }
 
 let polling = null;

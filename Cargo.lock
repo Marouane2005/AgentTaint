@@ -77,6 +77,8 @@ dependencies = [
  "agent-os-replay-db",
  "agent-os-scheduler",
  "agent-os-taint-engine",
+ "aws-lc-rs",
+ "base64",
  "cedar-policy",
  "clap",
  "getrandom 0.3.4",
@@ -2508,6 +2510,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]
