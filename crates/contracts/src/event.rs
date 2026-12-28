@@ -27,6 +27,9 @@ pub enum EventKind {
     SandboxRan,
     /// The approver ended a session for good.
     SessionStopped,
+    /// Somebody did something else in the control plane, or tried to. Kept in
+    /// the approver's log.
+    ControlAction,
     /// Bytes past the signed head were discarded after an interrupted append.
     LogRecovered,
 }

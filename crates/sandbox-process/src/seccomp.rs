@@ -6,7 +6,11 @@ use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule, TargetArch, apply_filter,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+macro_rules! named {
+    ($($call:ident),* $(,)?) => { &[$((stringify!($call), $call)),*] };
+}
 
 /// What ordinary programs need: files, memory, processes and threads of their
 /// own, signals, clocks, polling and sockets.
@@ -20,7 +24,7 @@ use std::collections::BTreeMap;
 /// processor limit. `clone3` is left out because its flags cannot be
 /// inspected; the C library falls back to `clone`.
 #[rustfmt::skip]
-const ALLOWED: &[c_long] = &[
+const ALLOWED: &[(&str, c_long)] = named![
     SYS_accept, SYS_accept4, SYS_bind, SYS_brk, SYS_capget, SYS_capset, SYS_chdir, SYS_clock_getres,
     SYS_clock_gettime, SYS_clock_nanosleep, SYS_clone, SYS_close, SYS_close_range, SYS_connect,
     SYS_copy_file_range, SYS_dup, SYS_dup3, SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_pwait,
@@ -65,7 +69,7 @@ const ALLOWED: &[c_long] = &[
 /// Older forms of the calls above that only x86-64 has.
 #[cfg(target_arch = "x86_64")]
 #[rustfmt::skip]
-const ALLOWED_HERE: &[c_long] = &[
+const ALLOWED_HERE: &[(&str, c_long)] = named![
     SYS_access, SYS_alarm, SYS_arch_prctl, SYS_chmod, SYS_chown, SYS_creat, SYS_dup2,
     SYS_epoll_create, SYS_epoll_wait, SYS_eventfd, SYS_fork, SYS_futimesat, SYS_getdents,
     SYS_getpgrp, SYS_getrlimit, SYS_inotify_init, SYS_lchown, SYS_link, SYS_lstat, SYS_mkdir,
@@ -74,7 +78,7 @@ const ALLOWED_HERE: &[c_long] = &[
     SYS_unlink, SYS_utime, SYS_utimes, SYS_vfork,
 ];
 #[cfg(target_arch = "aarch64")]
-const ALLOWED_HERE: &[c_long] = &[];
+const ALLOWED_HERE: &[(&str, c_long)] = &[];
 
 #[cfg(target_arch = "x86_64")]
 const ARCHITECTURE: TargetArch = TargetArch::x86_64;
@@ -95,12 +99,18 @@ const NAMESPACES: &[c_int] = &[
 ];
 const CLONE_NEWTIME: c_int = 0x80;
 
+/// Names of the permitted calls, in order.
+pub(crate) fn allowed_calls() -> BTreeSet<&'static str> {
+    let calls = ALLOWED.iter().chain(ALLOWED_HERE);
+    calls.map(|(name, _)| name.trim_start_matches("SYS_")).collect()
+}
+
 /// Installs both filters on this thread and everything it starts.
 pub(crate) fn restrict_calls(ip_sockets: bool) -> Step<()> {
     let build = || -> Result<[BpfProgram; 2], seccompiler::BackendError> {
         // Programs treat ENOSYS as an old kernel and use another call.
         let listed = SeccompFilter::new(
-            ALLOWED.iter().chain(ALLOWED_HERE).map(|call| (*call, Vec::new())).collect(),
+            ALLOWED.iter().chain(ALLOWED_HERE).map(|(_, call)| (*call, Vec::new())).collect(),
             SeccompAction::Errno(ENOSYS as u32),
             SeccompAction::Allow,
             ARCHITECTURE,

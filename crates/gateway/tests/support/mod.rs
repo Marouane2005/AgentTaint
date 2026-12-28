@@ -14,7 +14,7 @@ use agent_os_gateway::{Components, Config, Gateway, McpFirewall, WorkspaceConfig
 use agent_os_policy_engine::{CedarPolicyEngine, Preset};
 use agent_os_taint_engine::TaintEngine;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -156,4 +156,26 @@ pub fn mail(to: &str) -> ActionRequest {
         declared_lineage: Default::default(),
         observed_inputs: Vec::new(),
     }
+}
+
+/// The sandbox program. It belongs to another crate, so it is built on demand.
+pub fn sandbox_program() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let build = || {
+        let folder = Path::new(gateway_program()).parent().unwrap();
+        let mut cargo = std::process::Command::new(std::env::var("CARGO").unwrap());
+        cargo.args(["build", "--quiet", "--locked", "-p", "agent-os-sandbox-process", "--bins"]);
+        cargo.arg("--target-dir").arg(folder.parent().unwrap());
+        if folder.ends_with("release") {
+            cargo.arg("--release");
+        }
+        assert!(cargo.current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
+        folder.join("agenttaint-sandbox")
+    };
+    BUILT.get_or_init(build).clone()
+}
+
+/// `env!` is not there for the example that shares this folder.
+pub fn gateway_program() -> &'static str {
+    option_env!("CARGO_BIN_EXE_agenttaint-gateway").unwrap_or("agenttaint-gateway")
 }

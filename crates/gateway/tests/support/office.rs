@@ -38,10 +38,20 @@ impl Office {
 
     /// A capability for `email.*`, from the operator or from another one.
     pub fn grant(&self, agent: &str, from: Option<&Chain>, more: &[&str]) -> Chain {
+        self.grant_in(SESSION, agent, from, more)
+    }
+
+    pub fn grant_in(
+        &self,
+        session: &str,
+        agent: &str,
+        from: Option<&Chain>,
+        more: &[&str],
+    ) -> Chain {
         let key = self.setup.path("issuer.key");
         let file = self.setup.path("parent.json");
         let mut arguments = vec![if from.is_some() { "delegate" } else { "issue" }];
-        arguments.extend(["--key", key.to_str().unwrap(), "--agent", agent, "--session", SESSION]);
+        arguments.extend(["--key", key.to_str().unwrap(), "--agent", agent, "--session", session]);
         arguments.extend(["--operation", "mcp_tool", "--resource", "email.*"]);
         if let Some(parent) = from {
             std::fs::write(&file, serde_json::to_string(parent).unwrap()).unwrap();
@@ -68,9 +78,4 @@ impl Office {
         let log = std::fs::read_to_string(&self.setup.config.audit_log).unwrap();
         serde_json::from_str::<Value>(log.lines().last().unwrap()).unwrap()["payload"].clone()
     }
-}
-
-/// `env!` is not there for the example that shares this folder.
-fn gateway_program() -> &'static str {
-    option_env!("CARGO_BIN_EXE_agenttaint-gateway").unwrap_or("agenttaint-gateway")
 }

@@ -19,6 +19,7 @@ mod seccomp;
 mod stage;
 
 pub use probe::{Support, probe};
+use serde::Serialize;
 pub use stage::{STAGE_ARGUMENT, stage_main};
 
 use agent_os_contracts::{
@@ -30,9 +31,10 @@ use proxy::HostRelay;
 use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::pipe::{PipeFlags, pipe_with};
 use stage::{Job, Mode};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
+use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -50,6 +52,30 @@ pub enum Ending {
     Killed,
     /// Ran into `wall_clock_ms`, and was killed with everything it started.
     TimedOut,
+}
+
+/// The rules a program runs under. They are the same in every tier: each puts
+/// this sandbox inside its own.
+#[derive(Debug, Serialize)]
+pub struct Rules<'a> {
+    /// Paths in the sandbox. Not all of them exist on every host.
+    pub readable: Vec<&'a Path>,
+    pub writable: Vec<&'a Path>,
+    /// The only address it can connect to.
+    pub connect: Option<SocketAddr>,
+    /// Every other system call fails.
+    pub system_calls: BTreeSet<&'static str>,
+}
+
+/// What `spec` turns into. Enforces nothing.
+pub fn rules(spec: &SandboxSpec) -> Result<Rules<'_>, String> {
+    spec.validate()?;
+    Ok(Rules {
+        readable: filesystem::readable(spec),
+        writable: filesystem::writable(spec),
+        connect: spec.proxy_address()?,
+        system_calls: seccomp::allowed_calls(),
+    })
 }
 
 struct Sandbox {

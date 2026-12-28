@@ -12,25 +12,8 @@ use serde_json::{Value, json};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use support::*;
-
-/// The sandbox program. It belongs to another crate, so it is built on demand.
-fn sandbox() -> PathBuf {
-    static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    let build = || {
-        let folder = Path::new(env!("CARGO_BIN_EXE_agenttaint-gateway")).parent().unwrap();
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo.args(["build", "--quiet", "--locked", "-p", "agent-os-sandbox-process", "--bins"]);
-        cargo.arg("--target-dir").arg(folder.parent().unwrap());
-        if folder.ends_with("release") {
-            cargo.arg("--release");
-        }
-        assert!(cargo.current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
-        folder.join("agenttaint-sandbox")
-    };
-    BUILT.get_or_init(build).clone()
-}
 
 struct Agent {
     setup: Setup,
@@ -44,7 +27,8 @@ impl Agent {
         let setup = Setup::with_workspace(Preset::Balanced, allowlist);
         let firewall = Arc::new(Mutex::new(setup.firewall()));
         let socket = setup.path("agent.sock");
-        let workspace = Workspace::new(&setup.config, Arc::clone(&firewall), sandbox()).unwrap();
+        let workspace =
+            Workspace::new(&setup.config, Arc::clone(&firewall), sandbox_program()).unwrap();
         let listener = bind(&socket).unwrap();
         std::thread::spawn(move || workspace.serve(&listener));
         Self { setup, firewall, socket }
@@ -112,7 +96,7 @@ fn invariant_01_a_command_runs_only_when_allowed_and_only_in_the_workspace() {
 }
 
 #[test]
-fn an_allowed_program_cannot_reach_beyond_the_sandbox() {
+fn an_allowed_program_cannot_reach_beyond_the_sandbox_program() {
     let agent = Agent::new(&["env", "ls"]);
     let listed = agent.shell("ls ../.. -a");
     if isolated(&listed) {
@@ -138,9 +122,9 @@ for path in $(seq 1 101); do echo "{{\"denied\": {{\"path\": \"/$path\"}}}}"; do
 echo '{{"lost": 7}}' >> "$5"
 exec {} "$1" "$2" "$3"
 "#,
-        sandbox().display()
+        sandbox_program().display()
     );
-    for (denials, program) in [(false, sandbox()), (true, reporting.clone())] {
+    for (denials, program) in [(false, sandbox_program()), (true, reporting.clone())] {
         std::fs::write(&reporting, &script).unwrap();
         std::fs::set_permissions(&reporting, PermissionsExt::from_mode(0o755)).unwrap();
         setup.config.workspace.as_mut().unwrap().denials = denials;

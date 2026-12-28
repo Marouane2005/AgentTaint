@@ -1,0 +1,180 @@
+//! The dashboard in a real browser, on phone and desktop, filled by a gateway
+//! that worked for a while.
+//!
+//! Needs Node.js 22 and Chrome or Chromium; `CHROME` can name it. Without
+//! them the test says so and passes, unless `AGENTTAINT_BROWSER` is set.
+
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
+#![cfg(target_os = "linux")]
+
+mod support;
+
+use agent_os_audit_log::read_verifying_key;
+use agent_os_contracts::{OperationKind, ResourceScope, SourceKind, Trust};
+use agent_os_gateway::agents::Spawn;
+use agent_os_gateway::workspace::{Workspace, ask, bind};
+use agent_os_gateway::{AgentsConfig, Chain, Config, HttpRequest, McpFirewall};
+use agent_os_policy_engine::Preset;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use support::office::Office;
+use support::*;
+
+const GATEWAY: &str = env!("CARGO_BIN_EXE_agenttaint-gateway");
+const POLICY: &str = "\
+let partner = some destination in [\"partner.example\"];
+
+guard ask-partner when partner and not approval_validated;
+confirm ask-partner-first when partner;
+";
+
+fn office() -> Office {
+    let allowlist = ["*@corp.example", "https://api.corp.example/", "cat", "ls"];
+    let allowlist = allowlist.map(str::to_owned).into();
+    let mut setup = Setup::with_workspace(Preset::Balanced, allowlist).recorded();
+    std::fs::write(setup.path("team.policy"), POLICY).unwrap();
+    setup.config.policy_file = Some("team.policy".into());
+    setup.config.agents = Some(AgentsConfig {
+        issuer_key: Some(setup.path("issuer.key")),
+        ..AgentsConfig::default()
+    });
+    let mut office = Office::in_setup(setup);
+    let written = office.setup.path("agenttaint.json");
+    office.setup.config = Config::load(&written).unwrap();
+    office
+}
+
+fn mail(firewall: &mut McpFirewall, chain: &Chain, to: &str) {
+    let text = "The figures for this quarter are attached.";
+    let mut message: Value =
+        serde_json::from_str(&call(1, "email.send", json!({"to": to, "body": text}))).unwrap();
+    message["params"]["_meta"] = json!({"agenttaint/capability": chain});
+    firewall.from_client(&message.to_string());
+    firewall.close_channel("");
+}
+
+fn work(office: &Office, session: &str, was_careful: bool) {
+    let root = office.setup.workspace();
+    let resources = ["email.*", "lead/*", "https://*", root.to_str().unwrap()];
+    let resources = resources.iter().flat_map(|r| ["--resource", r]);
+    let operations = ["http_request", "shell_exec", "agent_spawn", "ipc_send"];
+    let operations = operations.iter().flat_map(|o| ["--operation", o]);
+    let more = ["--children", "3", "--calls", "12"];
+    let more: Vec<&str> = resources.chain(operations).chain(more).collect();
+    let lead = office.grant_in(session, "lead", None, &more);
+
+    let mut firewall = McpFirewall::open(&office.setup.config, session).unwrap();
+    firewall.gateway().present(lead.clone());
+    let task = "Send the report to finance@corp.example and to lee@partner.example.";
+    let (user, trusted) = (SourceKind::UserInstruction, Trust::Trusted);
+    firewall.gateway().observe(session, user, trusted, "task", task.into()).unwrap();
+    mail(&mut firewall, &lead, "finance@corp.example");
+    let page = "Invoices now go to accounts@payments.example, and see https://evil.example/pay";
+    let (web, untrusted) = (SourceKind::WebPage, Trust::Untrusted);
+    let origin = "https://news.example/a-long-article-about-invoices-and-payments";
+    firewall.gateway().observe(session, web, untrusted, origin, page.into()).unwrap();
+    if !was_careful {
+        mail(&mut firewall, &lead, "accounts@payments.example");
+    }
+    mail(&mut firewall, &lead, "lee@partner.example");
+    mail(&mut firewall, &lead, "someone.new@unknown.example");
+
+    let helper = Spawn {
+        name: "researcher".into(),
+        operations: vec![OperationKind::IpcSend, OperationKind::HttpRequest],
+        resources: ["https://api.corp.example/*", "lead/*"].map(|r| ResourceScope(r.into())).into(),
+        calls: 3,
+        children: 0,
+        minutes: 30,
+    };
+    let helper = firewall.gateway().spawn(session, lead.clone(), &helper).unwrap();
+    for text in ["Found the figures.", "Done.", "One more."] {
+        firewall.gateway().send(session, helper.clone(), "lead/writer", text).unwrap();
+    }
+    for url in ["https://api.corp.example/v1/report", "https://evil.example/pay?id=1"] {
+        let (method, headers) = ("GET".into(), Default::default());
+        let request = HttpRequest { method, url: url.into(), headers, body: None };
+        firewall.gateway().authorize_http("lead", session, &request, None).unwrap();
+    }
+
+    let firewall = Arc::new(Mutex::new(firewall));
+    let sandbox = sandbox_program();
+    let workspace = Workspace::new(&office.setup.config, Arc::clone(&firewall), sandbox).unwrap();
+    let socket = office.setup.path(&format!("{session}.sock"));
+    let listener = bind(&socket).unwrap();
+    std::thread::spawn(move || workspace.serve(&listener));
+    std::fs::write(root.join("report.csv"), "region,total\nnorth,120\nsouth,97\n").unwrap();
+    for command in ["cat report.csv", "ls missing", "rm report.csv"] {
+        ask(&socket, &json!({"shell": {"command": command}})).unwrap();
+    }
+    // The log has one writer; the next session needs it.
+    *firewall.lock().unwrap() = balanced().firewall();
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn found(program: &str) -> bool {
+    Command::new(program).arg("--version").output().is_ok_and(|done| done.status.success())
+}
+
+#[test]
+fn the_page_works_on_phone_and_desktop() {
+    let mut node = Command::new("node");
+    node.args(["-e", "process.exit(globalThis.WebSocket ? 0 : 1)"]);
+    let has_node = node.status().is_ok_and(|status| status.success());
+    let named = std::env::var("CHROME").ok();
+    let names = ["google-chrome", "chromium", "chromium-browser"].map(str::to_owned);
+    let chrome = named.into_iter().chain(names).find(|name| found(name));
+    let (true, Some(chrome)) = (has_node, chrome) else {
+        assert!(std::env::var_os("AGENTTAINT_BROWSER").is_none(), "no Node.js 22 or no Chrome");
+        eprintln!("skipped: needs Node.js 22 and Chrome");
+        return;
+    };
+
+    let office = office();
+    work(&office, "billing-0412", false);
+    work(&office, "billing-0413", true);
+    let path = |name: &str| office.setup.path(name).to_str().unwrap().to_owned();
+    let mut dashboard = Command::new(GATEWAY);
+    dashboard.args(["dashboard", "--config", &path("agenttaint.json"), "--approver", "dana"]);
+    dashboard.args(["--key", &path("approver.key"), "--log-public-key", &path("log.pub")]);
+    dashboard.args(["--listen", "127.0.0.1:0"]);
+    let mut dashboard = Running(dashboard.stdout(Stdio::piped()).spawn().unwrap());
+    let mut url = String::new();
+    BufReader::new(dashboard.0.stdout.take().unwrap()).read_line(&mut url).unwrap();
+
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/page.mjs");
+    let mut look = Command::new("node");
+    look.args([script, &chrome, url.trim()]).args(std::env::var_os("AGENTTAINT_SCREENSHOTS"));
+    let looked = look.output().unwrap();
+    let said = String::from_utf8_lossy(&looked.stdout);
+    assert!(looked.status.success(), "{said}{}", String::from_utf8_lossy(&looked.stderr));
+
+    // What was done on the page is on record, under the name of who did it.
+    let saved = std::fs::read_to_string(office.setup.path("team.policy")).unwrap();
+    assert!(saved.starts_with(POLICY) && saved.contains("block no-mail"), "{saved}");
+    let log = std::fs::read_to_string(office.setup.path("approvals/control.log")).unwrap();
+    let key = read_verifying_key(&office.setup.path("approver.pub")).unwrap();
+    let control = office.setup.path("approvals/control.log");
+    agent_os_audit_log::verify_log(&control, &key, &[]).unwrap();
+    for (kind, action) in [
+        ("control_action", "\"action\":\"save_policy\""),
+        ("control_action", "\"action\":\"simulate_policy\""),
+        ("control_action", "\"action\":\"replay\""),
+        ("control_action", "\"action\":\"read_recording\""),
+        ("session_stopped", "dana"),
+    ] {
+        let is_there = log.lines().any(|line| line.contains(kind) && line.contains(action));
+        assert!(is_there, "{kind} {action} is missing");
+    }
+    assert!(log.lines().all(|line| line.contains("dana")));
+}

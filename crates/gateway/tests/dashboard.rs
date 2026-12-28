@@ -8,12 +8,14 @@ mod support;
 use agent_os_audit_log::read_verifying_key;
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::mcp_http::bind;
-use agent_os_gateway::{Approver, McpFirewall, Route};
+use agent_os_gateway::{Approver, Config, McpFirewall, Route};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 use support::net::{body, header, send, status, with_length};
+use support::office::Office;
 use support::*;
 
 struct Page {
@@ -32,7 +34,7 @@ impl Page {
         let approver = Approver::new(&setup.config, setup.approver_key(), log_key, "dana");
         let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
-        let (page, url) = Dashboard::new(&listener, approver, valid_for).unwrap();
+        let (page, url) = Dashboard::new(&listener, &setup.config, approver, valid_for).unwrap();
         std::thread::spawn(move || page.serve(&listener));
         let token = url.strip_prefix(&format!("http://{address}/?token=")).unwrap().to_owned();
         let answer =
@@ -58,7 +60,20 @@ impl Page {
     }
 
     fn post(&self, headers: &str, text: &str) -> String {
-        send(self.address, &with_length(&format!("POST /api/answer HTTP/1.1\r\n{headers}"), text))
+        self.post_to("/api/answer", headers, text)
+    }
+
+    fn post_to(&self, path: &str, headers: &str, text: &str) -> String {
+        send(self.address, &with_length(&format!("POST {path} HTTP/1.1\r\n{headers}"), text))
+    }
+
+    /// Like the page itself does it.
+    fn call(&self, path: &str, content: &Value) -> (u16, Value) {
+        let csrf = self.state()["csrf"].as_str().unwrap().to_owned();
+        let own = format!("Origin: http://{}\r\nX-CSRF-Token: {csrf}\r\n", self.address);
+        let answer =
+            self.post_to(path, &format!("{}{own}", self.signed_in()), &content.to_string());
+        (status(&answer), serde_json::from_str(body(&answer)).unwrap())
     }
 
     fn answer(&self, held: &Value, answer: &str) -> String {
@@ -96,7 +111,16 @@ fn only_the_printed_address_opens_the_page() {
     let host = format!("Host: {}\r\n", page.address);
     let pair = |page: &Page| page.cookie.split(';').next().unwrap().to_owned();
     let (name, _) = pair(&page).split_once('=').map(|(n, v)| (n.to_owned(), v.to_owned())).unwrap();
-    for path in ["/", "/dashboard.js", "/dashboard.css", "/api/state", "/nothing"] {
+    for path in [
+        "/",
+        "/dashboard.js",
+        "/dashboard.css",
+        "/api/state",
+        "/api/agents",
+        "/api/policy",
+        "/api/sandbox",
+        "/nothing",
+    ] {
         for cookie in [
             String::new(),
             format!("Cookie: {name}=\r\n"),
@@ -185,6 +209,13 @@ fn a_page_elsewhere_cannot_read_or_answer() {
     let answer = send(page.address, &format!("GET /api/state HTTP/1.1\r\n{rebound}\r\n"));
     assert_eq!(status(&answer), 403);
 
+    for path in ["stop", "policy/check", "policy/simulate", "policy/save", "replay", "moment"] {
+        let path = format!("/api/{path}");
+        assert_eq!(status(&page.post_to(&path, &format!("{signed_in}{own}"), "{}")), 403);
+        assert_eq!(status(&page.post_to(&path, &format!("Host: {}\r\n", page.address), "{}")), 401);
+        assert_eq!(status(&page.get(&path)), 404);
+    }
+
     let headers = format!("{signed_in}{own}{csrf}");
     let id = held["decision_id"].as_str().unwrap();
     let digest = held["payload"]["decision"]["action_digest"].as_str().unwrap();
@@ -260,6 +291,117 @@ fn invariant_15_an_approval_counts_once_and_a_denial_for_good() {
     assert_eq!(state["pending_total"], 1, "only the other recipient is still open");
 }
 
+fn control_log(setup: &Setup) -> Vec<Value> {
+    let log = std::fs::read_to_string(setup.path("approvals/control.log")).unwrap_or_default();
+    log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+#[test]
+fn invariant_15_a_policy_is_checked_recorded_and_then_saved() {
+    let mut setup = balanced().recorded();
+    let file = setup.path("team.policy");
+    std::fs::write(&file, "allow a when target is \"email.read\" and not influenced;").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o640)).unwrap();
+    setup.config.policy_file = Some("team.policy".into());
+    std::fs::write(setup.path("agenttaint.json"), json!(setup.config).to_string()).unwrap();
+    setup.config = Config::load(&setup.path("agenttaint.json")).unwrap();
+    let mut firewall = setup.firewall();
+    refused_with(send_mail(&mut firewall, "bob@corp.example"), "held for approval");
+    let page = Page::open(&setup);
+    let shown: Value = serde_json::from_str(body(&page.get("/api/policy"))).unwrap();
+    assert_eq!((&shown["check"]["valid"], &shown["can_save"]), (&json!(true), &json!(true)));
+
+    let wrong = json!({"text": "block x when\nnonsense;"});
+    let (code, found) = page.call("/api/policy/check", &wrong);
+    assert_eq!((code, &found["valid"]), (200, &json!(false)));
+    assert!(found["findings"].as_str().unwrap().starts_with("2:1: "), "{found}");
+    assert_eq!(page.call("/api/policy/simulate", &wrong).0, 422);
+    // Finding a mistake is nothing to put on record.
+    assert_eq!(control_log(&setup).len(), 0);
+
+    let text = "block all when operation is mcp_tool;";
+    let (code, report) = page.call("/api/policy/simulate", &json!({ "text": text }));
+    assert_eq!(code, 200, "{report}");
+    let change = &report["changes"][0];
+    assert_eq!((&change["from"], &change["to"]), (&json!("CONFIRM"), &json!("BLOCK")));
+
+    let save = |text: &str, replaces: &Value| {
+        page.call("/api/policy/save", &json!({ "text": text, "replaces": replaces }))
+    };
+    assert_eq!(save("block x when nonsense;", &shown["sha256"]).0, 422);
+    assert_eq!(save(text, &json!("0")).0, 409, "somebody else's change was lost");
+    let before = control_log(&setup).len();
+    let (code, saved) = save(text, &shown["sha256"]);
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+    let log = control_log(&setup);
+    let entry = &log.last().unwrap()["payload"];
+    assert_eq!((log.len(), &entry["action"]), (before + 1, &json!("save_policy")));
+    assert_eq!((&entry["person"], &entry["detail"]["sha256"]), (&json!("dana"), &saved["sha256"]));
+    assert_eq!(entry["detail"]["replaces"], shown["sha256"]);
+    assert_eq!(save(text, &shown["sha256"]).0, 409);
+
+    // Nothing happens that cannot be recorded.
+    std::fs::rename(setup.path("approvals"), setup.path("gone")).unwrap();
+    assert_eq!(save("block none when influenced;", &saved["sha256"]).0, 500);
+    assert_eq!(page.call("/api/moment", &json!({"sequence": 0})).0, 500);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn the_page_replays_while_the_gateway_works() {
+    let setup = balanced().recorded();
+    let mut firewall = setup.firewall();
+    refused_with(send_mail(&mut firewall, "bob@corp.example"), "held for approval");
+    let page = Page::open(&setup);
+    let (code, moment) = page.call("/api/moment", &json!({"sequence": 0}));
+    assert_eq!((code, &moment["input"]["request"]["target"]), (200, &json!("email.send")));
+    assert_eq!(page.call("/api/moment", &json!({"sequence": 1})).0, 422);
+    let report = page.call("/api/replay", &json!({}));
+    assert_eq!((report.0, &report.1["decisions"]), (200, &json!(1)));
+
+    // The log is ahead of the recording, or the other way round.
+    refused_with(send_mail(&mut firewall, "eve@corp.example"), "held for approval");
+    let recording = setup.path("recording");
+    let whole = std::fs::read_to_string(&recording).unwrap();
+    let last = whole.trim_end().rfind('\n').unwrap() + 1;
+    for cut in [last, last + 9] {
+        std::fs::write(&recording, &whole[..cut]).unwrap();
+        assert_eq!(page.call("/api/replay", &json!({})).1["decisions"], 1);
+        assert!(setup.replay().unwrap().check().is_err(), "a finished log has to be complete");
+    }
+    std::fs::write(&recording, whole).unwrap();
+    assert_eq!(page.call("/api/replay", &json!({})).1["decisions"], 2);
+    // Without a recording there is nothing to replay.
+    let unrecorded = balanced();
+    let page = Page::open(&unrecorded);
+    assert_eq!(page.call("/api/replay", &json!({})).0, 409);
+}
+
+#[test]
+fn invariant_13_the_page_shows_the_budgets_the_gateway_counts() {
+    let office = Office::new();
+    let setup = &office.setup;
+    let lead = office.grant("agent", None, &["--calls", "2"]);
+    let mut firewall = office.firewall(&lead);
+    for _ in 0..3 {
+        firewall.from_client(&call(1, "email.read", json!({})));
+        firewall.close_channel("");
+    }
+    let page = Page::open(setup);
+    let agents = || serde_json::from_str::<Value>(body(&page.get("/api/agents"))).unwrap();
+    let shown = agents();
+    let grant = &shown["capabilities"][0];
+    assert_eq!((&grant["calls"], &grant["claims"]), (&json!(2), &json!(lead[0].claims)));
+    let agent = &shown["agents"][0];
+    assert_eq!((&agent["allowed"], &agent["blocked"]), (&json!(2), &json!(1)));
+
+    assert_eq!(page.call("/api/stop", &json!({"session": SESSION})).0, 200);
+    assert_eq!(agents()["stopped"], json!([SESSION]));
+    refused_with(firewall.from_client(&call(1, "email.read", json!({}))), "session-stopped");
+}
+
 #[test]
 fn approvals_expire() {
     let setup = balanced();
@@ -284,7 +426,7 @@ fn hostile_names_reach_the_page_as_data_only() {
     // The page is the same whatever is in the log, and its script has no way to
     // turn text into markup.
     assert!(!page.get("/").contains("onerror"));
-    let script = page.get("/dashboard.js");
+    let script = page.get("/dashboard.js") + &page.get("/views.js");
     for sink in [
         "innerHTML",
         "outerHTML",

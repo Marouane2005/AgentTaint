@@ -7,7 +7,7 @@ use agent_os_contracts::{
     ApprovalClaims, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind, Verdict,
     sha256_hex,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -97,6 +97,7 @@ impl Approver {
                     | EventKind::AgentSpawned
                     | EventKind::CapabilityPresented
                     | EventKind::SandboxRan
+                    | EventKind::ControlAction
                     | EventKind::SessionStopped
                     | EventKind::CapabilityRevoked
                     | EventKind::LogRecovered => {}
@@ -166,6 +167,15 @@ impl Approver {
         Ok(())
     }
 
+    /// Records what somebody does besides answering, before it is done.
+    pub(crate) fn note(&self, action: &str, detail: &Value) -> Result<(), ResolveError> {
+        let now = system_clock();
+        let mut control = self.open_control_log(now, &mut HashSet::new())?;
+        let payload = json!({ "person": self.name, "action": action, "detail": detail });
+        control.append("", EventKind::ControlAction, &payload, None, now)?;
+        Ok(())
+    }
+
     fn open_control_log(
         &self,
         now: u64,
@@ -191,10 +201,14 @@ pub(crate) fn stop_file(session_id: &str) -> String {
     format!("{}.stopped", sha256_hex(session_id))
 }
 
-/// The gateway must never read half a token.
-fn write_whole(folder: &Path, name: &str, text: &str) -> io::Result<()> {
+/// The gateway must never read half a file. One that is replaced keeps its
+/// permissions.
+pub(crate) fn write_whole(folder: &Path, name: &str, text: &str) -> io::Result<()> {
     let temporary = folder.join(format!("{name}.tmp"));
     let mut file = std::fs::File::create(&temporary)?;
+    if let Ok(earlier) = std::fs::metadata(folder.join(name)) {
+        file.set_permissions(earlier.permissions())?;
+    }
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     std::fs::rename(&temporary, folder.join(name))

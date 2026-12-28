@@ -8,6 +8,7 @@
 <link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/dashboard.css">
 <script src="/dashboard.js" defer></script>
+<script src="/views.js" defer></script>
 </head>
 <body>
 <header class="bar">
@@ -19,6 +20,10 @@
     <button role="tab" id="tab-activity" aria-controls="view-activity">Activity</button>
     <button role="tab" id="tab-approvals" aria-controls="view-approvals">Approvals <span id="waiting" class="count" hidden></span></button>
     <button role="tab" id="tab-sessions" aria-controls="view-sessions">Sessions</button>
+    <button role="tab" id="tab-agents" aria-controls="view-agents">Agents</button>
+    <button role="tab" id="tab-replay" aria-controls="view-replay">Replay</button>
+    <button role="tab" id="tab-policy" aria-controls="view-policy">Policy</button>
+    <button role="tab" id="tab-sandbox" aria-controls="view-sandbox">Sandbox</button>
     <span class="marker" aria-hidden="true"></span>
   </div>
   <p id="chain" class="chain" role="status"></p>
@@ -49,7 +54,7 @@
   <section role="tabpanel" id="view-sessions" aria-labelledby="tab-sessions" hidden>
     <div class="head">
       <h2>Sessions</h2>
-      <label class="pick">Session <select id="session"></select></label>
+      <label class="pick">Session <select class="session"></select></label>
     </div>
     <div id="graph" class="graph" hidden>
       <svg id="edges" aria-hidden="true"></svg>
@@ -66,6 +71,86 @@
     </p>
     <div id="detail" class="detail" aria-live="polite" hidden></div>
     <p id="graph-empty" class="empty">No decisions in this session yet.</p>
+  </section>
+  <section role="tabpanel" id="view-agents" aria-labelledby="tab-agents" hidden>
+    <div class="head">
+      <h2>Agents</h2>
+      <div class="tools">
+        <label class="pick">Session <select class="session"></select></label>
+        <button id="stop" class="act">Stop session</button>
+      </div>
+    </div>
+    <p id="stop-status" class="notice" role="status" hidden></p>
+    <div id="team" class="list"></div>
+    <p id="team-empty" class="empty">No agent has acted in this session yet.</p>
+  </section>
+  <section role="tabpanel" id="view-replay" aria-labelledby="tab-replay" hidden>
+    <div class="head">
+      <h2>Replay</h2>
+      <div class="tools">
+        <label class="pick">Session <select class="session"></select></label>
+        <button id="check-all" class="act">Check every decision</button>
+      </div>
+    </div>
+    <p id="check-status" class="notice" role="status" hidden></p>
+    <div id="player" class="panel" hidden>
+      <svg id="ticks" class="ticks" aria-hidden="true" preserveAspectRatio="none"></svg>
+      <input id="position" type="range" min="0" value="0" aria-label="Event">
+      <div class="controls">
+        <button data-step="first" aria-label="First event"><svg viewBox="0 0 16 16"><path d="M4 3v10M12 3 6 8l6 5z"/></svg></button>
+        <button data-step="-1" aria-label="Previous event"><svg viewBox="0 0 16 16"><path d="M11 3 5 8l6 5z"/></svg></button>
+        <button data-step="1" aria-label="Next event"><svg viewBox="0 0 16 16"><path d="m5 3 6 5-6 5z"/></svg></button>
+        <button data-step="last" aria-label="Last event"><svg viewBox="0 0 16 16"><path d="M12 3v10M4 3l6 5-6 5z"/></svg></button>
+        <p id="place"></p>
+      </div>
+    </div>
+    <div id="moment" class="halves" hidden>
+      <div><h3>What happened</h3><div id="happened"></div></div>
+      <div><h3>What was known</h3><div id="known" aria-live="polite"></div></div>
+    </div>
+    <p id="replay-empty" class="empty">No events in this session yet.</p>
+    <div class="head second">
+      <h2>Compare</h2>
+      <label class="pick">With session <select id="other"></select></label>
+    </div>
+    <div id="difference"></div>
+  </section>
+  <section role="tabpanel" id="view-policy" aria-labelledby="tab-policy" hidden>
+    <div class="head">
+      <h2>Policy</h2>
+      <p id="policy-file" class="note"></p>
+    </div>
+    <div class="workbench">
+      <div class="panel">
+        <div class="editor">
+          <pre id="lines" aria-hidden="true"></pre>
+          <textarea id="source" aria-label="Policy" aria-describedby="findings-status" spellcheck="false" readonly autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+        </div>
+        <ol id="findings" class="findings"></ol>
+        <footer>
+          <p id="findings-status" role="status"></p>
+          <button id="simulate" class="act">Simulate</button>
+          <button id="save" class="act primary">Save</button>
+        </footer>
+      </div>
+      <div class="panel">
+        <h3>What would change</h3>
+        <div id="changes" aria-live="polite"><p class="note">Simulate to make every recorded decision again under this policy.</p></div>
+      </div>
+    </div>
+  </section>
+  <section role="tabpanel" id="view-sandbox" aria-labelledby="tab-sandbox" hidden>
+    <div class="head">
+      <h2>Sandbox</h2>
+      <p id="sandbox-status" class="note" role="status"></p>
+    </div>
+    <div id="rules"></div>
+    <div class="head second"><h2>Runs</h2></div>
+    <div id="runs" class="stream"></div>
+    <p id="runs-empty" class="empty">No command has run yet.</p>
+    <div class="head second"><h2>Network requests</h2></div>
+    <div id="egress" class="stream"></div>
+    <p id="egress-empty" class="empty">No request has been decided yet.</p>
   </section>
 </main>
 </body>

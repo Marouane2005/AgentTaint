@@ -14,6 +14,7 @@ pub mod egress;
 mod http;
 mod mcp;
 pub mod mcp_http;
+mod policies;
 pub mod replay;
 #[cfg(not(fuzzing))]
 mod wire;
@@ -46,7 +47,7 @@ use agent_os_replay_db::{Recorder, Run};
 use agent_os_taint_engine::{InvalidAllowlistEntry, TaintEngine};
 use agents::Swarms;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -136,7 +137,7 @@ struct Rights {
     own: Chain,
     revocations: PathBuf,
     /// Capabilities whose claims are in the log.
-    introduced: HashSet<String>,
+    introduced: BTreeMap<String, CapabilityClaims>,
 }
 
 pub struct Gateway {
@@ -170,7 +171,7 @@ impl Memory {
                 ledger: CapabilityLedger::new(issuer),
                 own: Chain::new(),
                 revocations: capabilities.revocations_dir.clone(),
-                introduced: HashSet::new(),
+                introduced: BTreeMap::new(),
             });
         let swarms = config.agents.as_ref().map(Swarms::new).transpose()?;
         let approvals = ApprovalLedger::new(approver);
@@ -623,13 +624,13 @@ impl Gateway {
     fn introduce(&mut self, chain: &Chain, session: &str, now: u64) -> Result<(), AuditError> {
         for token in chain {
             let id = &token.claims.revocation_id;
-            if self.rights.as_ref().is_none_or(|r| r.introduced.contains(id)) {
+            if self.rights.as_ref().is_none_or(|r| r.introduced.contains_key(id)) {
                 continue;
             }
             let payload = json!(token.claims);
             self.append(session, EventKind::CapabilityPresented, &payload, None, now)?;
             if let Some(rights) = &mut self.rights {
-                rights.introduced.insert(id.clone());
+                rights.introduced.insert(id.clone(), token.claims.clone());
             }
         }
         Ok(())
@@ -702,7 +703,7 @@ impl Rights {
             }
             EventKind::CapabilityPresented => {
                 if let Ok(claims) = serde_json::from_str::<CapabilityClaims>(payload) {
-                    self.introduced.insert(claims.revocation_id);
+                    self.introduced.insert(claims.revocation_id.clone(), claims);
                 }
             }
             EventKind::AgentSpawned => {

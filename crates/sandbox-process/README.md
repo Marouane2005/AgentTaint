@@ -9,6 +9,7 @@ There is no weaker mode. If the host cannot enforce any part of a spec, `constra
 ```sh
 agenttaint-sandbox probe                    # what this host supports
 agenttaint-sandbox check --spec spec.json   # can this spec be enforced here?
+agenttaint-sandbox rules --spec spec.json   # which files, address and system calls it leads to
 agenttaint-sandbox run --spec spec.json
 ```
 

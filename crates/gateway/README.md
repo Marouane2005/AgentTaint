@@ -9,4 +9,4 @@ As a library, use `McpFirewall` for MCP sessions and `Gateway::authorize_http` a
 - **Contract version:** `ContractVersion::CURRENT`
 - **Invariants:** 1, 2, 6, 8, 9, 10, 11, 13, 14, 15, and end-to-end tests of 4, 5, 7, 12 and 16.
 - **Depends on:** `contracts`, `taint-engine`, `policy-engine`, `audit-log`, `capabilities`, `policy-dsl`, `replay-db`, `scheduler`, `kernel-bus` and `graphql-inspect`
-- **Test:** `cargo test -p agent-os-gateway` (one test needs the `openssl` command)
+- **Test:** `cargo test -p agent-os-gateway` (one test needs the `openssl` command, and one opens the dashboard in Chrome if that and Node.js 22 are installed; with `AGENTTAINT_BROWSER=1` it fails without them, and `AGENTTAINT_SCREENSHOTS` names a folder for pictures)

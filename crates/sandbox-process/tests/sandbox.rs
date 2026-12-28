@@ -45,6 +45,21 @@ fn slower() -> u32 {
     1
 }
 
+#[test]
+fn the_rules_can_be_read() {
+    let fixture = Fixture::new(&["/bin/true"]);
+    let path = fixture.dir.path().join("spec.json");
+    fs::write(&path, serde_json::to_string(&fixture.spec).unwrap()).unwrap();
+    let printed = Command::new(HELPER).args(["rules", "--spec"]).arg(path).output().unwrap();
+    let rules: serde_json::Value = serde_json::from_slice(&printed.stdout).unwrap();
+    let has = |list: &str, item: &str| rules[list].as_array().unwrap().iter().any(|i| i == item);
+    let folder = |name| fixture.dir.path().join(name).to_str().unwrap().to_owned();
+    assert!(has("readable", &folder("ro")) && has("readable", "/usr"));
+    assert!(has("writable", &folder("rw")) && !has("writable", &folder("ro")));
+    assert!(has("system_calls", "openat") && !has("system_calls", "ptrace"));
+    assert!(rules["connect"].is_null());
+}
+
 struct Fixture {
     dir: TempDir,
     spec: SandboxSpec,

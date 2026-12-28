@@ -230,6 +230,18 @@ fn unescape(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Everything that may be read, in the sandbox's own file system.
+pub(crate) fn readable(spec: &SandboxSpec) -> Vec<&Path> {
+    let system = SYSTEM.iter().chain(SYSTEM_FILES).chain(&["/etc", "/proc", "/run"]);
+    system.map(Path::new).chain(spec.read_only_paths.iter().map(PathBuf::as_path)).collect()
+}
+
+/// Everything that may be written as well.
+pub(crate) fn writable(spec: &SandboxSpec) -> Vec<&Path> {
+    let scratch = SCRATCH.iter().map(Path::new);
+    spec.writable_paths.iter().map(PathBuf::as_path).chain(scratch).collect()
+}
+
 /// Applies the file rules to this thread and everything it starts, and returns
 /// the Landlock version in use. File access is required; what later versions
 /// add (truncation, TCP ports, signals) is used where the kernel has it, as
@@ -245,12 +257,9 @@ pub(crate) fn restrict_access(spec: &SandboxSpec, proxy_port: Option<u16>) -> St
             .handle_access(AccessNet::from_all(latest))?
             .scope(Scope::from_all(latest))?
             .create()?;
-        let system = SYSTEM.iter().chain(SYSTEM_FILES).chain(&["/etc", "/proc", "/run"]);
         rules = rules
-            .add_rules(path_beneath_rules(system, AccessFs::from_read(latest)))?
-            .add_rules(path_beneath_rules(&spec.read_only_paths, AccessFs::from_read(latest)))?
-            .add_rules(path_beneath_rules(&spec.writable_paths, AccessFs::from_all(latest)))?
-            .add_rules(path_beneath_rules(SCRATCH, AccessFs::from_all(latest)))?
+            .add_rules(path_beneath_rules(readable(spec), AccessFs::from_read(latest)))?
+            .add_rules(path_beneath_rules(writable(spec), AccessFs::from_all(latest)))?
             .add_rules(path_beneath_rules(
                 ["/dev"],
                 AccessFs::ReadFile | AccessFs::ReadDir | AccessFs::WriteFile | AccessFs::IoctlDev,

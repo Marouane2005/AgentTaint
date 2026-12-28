@@ -16,7 +16,9 @@ fn main() -> ExitCode {
 #[cfg(target_os = "linux")]
 mod linux {
     use agent_os_contracts::{SandboxBackend, SandboxSpec};
-    use agent_os_sandbox_process::{Ending, ProcessSandbox, STAGE_ARGUMENT, probe, stage_main};
+    use agent_os_sandbox_process::{
+        Ending, ProcessSandbox, STAGE_ARGUMENT, probe, rules, stage_main,
+    };
     use clap::{Parser, Subcommand};
     use std::error::Error;
     use std::path::{Path, PathBuf};
@@ -48,6 +50,11 @@ mod linux {
             #[arg(long)]
             spec: PathBuf,
         },
+        /// Print the rules that a spec leads to, as JSON.
+        Rules {
+            #[arg(long)]
+            spec: PathBuf,
+        },
         /// Print which kernel features this host has, as JSON.
         Probe,
     }
@@ -71,6 +78,10 @@ mod linux {
         let (path, run) = match &command {
             Command::Run { spec } => (spec, true),
             Command::Check { spec } => (spec, false),
+            Command::Rules { spec } => {
+                println!("{}", serde_json::to_string_pretty(&rules(&read_spec(spec)?)?)?);
+                return Ok(ExitCode::SUCCESS);
+            }
             Command::Probe => {
                 println!("{}", serde_json::to_string_pretty(&probe(&helper))?);
                 return Ok(ExitCode::SUCCESS);

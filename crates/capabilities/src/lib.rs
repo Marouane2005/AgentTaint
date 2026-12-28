@@ -235,6 +235,12 @@ impl CapabilityLedger {
         Ok(())
     }
 
+    /// Released actions and children so far, as counted against the budget.
+    pub fn used(&self, id: &str) -> (u64, usize) {
+        let calls = self.calls.get(id).copied().unwrap_or_default();
+        (calls, self.children.get(id).map_or(0, BTreeSet::len))
+    }
+
     /// Counts `child` as delegated from `parent`, before it was ever used.
     pub fn record_child(&mut self, parent: &str, child: &str) {
         self.children.entry(parent.to_owned()).or_default().insert(child.to_owned());

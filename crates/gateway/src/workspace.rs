@@ -9,7 +9,7 @@ use crate::mcp::summary;
 use crate::{Chain, Config, Gateway, McpFirewall, Outcome, Permit, WorkspaceConfig, explain};
 use agent_os_contracts::{
     ActionRequest, ArgumentKind, ContractVersion, OperationKind, PolicyDecision, RiskTier,
-    SandboxSpec, SourceKind, Trust, TypedArgument,
+    SourceKind, Trust, TypedArgument,
 };
 pub use agent_os_kernel_bus::{ask, bind};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
@@ -202,19 +202,9 @@ impl Workspace {
     }
 
     fn run(&self, permit: &Permit, command: &str, working_dir: &str) -> Result<Value, String> {
-        let mut spec = SandboxSpec {
-            contract_version: ContractVersion::CURRENT,
-            // The agent that was allowed to, which a capability can name.
-            agent_id: permit.request().agent_id.clone(),
-            session_id: permit.request().session_id.clone(),
-            command: ["/bin/sh", "-c", command].map(str::to_owned).to_vec(),
-            working_dir: working_dir.into(),
-            environment: self.config.environment.clone(),
-            read_only_paths: self.config.read_only_paths.clone(),
-            writable_paths: vec![self.config.root.clone()],
-            network: self.config.network.clone(),
-            limits: self.config.limits.clone(),
-        };
+        // The agent that was allowed to, which a capability can name.
+        let ActionRequest { agent_id, session_id, .. } = permit.request();
+        let mut spec = self.config.spec(agent_id, session_id, command, Path::new(working_dir));
         let failed = |e: io::Error| format!("the command was not run: {e}");
         // Not in `/tmp` itself: the kernel keeps a sandbox that runs as root from
         // opening files of others there.

@@ -1,7 +1,9 @@
 use agent_os_audit_log::{
     KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
 };
-use agent_os_contracts::{ArgumentKind, NetworkPolicy, ResourceLimits, RiskTier, Trust};
+use agent_os_contracts::{
+    ArgumentKind, ContractVersion, NetworkPolicy, ResourceLimits, RiskTier, SandboxSpec, Trust,
+};
 use agent_os_policy_dsl::compile;
 use agent_os_policy_engine::PolicyConfig;
 use agent_os_scheduler::Limits;
@@ -114,6 +116,10 @@ pub struct Config {
     /// any other is Cedar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_file: Option<PathBuf>,
+    /// Where that file is, and the policies it was added to. Set by
+    /// [`Self::load`].
+    #[serde(skip)]
+    pub policy_source: Option<(PathBuf, String)>,
     /// Values and scopes trusted in every session: `*@corp.example`,
     /// `https://api.example/v1/`, `/workspace/`, or an exact value.
     #[serde(default)]
@@ -166,6 +172,39 @@ fn decision_timeout_ms() -> u64 {
     2_000
 }
 
+/// Policies in Cedar, with those that `text` of the file `path` adds.
+pub(crate) fn with_file(policies: &str, path: &Path, text: &str) -> Result<String, String> {
+    let added = match path.extension().is_some_and(|e| e == "policy") {
+        true => compile(text)?,
+        false => text.to_owned(),
+    };
+    Ok(format!("{policies}\n{added}"))
+}
+
+impl WorkspaceConfig {
+    /// What a command in the workspace gets.
+    pub(crate) fn spec(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        command: &str,
+        working_dir: &Path,
+    ) -> SandboxSpec {
+        SandboxSpec {
+            contract_version: ContractVersion::CURRENT,
+            agent_id: agent_id.to_owned(),
+            session_id: session_id.to_owned(),
+            command: ["/bin/sh", "-c", command].map(str::to_owned).to_vec(),
+            working_dir: working_dir.to_owned(),
+            environment: self.environment.clone(),
+            read_only_paths: self.read_only_paths.clone(),
+            writable_paths: vec![self.root.clone()],
+            network: self.network.clone(),
+            limits: self.limits.clone(),
+        }
+    }
+}
+
 impl Config {
     /// A configuration for the layout `init` creates.
     pub fn starter() -> Self {
@@ -185,6 +224,7 @@ impl Config {
             agent_id: "agent".into(),
             policy: PolicyConfig::default(),
             policy_file: None,
+            policy_source: None,
             allowlist: Vec::new(),
             tools: tools.map(|(name, risk)| (name.to_owned(), tool(risk))).into(),
             default_risk: high(),
@@ -278,12 +318,10 @@ impl Config {
         }
         if let Some(file) = config.policy_file.take() {
             let path = base.join(file);
-            let mut policies = read(&path)?;
-            if path.extension().is_some_and(|e| e == "policy") {
-                policies = compile(&policies).map_err(|e| ConfigError::Policy(path, e))?;
-            }
-            config.policy.extra_policies.push('\n');
-            config.policy.extra_policies.push_str(&policies);
+            let policies = with_file(&config.policy.extra_policies, &path, &read(&path)?)
+                .map_err(|e| ConfigError::Policy(path.clone(), e))?;
+            let before = std::mem::replace(&mut config.policy.extra_policies, policies);
+            config.policy_source = Some((path, before));
         }
         Ok(config)
     }

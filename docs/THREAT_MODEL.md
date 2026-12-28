@@ -1,6 +1,6 @@
 # Threat model
 
-Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is a later phase; its invariants are listed with their current state.
+Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is the local dashboard.
 
 ## Assets
 
@@ -73,7 +73,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. With `recording` configured, a replay reproduces the log byte by byte. | `policy-engine` and `gateway`: `invariant_12_*`; the gateway replays every case of the corpus |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
-| 15 | **Control-plane accountability** | Approvals and denials are signed and written to the approver's own signed log before they take effect. Configuration changes are not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
+| 15 | **Control-plane accountability** | Approvals, denials, stops, saved policies, simulations and replays are written to the approver's own signed log before they take effect. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
 
 A timeout (2) is measured after the work is done: a slow decision is refused, not interrupted.

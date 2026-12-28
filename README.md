@@ -183,7 +183,16 @@ agenttaint-gateway dashboard --config demo/agenttaint.json \
   --key demo/approver.key --log-public-key demo/log.pub --approver dana
 ```
 
-This prints an address with an access token that is valid until the command ends. The page shows decisions as they are made, held calls to approve or deny, what a session read and where it ended up, and whether the log is intact. It runs next to any of the commands above, as a user who can read the log and write to the approvals folder. The approver key stays in the process and never reaches the browser.
+This prints an address with an access token that is valid until the command ends. It runs next to any of the commands above, as a user who can read the log and write to the approvals folder. The approver key stays in the process and never reaches the browser.
+
+- **Activity and Approvals:** decisions as they are made, and held calls to approve or deny.
+- **Sessions:** what a session read, and which arguments of which action it ended up in.
+- **Agents:** what each one may do, how much of its budget is used, and a button that stops the session.
+- **Replay:** any event with everything that was known at the time, and where two sessions went apart.
+- **Policy:** edits `policy_file`. A draft is checked while you type, and simulated against every recorded decision before you save it. Gateways use it from their next start.
+- **Sandbox:** the rules commands run under, whether this host can enforce them, every run and every network request.
+
+Replays and simulations need `recording`. Everything done on the page is recorded in `approvals/control.log`, signed with the approver's key, before it happens. That includes looking at a recorded event, because the recording is in clear text.
 
 ### Verify the log
 

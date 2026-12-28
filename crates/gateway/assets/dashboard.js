@@ -79,6 +79,9 @@ let last = null;
 let connected = true;
 let chain = null;
 let clockSkew = 0;
+// What a view does when it is opened, and when events were added.
+const opened = {};
+const changed = {};
 const events = [];
 const sources = new Map();
 const sessions = new Map();
@@ -97,9 +100,23 @@ function openView(name, focus = false) {
   }
   if (focus) chosen.focus();
   scrollTo(0, 0);
+  chosen.scrollIntoView({ block: "nearest", inline: "nearest" });
   moveMarker();
-  if (chosen.id === "tab-sessions") drawGraph();
-  else if (chosen.id === "tab-activity") clearAnswered();
+  opened[chosen.id.slice(4)]?.();
+}
+
+const visible = (name) => !$(`view-${name}`).hidden;
+
+async function call(path, body) {
+  const options = body && {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify(body),
+  };
+  const reply = await fetch(path, options);
+  const result = await reply.json().catch(() => ({ error: `the answer was ${reply.status}` }));
+  if (!reply.ok) throw new Error(result.error);
+  return result;
 }
 
 function moveMarker() {
@@ -174,6 +191,24 @@ function describe(event) {
       inside: [facts({ Origin: payload.origin, Session: event.session, Size: `${number.format(payload.bytes)} bytes`, "SHA-256": payload.sha256, Id: payload.span_id, Event: event.sequence })],
     };
   }
+  if (kind === "sandbox_ran") {
+    return {
+      type: "read", word: "Ran", name: payload.sandbox, gist: commandOf(event), reason: ending(payload),
+      inside: [...runDetails(event)],
+    };
+  }
+  if (kind === "control_action") {
+    return {
+      type: "read", word: "Used", name: words(payload.action), gist: "", reason: `by ${payload.person}`,
+      inside: [facts({ ...payload.detail, Event: event.sequence })],
+    };
+  }
+  if (kind === "capability_presented") {
+    return {
+      type: "read", word: "Granted", name: payload.subject_agent, gist: payload.resources.join(", "), reason: payload.operations.map(words).join(", "),
+      inside: [facts({ Session: event.session, Operations: payload.operations.join(", "), Resources: payload.resources.join("\n"), Capability: payload.revocation_id, Event: event.sequence })],
+    };
+  }
   const word = { approval_granted: "Approved", approval_denied: "Denied", approval_consumed: "Used", capability_revoked: "Revoked", agent_spawned: "Started", session_stopped: "Stopped", log_recovered: "Recovered" }[kind];
   const type = { approval_granted: "ALLOW", approval_denied: "BLOCK", capability_revoked: "BLOCK", session_stopped: "BLOCK" }[kind] ?? "read";
   return {
@@ -216,9 +251,9 @@ function addRows(added, isNew) {
 }
 
 function streamEmpty() {
-  const visible = [...$("stream").children].some((r) => !r.hidden);
-  $("stream").hidden = !visible;
-  $("stream-empty").hidden = visible;
+  const some = [...$("stream").children].some((r) => !r.hidden);
+  $("stream").hidden = !some;
+  $("stream-empty").hidden = some;
   $("stream-empty").textContent = events.length ? "No events of this kind." : "No events yet. They appear here as the agent works.";
 }
 
@@ -260,13 +295,7 @@ function card(event, isNew) {
     buttons.forEach((button) => { button.disabled = true; });
     status.replaceChildren();
     try {
-      const reply = await fetch("/api/answer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ decision_id: decision.decision_id, action_digest: decision.action_digest, answer }),
-      });
-      const result = await reply.json();
-      if (!reply.ok) throw new Error(result.error);
+      const result = await call("/api/answer", { decision_id: decision.decision_id, action_digest: decision.action_digest, answer });
       if (answer === "approve") settle("ALLOW", `Approved. The agent can repeat this action once within ${result.minutes} min.`);
       else settle("BLOCK", "Denied. This action stays blocked for the rest of the session.");
       countWaiting();
@@ -313,6 +342,9 @@ function countWaiting() {
 
 /* Sessions */
 
+const picks = [...document.querySelectorAll("select.session")];
+const current = () => picks[0].value;
+let picked = false;
 let edges = [];
 let selected = null;
 
@@ -327,17 +359,26 @@ function remember(event) {
 }
 
 function listSessions() {
-  const select = $("session");
-  const known = new Set([...select.options].map((option) => option.value));
+  const known = new Set([...picks[0].options].map((option) => option.value));
   for (const id of sessions.keys()) {
     if (known.has(id)) continue;
     // The newest session is on top, and chosen until someone picks another.
-    const follow = !select.dataset.picked;
-    select.prepend(el("option", { value: id }, id || "(none)"));
-    if (follow) select.selectedIndex = 0;
+    for (const pick of picks) {
+      pick.prepend(el("option", { value: id }, id || "(none)"));
+      if (!picked) pick.selectedIndex = 0;
+    }
   }
 }
-$("session").addEventListener("change", () => { $("session").dataset.picked = "yes"; selected = null; drawGraph(); });
+
+function pickSession(id) {
+  picked = true;
+  selected = null;
+  for (const pick of picks) pick.value = id;
+  opened[tabs.find((t) => t.getAttribute("aria-selected") === "true").id.slice(4)]?.();
+}
+for (const pick of picks) pick.addEventListener("change", () => pickSession(pick.value));
+opened.sessions = drawGraph;
+opened.activity = clearAnswered;
 
 function graphNode(id, kind, title, text, detail) {
   const button = el("button", { class: "node", "data-id": id, "aria-pressed": "false", title: text },
@@ -350,7 +391,7 @@ function graphNode(id, kind, title, text, detail) {
 }
 
 function drawGraph() {
-  const session = sessions.get($("session").value);
+  const session = sessions.get(current());
   const decisions = (session?.decisions ?? []).slice(-MAX_NODES).reverse();
   const has = decisions.length > 0;
   for (const id of ["graph", "legend"]) $(id).hidden = !has;
@@ -500,17 +541,10 @@ async function update() {
   if (added.length) {
     addRows(added, !first);
     listSessions();
-    const session = $("session").value;
-    if (!$("view-sessions").hidden && added.some((event) => event.session === session)) drawGraph();
+    if (visible("sessions") && added.some((event) => event.session === current())) drawGraph();
+    for (const [name, update] of Object.entries(changed)) if (visible(name)) update();
   }
   showChain();
 }
 
-openView(location.hash.slice(1));
-streamEmpty();
-countWaiting();
-(async function follow() {
-  if (!document.hidden) await poll();
-  setTimeout(follow, POLL_MS);
-})();
-document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+

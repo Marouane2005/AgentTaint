@@ -203,13 +203,40 @@ pub struct Replay {
     // shortcut: the whole log in memory, read it in parts for logs of many gigabytes.
     log: Arc<Vec<Record>>,
     recording: Recording,
+    runs: Vec<(Run, Vec<Entry>)>,
 }
+
+/// Events that one request leads to at the most, or a few more.
+const ONE_REQUEST: u64 = 64;
 
 impl Replay {
     pub fn open(log: &Path, key: VerifyingKey, recording: &Path) -> Result<Self, ReplayError> {
         let mut records = Vec::new();
         LogReader::new(log, key).read_new(|record| records.push(record.clone()))?;
-        Ok(Self { log: Arc::new(records), recording: Recording::open(recording)? })
+        let recording = Recording::open(recording)?;
+        let runs = recording.runs().to_vec();
+        Ok(Self { log: Arc::new(records), recording, runs })
+    }
+
+    /// [`Self::open`] while a gateway may be writing. The request it is busy
+    /// with is left out: only the log or only the recording has it.
+    pub fn open_running(
+        log: &Path,
+        key: VerifyingKey,
+        recording: &Path,
+    ) -> Result<Self, ReplayError> {
+        let mut replay = Self::open(log, key, recording)?;
+        let length = replay.log.len() as u64;
+        for (_, entries) in &mut replay.runs {
+            entries.retain(|entry| entry.next <= length);
+        }
+        replay.runs.retain(|(run, _)| run.first <= length);
+        let end = replay.runs.last().map_or(0, |(run, e)| e.last().map_or(run.first, |e| e.next));
+        // More than that is missing from the recording, which is an error.
+        if length - end <= ONE_REQUEST {
+            Arc::make_mut(&mut replay.log).truncate(usize::try_from(end).unwrap_or(usize::MAX));
+        }
+        Ok(replay)
     }
 
     /// Makes every recorded decision again. Fails at the first that differs.
@@ -227,7 +254,7 @@ impl Replay {
     pub fn moment(&mut self, sequence: u64) -> Result<Moment, ReplayError> {
         let unrecorded = || ReplayError::Unrecorded(sequence);
         let (run, step) = self.recording.find(sequence).ok_or_else(unrecorded)?;
-        let (start, entries) = self.recording.runs().get(run).cloned().ok_or_else(unrecorded)?;
+        let (start, entries) = self.runs.get(run).cloned().ok_or_else(unrecorded)?;
         let seen = Shared::default();
         let mut gateway = self.gateway(run, &start, None, &seen)?;
         for entry in entries.iter().take(step + 1) {
@@ -242,7 +269,7 @@ impl Replay {
     }
 
     fn run_all(&mut self, other: Option<Arc<CedarPolicyEngine>>) -> Result<Report, ReplayError> {
-        let runs = self.recording.runs().to_vec();
+        let runs = self.runs.clone();
         let events = self.log.len() as u64;
         let first = runs.first().map_or(events, |(run, _)| run.first);
         let mut report = Report {

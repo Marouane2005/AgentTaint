@@ -161,7 +161,8 @@ enum Command {
         compare: Option<PathBuf>,
     },
     /// Serve a local web page with live decisions, held actions to approve or
-    /// deny, and where arguments came from. Prints the address to open.
+    /// deny, agents and their budgets, the policy, the sandbox and replays.
+    /// Prints the address to open.
     Dashboard {
         #[arg(long)]
         config: PathBuf,
@@ -375,7 +376,7 @@ fn main() -> ExitCode {
         Command::Dashboard { config, key, log_public_key, approver, minutes, listen } => {
             let time = Duration::from_secs(minutes.saturating_mul(60));
             approver_for(&config, &key, &log_public_key, &approver)
-                .and_then(|approver| dashboard(approver, time, listen))
+                .and_then(|approver| dashboard(&config, approver, time, listen))
         }
         Command::Capability { action } => capability(action),
         Command::Verify { log, public_key } => verify(&log, &public_key),
@@ -752,12 +753,13 @@ fn approve(
 }
 
 fn dashboard(
+    config: &Path,
     approver: Approver,
     valid_for: Duration,
     listen: SocketAddr,
 ) -> Result<ExitCode, Failure> {
     let listener = bind(listen)?;
-    let (page, url) = Dashboard::new(&listener, approver, valid_for)?;
+    let (page, url) = Dashboard::new(&listener, &Config::load(config)?, approver, valid_for)?;
     println!("{url}");
     page.serve(&listener)?;
     Ok(ExitCode::SUCCESS)

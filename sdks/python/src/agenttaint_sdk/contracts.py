@@ -251,6 +251,7 @@ class EventKind(str, Enum):
     AGENT_SPAWNED = "agent_spawned"
     SANDBOX_RAN = "sandbox_ran"
     SESSION_STOPPED = "session_stopped"
+    CONTROL_ACTION = "control_action"
     LOG_RECOVERED = "log_recovered"
 
 
