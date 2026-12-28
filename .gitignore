@@ -4,6 +4,8 @@
 __pycache__/
 .venv/
 /sdks/python/dist/
+/sdks/typescript/dist/
+node_modules/
 *.log
 *.log.head
 *.log.checkpoints

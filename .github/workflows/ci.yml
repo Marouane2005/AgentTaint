@@ -58,6 +58,20 @@ jobs:
       - run: uv run --locked --python 3.10 pytest
         working-directory: sdks/python
 
+  typescript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Ubuntu denies this by default. Without it, the sandbox tests can only
+      # check that the sandbox refuses to run.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: rustup toolchain install 1.85.1 --profile minimal && rustup default 1.85.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci && npm run check && npm run build && npm test
+        working-directory: sdks/typescript
+
   benchmark:
     runs-on: ubuntu-latest
     # Shared runners are too uneven to block on a latency target.

@@ -2,7 +2,7 @@
 
 AgentTaint decides whether an AI agent's action may go ahead by asking where its arguments came from. If a web page, an email or a tool result chose the recipient, the domain or the command, the action is blocked or held for a person, whatever the agent believes it is doing.
 
-This repository is the Rust core. The first product on it is the **AgentTaint Gateway**: a firewall for MCP tool calls and outgoing HTTP requests, with a signed audit log that cannot be edited unnoticed. A process sandbox and a [Python SDK](sdks/python) belong to it.
+This repository is the Rust core. The first product on it is the **AgentTaint Gateway**: a firewall for MCP tool calls and outgoing HTTP requests, with a signed audit log that cannot be edited unnoticed. A process sandbox and SDKs for [Python](sdks/python) and [TypeScript](sdks/typescript) belong to it.
 
 ```text
 agent ──▶ normalise ──▶ taint ──▶ policy ──▶ audit (on disk) ──▶ enforce ──▶ tool
@@ -199,13 +199,14 @@ PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
 AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs
 cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
 (cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance
+(cd sdks/typescript && npm ci && npm run check && npm test)   # TypeScript SDK and conformance
 ```
 
 Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Cargo.lock` keeps `psm` at 0.1.28. Run the full build after `cargo update`.
 
 ## Not built yet
 
-- release packages and container images, for the programs and the SDK
+- release packages and container images, for the programs and the SDKs
 - parser fuzzing in CI
 - scheduling and messages between agents
 
