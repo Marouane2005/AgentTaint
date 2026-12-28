@@ -10,6 +10,7 @@ One for every place where the platform reads something that an attacker, or a br
 | `graphql` | Queries in documents and envelopes | Knowing that it is GraphQL never shows fewer fields. |
 | `http` | Requests and responses on the wire | With nothing trusted, no request is released. |
 | `lsp` | An editor's messages | |
+| `machine` | The files a microVM sends back | Nothing outside the writable folder changes. |
 | `mcp` | JSON-RPC from both sides | No call is passed on without an event. |
 | `policy` | Policies in both languages | Cedar accepts whatever the checker accepts. |
 | `recording` | The file a replay reads | |

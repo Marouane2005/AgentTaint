@@ -26,3 +26,6 @@ aya = "0.13.1"
 libc.workspace = true
 nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { workspace = true, features = ["hostname", "mount", "ptrace", "sched"] }

@@ -63,6 +63,10 @@ pub struct WorkspaceConfig {
     #[serde(default)]
     pub network: NetworkPolicy,
     pub limits: ResourceLimits,
+    /// The sandbox that commands run in: a program next to the gateway, or a
+    /// path.
+    #[serde(default = "process_sandbox")]
+    pub sandbox: PathBuf,
 }
 
 /// Makes every action need a capability token.
@@ -142,6 +146,9 @@ pub struct Config {
     pub decision_timeout_ms: u64,
 }
 
+fn process_sandbox() -> PathBuf {
+    "agenttaint-sandbox".into()
+}
 fn high() -> RiskTier {
     RiskTier::High
 }
@@ -232,6 +239,10 @@ impl Config {
                     .map_err(|source| ConfigError::Io { path: path.to_owned(), source })
             };
             workspace.root = real(&base.join(&workspace.root))?;
+            let has_folder = workspace.sandbox.components().count() > 1;
+            if has_folder {
+                workspace.sandbox = real(&base.join(&workspace.sandbox))?;
+            }
             // Whoever may write there could forge the log or approve itself.
             let of_capabilities = config.capabilities.iter();
             let of_capabilities =
@@ -246,7 +257,9 @@ impl Config {
             let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
             let more =
                 of_capabilities.chain(issuer_key).chain(&config.recording).map(PathBuf::as_path);
-            for file in own.into_iter().chain(more) {
+            // Nor may a command replace the sandbox of the next one.
+            let sandbox = has_folder.then_some(workspace.sandbox.as_path());
+            for file in own.into_iter().chain(more).chain(sandbox) {
                 let folder = file.parent().filter(|p| !p.as_os_str().is_empty());
                 let folder = real(folder.unwrap_or(Path::new(".")))?;
                 if folder.join(file.file_name().unwrap_or_default()).starts_with(&workspace.root) {
@@ -264,6 +277,13 @@ impl Config {
             config.policy.extra_policies.push_str(&policies);
         }
         Ok(config)
+    }
+
+    /// The sandbox program for commands. `gateway` is the gateway's own.
+    pub fn sandbox(&self, gateway: &Path) -> PathBuf {
+        let name = self.workspace.as_ref().map_or_else(process_sandbox, |w| w.sandbox.clone());
+        // An absolute path replaces all of it.
+        gateway.with_file_name(name)
     }
 
     pub(crate) fn log_key(&self) -> Result<SigningKey, ConfigError> {

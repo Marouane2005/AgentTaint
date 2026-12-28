@@ -69,7 +69,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
 | 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*` (also for agents that agents start); `contracts`: `attenuation_refuses_every_kind_of_escalation` |
-| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. Agents that share a session reach only what their own capability covers. `sandbox-ebpf` repeats the file and network rules in the kernel, for a program that got out. | `sandbox-process`: `invariant_11_*` (6); `sandbox-ebpf`: `invariant_11_*` (2, need root); `gateway`: `invariant_11_*` |
+| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. Agents that share a session reach only what their own capability covers. `sandbox-ebpf` repeats the file and network rules in the kernel, for a program that got out. `sandbox-microvm` puts the process sandbox into a virtual machine without a network interface. One suite tries all three from the inside. | `sandbox-process`: `invariant_11_*`; `sandbox-ebpf`: `invariant_11_*` (need root); `sandbox-microvm`: `invariant_11_*` (those that start a machine need `/dev/kvm`); `gateway`: `invariant_11_*` |
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. With `recording` configured, a replay reproduces the log byte by byte. | `policy-engine` and `gateway`: `invariant_12_*`; the gateway replays every case of the corpus |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
@@ -111,8 +111,10 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 
 **Sandbox**
 
-- Sandboxed programs share the host's kernel. A hole in it can defeat both layers.
-- The gateway runs workspace commands in the process sandbox only. The kernel layer needs root and is started on its own; its denials go to its own file, not to the audit log.
+- In tiers T1 and T2, sandboxed programs share the host's kernel. A hole in it can defeat both layers. In T3 they have a kernel of their own; there, the way out is a hole in KVM or the monitor.
+- What a microVM sends back is checked against the spec, not for sense: like every sandboxed program, it can write anything it likes to the writable files.
+- Whoever can write to the parts of a microVM (kernel, image, guest programs, snapshot) decides what runs in it. Keep them where the agent cannot write.
+- The gateway runs workspace commands in the process sandbox unless `workspace.sandbox` names another. The kernel layer needs root and is started on its own; its denials go to its own file, not to the audit log.
 
 **Audit log**
 

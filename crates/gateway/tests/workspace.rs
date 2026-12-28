@@ -223,6 +223,28 @@ fn only_this_user_can_use_the_socket() {
 }
 
 #[test]
+fn another_sandbox_can_be_named_but_not_one_a_command_could_replace() {
+    let setup = Setup::with_workspace(Preset::Balanced, Vec::new());
+    let gateway = Path::new("/usr/bin/agenttaint-gateway");
+    let path = setup.path("agenttaint.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut with = |sandbox: &str| {
+        config["workspace"]["sandbox"] = json!(sandbox);
+        std::fs::write(&path, config.to_string()).unwrap();
+        Config::load(&path).map(|config| config.sandbox(gateway))
+    };
+    let name = "agenttaint-sandbox-microvm";
+    assert_eq!(with(name).unwrap(), Path::new("/usr/bin").join(name));
+    std::fs::create_dir(setup.path("bin")).unwrap();
+    for file in ["bin/other", "workspace/other"] {
+        std::fs::write(setup.path(file), "").unwrap();
+    }
+    assert_eq!(with("./bin/other").unwrap(), setup.path("bin/other").canonicalize().unwrap());
+    assert!(matches!(with("workspace/other"), Err(ConfigError::Exposed(_))));
+    assert!(matches!(with("bin/missing"), Err(ConfigError::Io { .. })));
+}
+
+#[test]
 fn keys_and_logs_cannot_lie_in_the_workspace() {
     let setup = Setup::with_workspace(Preset::Balanced, Vec::new());
     let path = setup.path("agenttaint.json");

@@ -137,10 +137,12 @@ fn refused_arguments(
     let namespaces = NAMESPACES
         .iter()
         .map(|f| rule(vec![SeccompCondition::new(0, Qword, MaskedEq(*f as u64), *f as u64)]));
-    // Both type into the terminal the sandbox was started from.
+    // Both type into the terminal the sandbox was started from. The musl
+    // library has another type for them.
+    #[allow(clippy::unnecessary_cast)]
     let terminal = [TIOCSTI, TIOCLINUX]
         .iter()
-        .map(|request| rule(vec![SeccompCondition::new(1, Dword, Eq, *request)]));
+        .map(|request| rule(vec![SeccompCondition::new(1, Dword, Eq, *request as u64)]));
     Ok(BTreeMap::from([
         (SYS_clone, namespaces.collect::<Result<_, _>>()?),
         (SYS_ioctl, terminal.collect::<Result<_, _>>()?),

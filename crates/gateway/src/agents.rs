@@ -362,8 +362,8 @@ pub struct Agents {
 }
 
 impl Agents {
-    /// `sandbox` is the `agenttaint-sandbox` program, for commands in the
-    /// workspace if there is one.
+    /// `sandbox` is the program that [`Config::sandbox`] names, for commands in
+    /// the workspace if there is one.
     pub fn new(
         config: &Config,
         firewall: Arc<Mutex<McpFirewall>>,

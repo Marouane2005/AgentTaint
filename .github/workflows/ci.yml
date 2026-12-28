@@ -28,6 +28,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Includes the crate boundary check and the conformance corpus.
       - run: cargo test --workspace --locked
+      # The programs that run inside a microVM have to be static.
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --locked --target x86_64-unknown-linux-musl -p agent-os-sandbox-microvm -p agent-os-sandbox-process
       - name: Lines per crate
         run: for crate in crates/*/; do echo "$(cat "$crate"src/*.rs | wc -l) $crate"; done
 
@@ -36,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        crate: [contracts, taint-engine, policy-engine, policy-dsl, audit-log, sandbox-process, sandbox-ebpf, capabilities, graphql-inspect, replay-db, scheduler, kernel-bus, gateway]
+        crate: [contracts, taint-engine, policy-engine, policy-dsl, audit-log, sandbox-process, sandbox-ebpf, sandbox-microvm, capabilities, graphql-inspect, replay-db, scheduler, kernel-bus, gateway]
     steps:
       - uses: actions/checkout@v4
       # Ubuntu denies this by default. Without it, the sandbox tests can only
@@ -94,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [argument, audit_log, contracts, graphql, http, lsp, mcp, policy, recording, sandbox_spec, tokens, workspace]
+        target: [argument, audit_log, contracts, graphql, http, lsp, machine, mcp, policy, recording, sandbox_spec, tokens, workspace]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal

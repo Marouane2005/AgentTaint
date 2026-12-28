@@ -11,6 +11,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("contracts", &[]),
     ("sandbox-process", &["contracts"]),
     ("sandbox-ebpf", &["contracts"]),
+    ("sandbox-microvm", &["contracts"]),
     ("taint-engine", &["contracts"]),
     ("policy-engine", &["contracts"]),
     ("policy-dsl", &["contracts"]),

@@ -1,4 +1,4 @@
-//! Runs real programs under the kernel programs.
+//! The shared conformance suite, and what only the kernel programs promise.
 //!
 //! That takes root, so it only happens when `AGENTTAINT_TEST_ROOT` is set. The
 //! tests then start the sandbox with `sudo -n`. The `inside_*` tests are the
@@ -18,6 +18,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+#[path = "../../../conformance/sandbox/mod.rs"]
+mod conformance;
+
 const PROGRAM: &str = env!("CARGO_BIN_EXE_agenttaint-sandbox-ebpf");
 
 /// `cargo test -p` builds only the programs of this package.
@@ -35,6 +38,40 @@ fn process_sandbox() -> PathBuf {
         folder.join("agenttaint-sandbox")
     };
     BUILT.get_or_init(build).clone()
+}
+
+/// Whether these tests may use root and this kernel has the BPF LSM. If it has
+/// not, checks that nothing runs.
+fn usable(command: &[String]) -> bool {
+    if std::env::var_os("AGENTTAINT_TEST_ROOT").is_none() {
+        eprintln!("skipped: set AGENTTAINT_TEST_ROOT to run this with sudo");
+        return false;
+    }
+    let active = fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
+    if active.split(',').any(|name| name.trim() == "bpf") {
+        return true;
+    }
+    let output = Command::new("sudo").arg("-n").args(command).output().unwrap();
+    assert_eq!(output.status.code(), Some(125));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("BPF LSM is not active"));
+    false
+}
+
+/// For the conformance suite.
+fn sandbox(verb: &str, spec: &Path) -> Option<Command> {
+    let helper = process_sandbox();
+    let words = [PROGRAM, verb, "--spec", spec.to_str().unwrap(), "--process-sandbox"];
+    let words = words.into_iter().chain(helper.to_str()).map(str::to_owned).collect::<Vec<_>>();
+    if !usable(&words) {
+        return None;
+    }
+    let mut command = Command::new("sudo");
+    command.arg("-n").args(words);
+    Some(command)
+}
+
+fn slower() -> u32 {
+    1
 }
 
 struct Fixture {
@@ -133,19 +170,13 @@ impl Fixture {
     /// `None` when the tests may not use root, or when this kernel has no BPF
     /// LSM, after checking the refusal.
     fn run(&self) -> Option<Output> {
-        if std::env::var_os("AGENTTAINT_TEST_ROOT").is_none() {
-            eprintln!("skipped: set AGENTTAINT_TEST_ROOT to run this with sudo");
+        let command = self.command();
+        if !usable(&command) {
             return None;
         }
-        let output = Command::new("sudo").arg("-n").args(self.command()).output().unwrap();
-        let said = String::from_utf8_lossy(&output.stderr);
-        eprintln!("{}{said}", String::from_utf8_lossy(&output.stdout));
-        let active = fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
-        if !active.split(',').any(|name| name.trim() == "bpf") {
-            assert_eq!(output.status.code(), Some(125));
-            assert!(said.contains("BPF LSM is not active"));
-            return None;
-        }
+        let output = Command::new("sudo").arg("-n").args(command).output().unwrap();
+        eprintln!("{}", String::from_utf8_lossy(&output.stdout));
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
         Some(output)
     }
 

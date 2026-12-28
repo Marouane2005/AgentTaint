@@ -1,0 +1,37 @@
+[package]
+name = "agent-os-sandbox-microvm"
+description = "The process sandbox inside a microVM of its own: Firecracker or Cloud Hypervisor, reached over vsock only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "agenttaint-sandbox-microvm"
+path = "src/main.rs"
+
+[[bin]]
+name = "agenttaint-microvm-guest"
+path = "src/bin/agenttaint-microvm-guest.rs"
+
+[dependencies]
+agent-os-contracts.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom.workspace = true
+hex.workspace = true
+landlock.workspace = true
+nix = { workspace = true, features = ["fs", "mount", "process", "signal", "socket", "time", "user"] }
+rustix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { workspace = true, features = ["hostname", "ptrace", "sched"] }

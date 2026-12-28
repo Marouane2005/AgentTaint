@@ -106,6 +106,8 @@ The spec lists the files, the network and the resources a program gets; everythi
 
 `agenttaint-sandbox-ebpf` takes the same spec and adds a second layer inside the kernel, which also holds for a program that escaped the first. It limits all processes together, and reports every refused file and connection with the agent's name. It needs root and a kernel with BPF LSM; see [its README](crates/sandbox-ebpf/README.md).
 
+`agenttaint-sandbox-microvm` runs the same sandbox in a virtual machine of its own, with Firecracker or Cloud Hypervisor, so that not even a hole in the kernel leads to the host. It needs `/dev/kvm`, a kernel and a disk image; see [its README](crates/sandbox-microvm/README.md).
+
 ### Approve a held call
 
 ```sh
@@ -218,7 +220,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `allowlist` | Trusted in every session: `*@corp.example`, `https://api.example/v1/`, `/workspace/` or an exact value. |
 | `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. Tools, HTTP methods and GraphQL fields; domains and recipients. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
-| `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment` and `network`. |
+| `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment`, `network` and `sandbox`, the program that runs the commands. |
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
@@ -239,6 +241,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`replay-db`](crates/replay-db) | Stores what each decision was based on, for a replay. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |
+| [`sandbox-microvm`](crates/sandbox-microvm) | The same in a virtual machine per program: `agenttaint-sandbox-microvm`. |
 | [`capabilities`](crates/capabilities) | Issues, delegates, revokes and checks capability tokens and their budgets. |
 | [`scheduler`](crates/scheduler) | Bounds the number of agents, notices loops and shares out turns. |
 | [`kernel-bus`](crates/kernel-bus) | The Unix socket and the mailboxes between agents. |
@@ -259,6 +262,7 @@ cargo fmt --all --check
 cargo deny check
 PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
 AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs
+AGENTTAINT_MICROVM=machine.json cargo test -p agent-os-sandbox-microvm   # with /dev/kvm, for the machines
 cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
 cargo +nightly fuzz run --target x86_64-unknown-linux-gnu policy fuzz/corpus/policy fuzz/seeds/policy   # one of the fuzz targets
 (cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance

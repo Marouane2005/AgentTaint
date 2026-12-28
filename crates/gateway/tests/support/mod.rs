@@ -59,6 +59,7 @@ impl Setup {
                     cpu_millis_per_second: 1000,
                     wall_clock_ms: 20_000,
                 },
+                sandbox: "agenttaint-sandbox".into(),
             });
         }
         let path = dir.path().join("agenttaint.json");

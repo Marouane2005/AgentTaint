@@ -587,8 +587,8 @@ fn start_workspace(
     listen: &Path,
     firewall: &Arc<Mutex<McpFirewall>>,
 ) -> Result<impl FnOnce() -> Result<(), Failure> + Send + use<>, Failure> {
-    let sandbox = std::env::current_exe()?.with_file_name("agenttaint-sandbox");
     let config = Config::load(&session.config)?;
+    let sandbox = config.sandbox(&std::env::current_exe()?);
     let workspace = Workspace::new(&config, Arc::clone(firewall), sandbox)
         .map_err(|e| format!("no workspace: {e}"))?;
     let listener = workspace::bind(listen).map_err(|e| format!("{}: {e}", listen.display()))?;
@@ -602,8 +602,8 @@ fn start_agents(
     listen: &Path,
     firewall: &Arc<Mutex<McpFirewall>>,
 ) -> Result<impl FnOnce() -> Result<(), Failure> + Send + use<>, Failure> {
-    let sandbox = std::env::current_exe()?.with_file_name("agenttaint-sandbox");
     let config = Config::load(&session.config)?;
+    let sandbox = config.sandbox(&std::env::current_exe()?);
     let agents = Agents::new(&config, Arc::clone(firewall), sandbox)?;
     let listener = workspace::bind(listen).map_err(|e| format!("{}: {e}", listen.display()))?;
     eprintln!("Agents on {}", listen.display());

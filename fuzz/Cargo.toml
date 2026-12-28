@@ -20,6 +20,7 @@ agent-os-graphql-inspect = { path = "../crates/graphql-inspect" }
 agent-os-policy-dsl = { path = "../crates/policy-dsl" }
 agent-os-policy-engine = { path = "../crates/policy-engine" }
 agent-os-replay-db = { path = "../crates/replay-db" }
+agent-os-sandbox-microvm = { path = "../crates/sandbox-microvm" }
 agent-os-sandbox-process = { path = "../crates/sandbox-process" }
 agent-os-taint-engine = { path = "../crates/taint-engine" }
 libfuzzer-sys = "0.4"
@@ -68,6 +69,13 @@ bench = false
 [[bin]]
 name = "lsp"
 path = "fuzz_targets/lsp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "machine"
+path = "fuzz_targets/machine.rs"
 test = false
 doc = false
 bench = false

@@ -2,7 +2,7 @@
 //!
 //! The agent asks over a Unix socket, one JSON object per connection, and never
 //! gets the folder itself: each request is decided like any other action, then
-//! carried out here. Commands run in the process sandbox. What a command prints
+//! carried out here. Commands run in a sandbox. What a command prints
 //! or a file holds is registered before the agent sees it.
 
 use crate::mcp::summary;
@@ -135,7 +135,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// `sandbox` is the `agenttaint-sandbox` program.
+    /// `sandbox` is the program that [`Config::sandbox`] names.
     pub fn new(
         config: &Config,
         firewall: Arc<Mutex<McpFirewall>>,
