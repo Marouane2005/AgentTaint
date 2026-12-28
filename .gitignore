@@ -19,3 +19,8 @@ node_modules/
 *.revoked
 *.stopped
 .env
+
+# Made by the scripts and by compose.yaml
+/dist/
+/agenttaint/
+/agenttaint-demo/
