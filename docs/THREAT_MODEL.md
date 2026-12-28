@@ -21,6 +21,7 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | **Malicious MCP server** | Tool descriptions, results, notifications, requests to the client | All of it is registered as untrusted before the agent sees it. Malformed and unsolicited responses are dropped. |
 | **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is limited only if it runs in the sandbox. |
 | **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Agents in one session are told apart by their capabilities, if configured; what one of them read taints the actions of all. Messages between them are untrusted and keep their origin. An agent it starts gets part of its own rights. |
+| **Interceptor somebody else wrote** | Which actions it reports, and how it reads them | The gateway decides, and can only decide what it is asked: an interceptor that lets something pass unasked is not noticed. What it hands in is always untrusted, and it cannot call an argument harmless. |
 | **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
 | **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs the access token of a person, and their CSRF token for every change. |
 

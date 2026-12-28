@@ -1,4 +1,5 @@
-use crate::{Config, Gateway, Outcome, Permit, StartError, ToolConfig, explain};
+use crate::interceptors::Action;
+use crate::{Chain, Config, Gateway, Outcome, Permit, StartError, ToolConfig, explain};
 use agent_os_contracts::{
     ActionRequest, ContractVersion, OperationKind, PolicyDecision, RiskTier, SourceKind, SpanId,
     ToolCall, Trust, TypedArgument,
@@ -243,28 +244,10 @@ impl McpFirewall {
 
     /// Runs the decision path for one call.
     fn decide(&mut self, call: ToolCall, meta: Option<&Value>) -> Result<Permit, Outcome> {
-        let tool = self.tools.get(&call.name);
-        let risk = tool.map_or(self.default_risk, |t| t.risk);
-        let arguments = call
-            .arguments
-            .into_iter()
-            .map(|(name, value)| {
-                let kind = tool
-                    .and_then(|t| t.arguments.get(&name).copied())
-                    .unwrap_or_else(|| classify_argument(&name, &value));
-                (name, TypedArgument { kind, value })
-            })
-            .collect();
-        let request = ActionRequest {
-            contract_version: ContractVersion::CURRENT,
-            agent_id: self.agent_id.clone(),
-            session_id: self.session_id.clone(),
-            operation: OperationKind::McpTool,
-            target: call.name,
-            arguments,
-            declared_lineage: declared_lineage(meta),
-            observed_inputs: Vec::new(),
-        };
+        let (operation, kinds) = (OperationKind::McpTool, BTreeMap::new());
+        let action = Action { operation, target: call.name, arguments: call.arguments, kinds };
+        let (mut request, risk) = self.typed(action);
+        request.declared_lineage = declared_lineage(meta);
         let presented = meta.and_then(|m| m.get(META_APPROVAL)?.as_str());
         let outcome = match meta.and_then(|m| m.get(META_CAPABILITY)) {
             // One that cannot be read must not fall back to the session's own.
@@ -277,6 +260,46 @@ impl McpFirewall {
         match outcome {
             Outcome::Released(permit) => Ok(permit),
             refusal => Err(refusal),
+        }
+    }
+}
+
+impl McpFirewall {
+    /// Names what the arguments of an action are, and how risky it is.
+    fn typed(&self, action: Action) -> (ActionRequest, RiskTier) {
+        let tool = self.tools.get(&action.target);
+        let kind_of = |name: &str, value: &Value| {
+            let configured = tool.and_then(|t| t.arguments.get(name).copied());
+            let claimed = action.kinds.get(name).copied().filter(|kind| kind.is_sensitive());
+            configured.or(claimed).unwrap_or_else(|| classify_argument(name, value))
+        };
+        let arguments = action
+            .arguments
+            .into_iter()
+            .map(|(name, value)| {
+                (name.clone(), TypedArgument { kind: kind_of(&name, &value), value })
+            })
+            .collect();
+        let request = ActionRequest {
+            contract_version: ContractVersion::CURRENT,
+            agent_id: self.agent_id.clone(),
+            session_id: self.session_id.clone(),
+            operation: action.operation,
+            target: action.target,
+            arguments,
+            declared_lineage: BTreeMap::new(),
+            observed_inputs: Vec::new(),
+        };
+        (request, tool.map_or(self.default_risk, |t| t.risk))
+    }
+
+    /// Decides on an action that another interceptor saw.
+    #[cfg(unix)]
+    pub(crate) fn decide_action(&mut self, action: Action, chain: Option<Chain>) -> Outcome {
+        let (request, risk) = self.typed(action);
+        match chain {
+            Some(chain) => self.gateway.authorize_under(chain, request, risk, None),
+            None => self.gateway.authorize(request, risk, None),
         }
     }
 }

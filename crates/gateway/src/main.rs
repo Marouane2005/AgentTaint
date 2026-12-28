@@ -9,6 +9,7 @@ use agent_os_contracts::{
 use agent_os_gateway::agents::Agents;
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::egress::Egress;
+use agent_os_gateway::interceptors::Interceptors;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
 use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
@@ -90,6 +91,16 @@ enum Command {
     /// others, send each other messages and use the workspace, each with its
     /// own capability.
     Agents {
+        #[command(flatten)]
+        session: Session,
+        /// Unix socket to create.
+        #[arg(long)]
+        listen: PathBuf,
+    },
+    /// Decide for interceptors of your own: programs that sit in front of
+    /// something else agents act on, and ask over the socket. docs/PLUGINS.md
+    /// describes what they send.
+    Interceptors {
         #[command(flatten)]
         session: Session,
         /// Unix socket to create.
@@ -308,6 +319,9 @@ struct Beside {
     /// Also serve other agents of the session, through this Unix socket.
     #[arg(long)]
     agents: Option<PathBuf>,
+    /// Also decide for interceptors of your own, through this Unix socket.
+    #[arg(long)]
+    interceptors: Option<PathBuf>,
 }
 
 impl Beside {
@@ -320,6 +334,9 @@ impl Beside {
         }
         if let Some(listen) = &self.agents {
             std::thread::spawn(start_agents(session, listen, firewall)?);
+        }
+        if let Some(listen) = &self.interceptors {
+            std::thread::spawn(start_interceptors(listen, firewall)?);
         }
         Ok(())
     }
@@ -363,6 +380,10 @@ fn main() -> ExitCode {
         Command::Agents { session, listen } => session
             .open()
             .and_then(|firewall| start_agents(&session, &listen, &Arc::new(Mutex::new(firewall))))
+            .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
+        Command::Interceptors { session, listen } => session
+            .open()
+            .and_then(|firewall| start_interceptors(&listen, &Arc::new(Mutex::new(firewall))))
             .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
         Command::Stop { config, session, key, approver } => {
             stop(&config, &session, &key, &approver)
@@ -630,6 +651,17 @@ fn start_agents(
     let listener = workspace::bind(listen).map_err(|e| format!("{}: {e}", listen.display()))?;
     eprintln!("Agents on {}", listen.display());
     Ok(move || Ok(agents.serve(&listener)?))
+}
+
+/// [`start_egress`] for the interceptors of the session.
+fn start_interceptors(
+    listen: &Path,
+    firewall: &Arc<Mutex<McpFirewall>>,
+) -> Result<impl FnOnce() -> Result<(), Failure> + Send + use<>, Failure> {
+    let interceptors = Interceptors::new(Arc::clone(firewall));
+    let listener = workspace::bind(listen).map_err(|e| format!("{}: {e}", listen.display()))?;
+    eprintln!("Interceptors on {}", listen.display());
+    Ok(move || Ok(interceptors.serve(&listener)?))
 }
 
 fn serve_mcp(

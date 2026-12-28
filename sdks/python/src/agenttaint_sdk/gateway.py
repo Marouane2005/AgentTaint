@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .contracts import AgentMessage, PolicyDecision, SourceKind, Trust, Verdict
+from .contracts import CONTRACT_VERSION, AgentMessage, PolicyDecision, SourceKind, Trust, Verdict
 from .programs import GATEWAY, find_program
 
 
@@ -384,6 +384,84 @@ def agents(
     return Listener(["agents", *arguments], re.escape(path))
 
 
+def interceptors(
+    config: Any,
+    socket_path: Any,
+    *,
+    task: str | None = None,
+    session: str | None = None,
+    capability: Any = None,
+) -> Listener:
+    """Decides for programs that ask with an :class:`Interceptor`."""
+    path = os.fspath(socket_path)
+    arguments = [*_session_arguments(config, task, session, capability), f"--listen={path}"]
+    return Listener(["interceptors", *arguments], re.escape(path))
+
+
+def _ask(path: str, request: dict[str, Any], expected: str) -> dict[str, Any]:
+    with socket.socket(socket.AF_UNIX) as connection:
+        try:
+            connection.connect(path)
+            connection.sendall(json.dumps(request).encode() + b"\n")
+            with connection.makefile("rb") as stream:
+                answer = json.loads(stream.read())
+        except (OSError, ValueError) as error:
+            raise GatewayError(f"the gateway does not answer: {error}") from error
+    if expected in answer:
+        return dict(answer)
+    if refused := answer.get("refused"):
+        verdict = Verdict(refused["verdict"])
+        raise Refused(refused["explanation"], verdict, refused["reason"], refused["id"])
+    raise GatewayError(str(answer.get("error", answer)))
+
+
+class Interceptor:
+    """Asks the gateway on behalf of something else that agents act on.
+
+    Put it in front of a database, a mail server or the like: carry out what
+    :meth:`decide` returns, and hand out only what went through :meth:`observe`.
+    Like the other clients it raises :class:`Refused` and :class:`GatewayError`;
+    after either, let nothing pass.
+    """
+
+    def __init__(self, socket_path: Any) -> None:
+        self._path = os.fspath(socket_path)
+        #: The session that everything counts for.
+        self.session = str(self._ask({"hello": {}}, "hello")["hello"]["session"])
+
+    def decide(
+        self,
+        operation: str,
+        target: str,
+        arguments: dict[str, Any],
+        *,
+        kinds: dict[str, str] | None = None,
+        capability: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        """The arguments to use, if the action is allowed.
+
+        ``target`` is what is used, like ``sql.query``. ``kinds`` marks arguments
+        that are more sensitive than they look, for example as ``opaque``.
+        """
+        action = {
+            "operation": operation,
+            "target": target,
+            "arguments": arguments,
+            "kinds": kinds or {},
+        }
+        request: dict[str, Any] = {"decide": action}
+        if capability is not None:
+            request["capability"] = capability
+        return dict(self._ask(request, "allowed")["allowed"]["arguments"])
+
+    def observe(self, origin: str, content: str) -> str:
+        """Registers what the agent is about to read, as untrusted. Returns its id."""
+        return str(self._ask({"observe": {"origin": origin, "content": content}}, "span")["span"])
+
+    def _ask(self, request: dict[str, Any], expected: str) -> dict[str, Any]:
+        return _ask(self._path, {"contract_version": CONTRACT_VERSION, **request}, expected)
+
+
 class Workspace:
     """Commands and files in the workspace of a gateway, from the agent's side.
 
@@ -410,20 +488,7 @@ class Workspace:
         self._ask({"write": {"path": path, "content": content}}, "written")
 
     def _ask(self, request: dict[str, Any], expected: str) -> dict[str, Any]:
-        with socket.socket(socket.AF_UNIX) as connection:
-            try:
-                connection.connect(self._path)
-                connection.sendall(json.dumps(request).encode() + b"\n")
-                with connection.makefile("rb") as stream:
-                    answer = json.loads(stream.read())
-            except (OSError, ValueError) as error:
-                raise GatewayError(f"the gateway does not answer: {error}") from error
-        if expected in answer:
-            return dict(answer)
-        if refused := answer.get("refused"):
-            verdict = Verdict(refused["verdict"])
-            raise Refused(refused["explanation"], verdict, refused["reason"], refused["id"])
-        raise GatewayError(str(answer.get("error", answer)))
+        return _ask(self._path, request, expected)
 
 
 class Agent(Workspace):

@@ -106,6 +106,22 @@ message, err := lead.Receive(ctx, 5*time.Second) // message.Sender, message.Text
 
 Give the program of the helper its `Capability()`. An `Agent` has the methods of `Workspace` as well.
 
+## In front of something else
+
+An interceptor asks the gateway on behalf of a database, a mail server or the like. Carry out what `Decide` returns, and nothing if it fails. [PLUGINS.md](../../docs/PLUGINS.md) has the rules.
+
+```go
+listener, err := agenttaint.ServeInterceptors("gateway/agenttaint.json", socket, agenttaint.Options{Task: task})
+// …
+guard := agenttaint.NewInterceptor(socket)
+_, err = guard.Observe(ctx, "sql.notes", text) // before the agent sees it
+err = guard.Decide(ctx, agenttaint.Action{
+	Operation: agenttaint.MCPTool, Target: "sql.pay",
+	Arguments: map[string]any{"account": account},
+	Kinds:     map[string]agenttaint.ArgumentKind{"account": "opaque"},
+}, &checked)
+```
+
 ## Approvals
 
 A held call ends in a `*Refused` for which `Held()` is true. A person answers, and the agent repeats exactly the same call:

@@ -109,6 +109,10 @@ The spec lists the files, the network and the resources a program gets; everythi
 
 `agenttaint-sandbox-microvm` runs the same sandbox in a virtual machine of its own, with Firecracker or Cloud Hypervisor, so that not even a hole in the kernel leads to the host. It needs `/dev/kvm`, a kernel and a disk image; see [its README](crates/sandbox-microvm/README.md).
 
+### In front of something else
+
+For a database, a mail server or anything else without a firewall of its own, write an interceptor: a small program that asks the gateway over a Unix socket before it lets an action pass. The SDKs have an `Interceptor` class for it. [docs/PLUGINS.md](docs/PLUGINS.md) has an example, the protocol, how to add a sandbox backend, and how to upgrade.
+
 ### Approve a held call
 
 ```sh

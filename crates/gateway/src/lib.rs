@@ -12,6 +12,7 @@ mod config;
 pub mod dashboard;
 pub mod egress;
 mod http;
+pub mod interceptors;
 mod mcp;
 pub mod mcp_http;
 mod policies;

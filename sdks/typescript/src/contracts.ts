@@ -139,6 +139,7 @@ const OperationKind = oneOf(
 );
 export type OperationKind = Read<typeof OperationKind>;
 const ArgumentKind = oneOf("url", "host", "path", "command", "recipient", "opaque", "content");
+export type ArgumentKind = Read<typeof ArgumentKind>;
 const Trust = oneOf("trusted", "untrusted");
 export type Trust = Read<typeof Trust>;
 const SourceKind = oneOf(

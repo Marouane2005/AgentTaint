@@ -100,6 +100,17 @@ message = lead.receive(wait=5)  # message.sender, message.text, message.tainted
 
 Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well.
 
+## In front of something else
+
+An interceptor asks the gateway on behalf of a database, a mail server or the like. Carry out what `decide` returns, and nothing if it fails. [PLUGINS.md](../../docs/PLUGINS.md) has the rules.
+
+```python
+with interceptors("gateway/agenttaint.json", "/run/user/1000/interceptors.sock", task=task):
+    guard = Interceptor("/run/user/1000/interceptors.sock")
+    guard.observe("sql.notes", text)  # before the agent sees it
+    checked = guard.decide("mcp_tool", "sql.pay", {"account": account}, kinds={"account": "opaque"})
+```
+
 ## Approvals
 
 A held call raises `Refused` with `is_held` set. A person answers, and the agent repeats exactly the same call:

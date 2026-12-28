@@ -122,6 +122,11 @@ func ServeAgents(config, socket string, options Options) (*Listener, error) {
 	return onSocket("agents", config, socket, options)
 }
 
+// ServeInterceptors decides for programs that ask with an Interceptor.
+func ServeInterceptors(config, socket string, options Options) (*Listener, error) {
+	return onSocket("interceptors", config, socket, options)
+}
+
 func onSocket(command, config, socket string, options Options) (*Listener, error) {
 	arguments := append([]string{command, "--listen=" + socket}, options.arguments(config)...)
 	return listen(regexp.MustCompile(regexp.QuoteMeta(socket)), arguments...)

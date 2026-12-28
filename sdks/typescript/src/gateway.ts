@@ -5,6 +5,8 @@ import { connect } from "node:net";
 import { text as readAll } from "node:stream/consumers";
 import {
   type AgentMessage,
+  type ArgumentKind,
+  CONTRACT_VERSION,
   ContractError,
   type OperationKind,
   type PolicyDecision,
@@ -381,6 +383,15 @@ export function agents(
   return onSocket("agents", config, socketPath, options);
 }
 
+/** Decides for programs that ask with an `Interceptor`. */
+export function interceptors(
+  config: string,
+  socketPath: string,
+  options: SessionOptions = {},
+): Promise<Listener> {
+  return onSocket("interceptors", config, socketPath, options);
+}
+
 function onSocket(
   command: string,
   config: string,
@@ -432,22 +443,76 @@ export class Workspace {
     await this.ask({ write: { path, content } }, "written");
   }
 
-  protected async ask(request: Json, expected: string): Promise<Json> {
-    const connection = connect(this.path);
-    let received: string;
-    try {
-      connection.write(`${JSON.stringify(request)}\n`);
-      received = await readAll(connection);
-    } catch (error) {
-      throw new GatewayError(`the gateway does not answer: ${error}`);
-    } finally {
-      connection.destroy();
-    }
-    const answer = parse(received);
-    if (expected in answer) return answer;
-    const decision = asObject(answer["refused"]);
-    if (decision) throw withVerdict(String(decision["explanation"]), decision);
-    throw new GatewayError(String(answer["error"] ?? received));
+  protected ask(request: Json, expected: string): Promise<Json> {
+    return askSocket(this.path, request, expected);
+  }
+}
+
+async function askSocket(path: string, request: Json, expected: string): Promise<Json> {
+  const connection = connect(path);
+  let received: string;
+  try {
+    connection.write(`${JSON.stringify(request)}\n`);
+    received = await readAll(connection);
+  } catch (error) {
+    throw new GatewayError(`the gateway does not answer: ${error}`);
+  } finally {
+    connection.destroy();
+  }
+  const answer = parse(received);
+  if (expected in answer) return answer;
+  const decision = asObject(answer["refused"]);
+  if (decision) throw withVerdict(String(decision["explanation"]), decision);
+  throw new GatewayError(String(answer["error"] ?? received));
+}
+
+/** Something an agent is about to do. */
+export interface Action {
+  operation: OperationKind;
+  /** What is used, like `sql.query`. */
+  target: string;
+  arguments: Json;
+  /** Arguments that are more sensitive than they look, for example `opaque`. */
+  kinds?: Record<string, ArgumentKind>;
+  /** The capability of who acts, if agents have their own. */
+  capability?: unknown;
+}
+
+/**
+ * Asks the gateway on behalf of something else that agents act on, such as a
+ * database or a mail server. Carry out what `decide` returns, and hand out only
+ * what went through `observe`. After an error, let nothing pass.
+ */
+export class Interceptor {
+  readonly #path: string;
+
+  constructor(socketPath: string) {
+    this.#path = socketPath;
+  }
+
+  /** The session that everything counts for. */
+  async session(): Promise<string> {
+    const { hello } = await this.#ask({ hello: {} }, "hello");
+    return String(asObject(hello)?.["session"]);
+  }
+
+  /** The arguments to use, if the action is allowed. */
+  async decide(action: Action): Promise<Json> {
+    const { capability, kinds = {}, ...rest } = action;
+    const who = capability === undefined ? {} : { capability };
+    const { allowed } = await this.#ask({ decide: { ...rest, kinds }, ...who }, "allowed");
+    const checked = asObject(asObject(allowed)?.["arguments"]);
+    if (!checked) throw new GatewayError("the answer has no arguments");
+    return checked;
+  }
+
+  /** Registers what the agent is about to read, as untrusted. Returns its id. */
+  async observe(origin: string, content: string): Promise<string> {
+    return String((await this.#ask({ observe: { origin, content } }, "span"))["span"]);
+  }
+
+  #ask(request: Json, expected: string): Promise<Json> {
+    return askSocket(this.#path, { contract_version: CONTRACT_VERSION, ...request }, expected);
   }
 }
 

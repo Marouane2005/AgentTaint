@@ -72,11 +72,15 @@ func (w *Workspace) ask(ctx context.Context, verb string, what any, expected str
 	if w.capability != nil {
 		request["capability"] = w.capability
 	}
+	return askSocket(ctx, w.socket, request, expected, found)
+}
+
+func askSocket(ctx context.Context, socket string, request map[string]any, expected string, found any) error {
 	line, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("%w: this cannot be checked: %w", ErrGateway, err)
 	}
-	received, err := exchange(ctx, w.socket, append(line, '\n'))
+	received, err := exchange(ctx, socket, append(line, '\n'))
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

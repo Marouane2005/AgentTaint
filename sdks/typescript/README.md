@@ -95,6 +95,22 @@ const message = await lead.receive(5000); // message.sender, message.text, messa
 
 Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well.
 
+## In front of something else
+
+An interceptor asks the gateway on behalf of a database, a mail server or the like. Carry out what `decide` returns, and nothing if it fails. [PLUGINS.md](../../docs/PLUGINS.md) has the rules.
+
+```ts
+await using _ = await interceptors("gateway/agenttaint.json", socket, { task });
+const guard = new Interceptor(socket);
+await guard.observe("sql.notes", text); // before the agent sees it
+const checked = await guard.decide({
+  operation: "mcp_tool",
+  target: "sql.pay",
+  arguments: { account },
+  kinds: { account: "opaque" },
+});
+```
+
 ## Approvals
 
 A held call throws `Refused` with `isHeld` set. A person answers, and the agent repeats exactly the same call:
