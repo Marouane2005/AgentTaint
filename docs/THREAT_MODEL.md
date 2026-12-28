@@ -11,6 +11,7 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | The audit log | Hide what happened, or invent something that did not. |
 | Approvals | Get an action through that nobody agreed to. |
 | Keys: log signing key, approver key, capability issuer key | Forge the two above. |
+| Dashboard sessions and the client secret for the identity provider | Act as somebody with a role. |
 | Policy and configuration | Weaken the rules for everything that follows. |
 
 ## Attackers
@@ -23,9 +24,10 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Agents in one session are told apart by their capabilities, if configured; what one of them read taints the actions of all. Messages between them are untrusted and keep their origin. An agent it starts gets part of its own rights. |
 | **Interceptor somebody else wrote** | Which actions it reports, and how it reads them | The gateway decides, and can only decide what it is asked: an interceptor that lets something pass unasked is not noticed. What it hands in is always untrusted, and it cannot call an argument harmless. |
 | **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
-| **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs the access token of a person, and their CSRF token for every change. |
+| **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs the access token of a person, and their CSRF token for every change. An attempt to sign in at the identity provider counts only in the browser that began it, and once. |
+| **Account at the identity provider without a role** | Its own name, email and sign-in attempts | Only the groups in a signed ID token give a role. Names are made unique by the account, so nobody can take that of somebody else. Failures are on record. |
 
-The operator who writes the configuration, the user who writes the task and the person who approves are trusted.
+The operator who writes the configuration, the user who writes the task and the person who approves are trusted. So is the identity provider, if one is configured: it decides who has which role.
 
 ## Trust boundaries
 
@@ -61,7 +63,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | # | Invariant | Enforced by | Tested by |
 |---|---|---|---|
 | 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (3) |
-| 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. | `policy-engine`: `invariant_02_*` (3); `policy-dsl`: `invariant_02_*`; `gateway`: `invariant_02_*` (3), `fail_closed.json` |
+| 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. | `policy-engine`: `invariant_02_*` (3); `policy-dsl`: `invariant_02_*`; `gateway`: `invariant_02_*` (4), `fail_closed.json` |
 | 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. A rule in the policy language that lets one pass has to say so. | `taint-engine` and `policy-dsl`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
 | 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
@@ -74,7 +76,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. With `recording` configured, a replay reproduces the log byte by byte. | `policy-engine` and `gateway`: `invariant_12_*`; the gateway replays every case of the corpus |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
-| 15 | **Control-plane accountability** | Everybody signs in with a link of their own and can do only what their role allows. Sign-ins, refusals, role changes, approvals, denials, stops, saved policies, simulations, replays and exports are written to the approver's own signed log, under the person's name, before they take effect. Roles come only from that log; if it was changed, nobody but the operator can act. Whoever holds the approver's key can sign under any name. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
+| 15 | **Control-plane accountability** | Everybody signs in with a link of their own or at the identity provider, and can do only what their role allows. An ID token counts if a published key signed it with an accepted algorithm, for this client, this attempt and this time; anything else is refused. Sign-ins, failed ones, sign-outs, refusals, role changes, approvals, denials, stops, saved policies, simulations, replays and exports are written to the approver's own signed log, under the person's name, before they take effect. Roles come only from that log; if it was changed, nobody but the operator can act. Whoever holds the approver's key can sign under any name. A file changed without the dashboard is not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
 
 A timeout (2) is measured after the work is done: a slow decision is refused, not interrupted.
@@ -124,6 +126,14 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - Restoring an older copy of all three log files is only detected with the collector or an anchor kept elsewhere.
 - The log contains destinations, commands and short excerpts in clear text.
 - A recording for replays contains everything the agent read and wrote. It is not signed. A replay notices a changed request, but not a changed answer that no decision depended on.
+
+**Signing in**
+
+- Groups are read when somebody signs in. Who loses a group keeps the role until the session ends, or an admin ends it.
+- The session cookie has no `Secure` attribute, because the page is served over plain HTTP on this machine. Whoever can read this machine's traffic or the browser's files can take over a session.
+- Of failures that any web page can cause, such as a return from the provider that nobody asked for, 10 per minute are recorded. All are refused.
+- With `links` turned off, nobody can act on the page once the approver's log was changed. The command line still can, with the key.
+- Groups that the provider leaves out of the ID token, as some do for people in very many, give no role.
 
 **Availability**
 

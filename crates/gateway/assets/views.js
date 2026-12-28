@@ -478,15 +478,16 @@ async function showPeople() {
     return; // The next poll says that the connection is lost.
   }
   $("me").textContent = `You are ${me.name}, ${me.role}`;
+  $("add").hidden = !known.links;
   const choice = (selected) => known.roles.map(({ role }) => el("option", { value: role, selected: role === selected }, role));
   if (!$("role").children.length) $("role").append(...choice("approver"));
   // An open choice stays open.
   if (!$("people").contains(document.activeElement)) {
-    $("people").replaceChildren(...known.people.map(({ name, role, is_operator: isOperator }) => {
+    $("people").replaceChildren(...known.people.map(({ name, role, is_operator: isOperator, has_account: hasAccount }) => {
       const canChange = may("manage_people") && !isOperator;
-      const pick = canChange ? el("select", { "aria-label": `Role of ${name}`, onchange: () => changeRole(name, pick.value) }, ...choice(role)) : el("span", {}, role);
+      const pick = hasAccount ? el("span", {}, `${role}, by group`) : canChange && known.links ? el("select", { "aria-label": `Role of ${name}`, onchange: () => changeRole(name, pick.value) }, ...choice(role)) : el("span", {}, role);
       return el("div", { class: "person" }, el("b", {}, name), pick,
-        canChange ? el("button", { class: "act", "aria-label": `Remove ${name}`, onclick: () => changeRole(name, null) }, "Remove") : el("span", { class: "note" }, isOperator ? "has the key" : ""));
+        canChange ? el("button", { class: "act", "aria-label": `${hasAccount ? "Sign out" : "Remove"} ${name}`, onclick: () => changeRole(name, null, hasAccount) }, hasAccount ? "Sign out" : "Remove") : el("span", { class: "note" }, isOperator ? "has the key" : ""));
     }));
   }
   const rights = Object.keys(RIGHTS);
@@ -497,11 +498,11 @@ async function showPeople() {
         ...known.roles.map(({ may: allowed }) => el("td", {}, allowed.includes(right) ? mark("ALLOW") : "", el("span", { class: "unseen" }, allowed.includes(right) ? "yes" : "no")))))));
 }
 
-async function changeRole(name, role) {
+async function changeRole(name, role, hasAccount) {
   $("invitation").hidden = true;
   try {
     const { token } = await call("/api/people", { name, role });
-    notice($("people-status"), role ? "ALLOW" : "read", role ? `${name} is ${role} now. Earlier links no longer work.` : `${name} has no role any more, and is signed out.`);
+    notice($("people-status"), role ? "ALLOW" : "read", role ? `${name} is ${role} now. Earlier links no longer work.` : hasAccount ? `${name} is signed out. To keep them out, change their groups at the identity provider.` : `${name} has no role any more, and is signed out.`);
     if (token) {
       $("link").value = `${location.origin}/?token=${token}`;
       document.querySelector("#invitation label").textContent = `Link for ${name}`;
@@ -519,6 +520,14 @@ async function changeRole(name, role) {
 $("add").addEventListener("submit", (event) => {
   event.preventDefault();
   changeRole($("name").value, $("role").value);
+});
+$("sign-out").addEventListener("click", async () => {
+  try {
+    await call("/api/sign-out", {});
+    location.assign("/");
+  } catch (error) {
+    notice($("people-status"), "BLOCK", `Signing out was not recorded: ${error.message}.`);
+  }
 });
 $("copy").addEventListener("click", async () => {
   $("link").select();

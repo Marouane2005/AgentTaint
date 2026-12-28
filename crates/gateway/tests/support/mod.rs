@@ -4,6 +4,7 @@
 pub mod corpus;
 pub mod net;
 pub mod office;
+pub mod provider;
 
 use agent_os_audit_log::{
     ApprovalLedger, AuditLog, SigningKey, generate_key_pair, read_signing_key, read_verifying_key,

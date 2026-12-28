@@ -79,10 +79,13 @@ fn facts(record: &Record) -> Facts {
                 match facts.action.as_str() {
                     "refused" => (6, Some("failure"), Some("iam"), &["info"]),
                     "sign_in" => (3, Some("success"), Some("authentication"), &["start"]),
+                    "sign_in_failed" => (6, Some("failure"), Some("authentication"), &["start"]),
+                    "sign_out" => (3, Some("success"), Some("authentication"), &["end"]),
                     "save_policy" => (6, None, Some("configuration"), &["change"]),
                     _ => (3, None, Some("configuration"), &["access"]),
                 };
-            facts.is_alert = facts.action == "refused";
+            facts.is_alert = matches!(facts.action.as_str(), "refused" | "sign_in_failed");
+            facts.reason = text("/detail/reason");
             facts.target = text("/detail/right");
         }
         EventKind::LogRecovered => (facts.severity, facts.is_alert) = (7, true),

@@ -191,6 +191,31 @@ fn a_changed_log_is_not_exported() {
 }
 
 #[test]
+fn siem_files_tell_sign_ins_apart() {
+    let office = Office::new();
+    let mut control = office.open("control.log", &office.approver);
+    let failed = json!({"person": null, "role": null, "action": "sign_in_failed", "detail": {"reason": "token-expired"}});
+    let ended = json!({"person": "sam", "role": "auditor", "action": "sign_out", "detail": {}});
+    for payload in [failed, ended] {
+        control.append("", EventKind::ControlAction, &payload, None, 201).unwrap();
+    }
+    office.export().unwrap();
+    let ecs = fs::read_to_string(office.path("bundle/events.ndjson")).unwrap();
+    let events: Vec<Value> = ecs.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let (failed, ended) = (&events[4]["event"], &events[5]["event"]);
+    for (event, kind, outcome, of) in
+        [(failed, "alert", "failure", "start"), (ended, "event", "success", "end")]
+    {
+        assert_eq!((&event["kind"], &event["outcome"]), (&json!(kind), &json!(outcome)));
+        assert_eq!(
+            (&event["category"], &event["type"]),
+            (&json!(["authentication"]), &json!([of]))
+        );
+    }
+    assert_eq!(failed["reason"], "token-expired");
+}
+
+#[test]
 fn siem_files_have_every_event() {
     let office = Office::new();
     office.export().unwrap();

@@ -1,3 +1,4 @@
+use crate::Role;
 use agent_os_audit_log::{
     KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
 };
@@ -10,7 +11,9 @@ use agent_os_scheduler::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use url::{Host, Url};
 
 const CONFIG_VERSION: u32 = 1;
 
@@ -28,6 +31,8 @@ pub enum ConfigError {
     AgentsWithoutCapabilities,
     #[error("{0} is not valid:\n{1}")]
     Policy(PathBuf, String),
+    #[error("the issuer {0:?} must be an https:// address without query or credentials")]
+    Issuer(String),
     #[error(transparent)]
     Key(#[from] KeyError),
 }
@@ -103,6 +108,57 @@ pub struct AgentsConfig {
     pub limits: Limits,
 }
 
+/// Lets people sign in to the dashboard at an OpenID Connect provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInConfig {
+    /// Exactly as the provider writes it in its tokens.
+    pub issuer: String,
+    pub client_id: String,
+    /// Left out for a public client, which has PKCE alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_file: Option<PathBuf>,
+    /// Asked for besides `openid`.
+    #[serde(default = "scopes")]
+    pub scopes: Vec<String>,
+    #[serde(default = "groups_claim")]
+    pub groups_claim: String,
+    /// Role by group. Nobody gets in without one of these groups.
+    pub roles: BTreeMap<String, Role>,
+    /// A session ends after this time, whatever is done in it.
+    #[serde(default = "session_minutes")]
+    pub session_minutes: NonZeroU32,
+    /// Whether links with an access token open the dashboard as well.
+    #[serde(default = "yes")]
+    pub links: bool,
+}
+
+fn scopes() -> Vec<String> {
+    ["profile", "email"].map(str::to_owned).into()
+}
+fn groups_claim() -> String {
+    "groups".into()
+}
+fn session_minutes() -> NonZeroU32 {
+    NonZeroU32::MIN.saturating_add(8 * 60 - 1)
+}
+fn yes() -> bool {
+    true
+}
+
+/// Whether what is sent to this address stays between the two ends. Plain HTTP
+/// is good enough only for a provider on this machine.
+pub(crate) fn is_private(url: &Url) -> bool {
+    let is_here = match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    let is_plain = url.username().is_empty() && url.password().is_none();
+    is_plain && (url.scheme() == "https" || (url.scheme() == "http" && is_here))
+}
+
 /// Gateway configuration, read from JSON. Unknown keys are errors, and
 /// relative paths are relative to the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +206,9 @@ pub struct Config {
     /// text. Off if left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<PathBuf>,
+    /// Without it, only links with an access token open the dashboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInConfig>,
     #[serde(default = "max_session_bytes")]
     pub max_session_bytes: usize,
     #[serde(default = "decision_timeout_ms")]
@@ -238,6 +297,7 @@ impl Config {
             capabilities: None,
             agents: None,
             recording: None,
+            sign_in: None,
             max_session_bytes: max_session_bytes(),
             decision_timeout_ms: decision_timeout_ms(),
         }
@@ -263,6 +323,14 @@ impl Config {
             *file = base.join(&*file);
         }
         config.recording = config.recording.take().map(|file| base.join(file));
+        if let Some(sign_in) = &mut config.sign_in {
+            let issuer = Url::parse(&sign_in.issuer).ok().filter(is_private);
+            if !issuer.is_some_and(|url| url.query().is_none() && url.fragment().is_none()) {
+                return Err(ConfigError::Issuer(sign_in.issuer.clone()));
+            }
+            let secret = sign_in.client_secret_file.take();
+            sign_in.client_secret_file = secret.map(|file| base.join(file));
+        }
         if let Some(capabilities) = &mut config.capabilities {
             for file in [&mut capabilities.issuer_public_key, &mut capabilities.revocations_dir] {
                 *file = base.join(&*file);
@@ -300,9 +368,11 @@ impl Config {
                 &config.approvals_dir,
             ];
             let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
+            let client_secret = config.sign_in.iter().filter_map(|s| s.client_secret_file.as_ref());
             let policy_file = config.policy_file.as_ref().map(|file| base.join(file));
             let more = of_capabilities
                 .chain(issuer_key)
+                .chain(client_secret)
                 .chain(&config.recording)
                 .chain(&policy_file)
                 .map(PathBuf::as_path);

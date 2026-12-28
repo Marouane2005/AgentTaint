@@ -38,18 +38,19 @@ pub enum UpstreamError {
     Tls(#[from] rustls::Error),
 }
 
-struct Upstream {
+/// One fixed address and how to reach it.
+pub(crate) struct Upstream {
     url: Url,
     tls: Option<(Arc<ClientConfig>, ServerName<'static>)>,
 }
 
-trait Duplex: Read + Write {}
+pub(crate) trait Duplex: Read + Write {}
 impl<T: Read + Write> Duplex for T {}
 
-type Answer = Response<BufReader<Box<dyn Duplex>>>;
+pub(crate) type Answer = Response<BufReader<Box<dyn Duplex>>>;
 
 impl Upstream {
-    fn new(url: Url) -> Result<Self, UpstreamError> {
+    pub(crate) fn new(url: Url) -> Result<Self, UpstreamError> {
         let plain = url.username().is_empty() && url.password().is_none();
         let host = url.host().filter(|_| plain).ok_or(UpstreamError::Url)?.to_owned();
         let tls = match url.scheme() {
@@ -80,7 +81,7 @@ impl Upstream {
         Ok(Self { url, tls })
     }
 
-    fn connect(&self) -> io::Result<TcpStream> {
+    pub(crate) fn connect(&self) -> io::Result<TcpStream> {
         let addresses = self.url.socket_addrs(|| None)?;
         let mut last = io::Error::from(io::ErrorKind::NotFound);
         for address in addresses.as_slice().to_socket_addrs()? {
@@ -96,13 +97,35 @@ impl Upstream {
         Err(last)
     }
 
-    /// Sends one request over `socket` and reads the head of the answer.
-    /// Redirects are not followed: the operator chose this server.
+    /// Passes on a client's message.
     fn exchange(
         &self,
         socket: TcpStream,
         method: &str,
         client: &Headers,
+        body: Option<&str>,
+    ) -> Result<Answer, wire::WireError> {
+        let accept = match method {
+            "GET" => EVENT_STREAM,
+            _ => "application/json, text/event-stream",
+        };
+        let mut headers = vec![("accept", accept)];
+        if body.is_some() {
+            headers.push(("content-type", "application/json"));
+        }
+        for name in FORWARDED {
+            headers.extend(client.get(name).map(|value| (*name, value)));
+        }
+        self.send(socket, method, &headers, body)
+    }
+
+    /// Sends one request over `socket` and reads the head of the answer.
+    /// Redirects are not followed: the operator chose this server.
+    pub(crate) fn send(
+        &self,
+        socket: TcpStream,
+        method: &str,
+        headers: &[(&str, &str)],
         body: Option<&str>,
     ) -> Result<Answer, wire::WireError> {
         let mut stream: Box<dyn Duplex> = match &self.tls {
@@ -115,16 +138,9 @@ impl Upstream {
         };
         let host = &self.url[url::Position::BeforeHost..url::Position::AfterPort];
         let length = body.unwrap_or_default().len().to_string();
-        let accept = match method {
-            "GET" => EVENT_STREAM,
-            _ => "application/json, text/event-stream",
-        };
-        let mut headers = vec![("host", host), ("accept", accept), ("connection", "close")];
+        let mut headers = [&[("host", host), ("connection", "close")], headers].concat();
         if body.is_some() {
-            headers.extend([("content-type", "application/json"), ("content-length", &length)]);
-        }
-        for name in FORWARDED {
-            headers.extend(client.get(name).map(|value| (*name, value)));
+            headers.push(("content-length", &length));
         }
         let target = &self.url[url::Position::BeforePath..url::Position::AfterQuery];
         write_head(&mut stream, &format!("{method} {target} HTTP/1.1"), headers)?;

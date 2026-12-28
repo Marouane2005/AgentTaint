@@ -15,7 +15,7 @@ One for every place where the platform reads something that an attacker, or a br
 | `policy` | Policies in both languages | Cedar accepts whatever the checker accepts. |
 | `recording` | The file a replay reads | |
 | `sandbox_spec` | Sandbox specs | No accepted spec grants `/` or climbs with `..`. |
-| `tokens` | Approvals, stops, capabilities | Nothing unsigned is accepted. |
+| `tokens` | Approvals, stops, capabilities, ID tokens | Nothing unsigned is accepted. |
 | `workspace` | What an agent asks of its folder | Nothing outside it is released. |
 
 ```sh

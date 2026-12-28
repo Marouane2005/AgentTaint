@@ -169,6 +169,12 @@ h2 { font-size: 20px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2
 .line.tainted { border-top: 2px solid var(--ink); }
 .detail { margin-top: 20px; padding: 18px 20px; border: 1px solid var(--line); background: var(--raised); }
 
+/* The page to sign in on */
+.gate main { display: grid; justify-items: center; align-content: center; gap: 24px; min-height: 100vh; padding: 24px 16px; text-align: center; }
+a.act { display: grid; place-content: center; color: var(--ink); text-decoration: none; }
+a.act.primary { color: var(--paper); }
+.chain a { color: var(--ink); text-underline-offset: 3px; }
+
 /* Agents, replay, policy, sandbox */
 h3 { font-size: 13px; font-weight: 500; }
 pre { margin: 0; }

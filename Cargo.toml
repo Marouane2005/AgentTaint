@@ -23,6 +23,7 @@ agent-os-kernel-bus = { path = "crates/kernel-bus" }
 agent-os-replay-db = { path = "crates/replay-db" }
 agent-os-scheduler = { path = "crates/scheduler" }
 
+aws-lc-rs = { version = "1.13", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
 # 4.8 and later need Rust 1.89.
 cedar-policy = "~4.7.1"
