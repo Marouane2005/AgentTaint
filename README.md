@@ -237,6 +237,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`taint-engine`](crates/taint-engine) | Remembers what a session read and labels each part of an argument. |
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
 | [`policy-dsl`](crates/policy-dsl) | A language for your own policies, compiled to Cedar: `agenttaint-policy`. |
+| [`policy-backend-wasm`](crates/policy-backend-wasm) | The same policies as WebAssembly, for programs without the gateway: `agenttaint-policy-wasm`. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
 | [`replay-db`](crates/replay-db) | Stores what each decision was based on, for a replay. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |

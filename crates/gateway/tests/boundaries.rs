@@ -15,6 +15,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("taint-engine", &["contracts"]),
     ("policy-engine", &["contracts"]),
     ("policy-dsl", &["contracts"]),
+    ("policy-backend-wasm", &["contracts", "policy-dsl"]),
     ("audit-log", &["contracts"]),
     ("capabilities", &["contracts"]),
     ("graphql-inspect", &[]),

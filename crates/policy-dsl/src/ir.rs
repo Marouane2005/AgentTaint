@@ -2,10 +2,12 @@
 //! backends with, and the Cedar backend.
 
 use crate::syntax::Verb;
-use crate::vocabulary::{OPERATIONS, ROLES, State};
+use crate::vocabulary::{FACTS, OPERATIONS, ROLES};
 use agent_os_contracts::{OperationKind, RiskTier, SpanRole};
 use serde_json::Value;
 use std::fmt::Write;
+
+pub use crate::vocabulary::State;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Condition {
@@ -44,7 +46,12 @@ pub struct Question<'a> {
     pub facts: &'a Value,
 }
 
-pub(crate) fn tier_name(tier: RiskTier) -> &'static str {
+/// Every name a [`Condition::Fact`] can have.
+pub fn facts() -> impl Iterator<Item = &'static str> {
+    FACTS.iter().map(|(name, _)| *name)
+}
+
+pub fn tier_name(tier: RiskTier) -> &'static str {
     match tier {
         RiskTier::Low => "LOW",
         RiskTier::Medium => "MEDIUM",
@@ -52,11 +59,11 @@ pub(crate) fn tier_name(tier: RiskTier) -> &'static str {
     }
 }
 
-fn operation_name(kind: OperationKind) -> &'static str {
+pub fn operation_name(kind: OperationKind) -> &'static str {
     OPERATIONS.iter().find(|(_, k, _)| *k == kind).map_or("", |(name, ..)| name)
 }
 
-fn role_name(role: SpanRole) -> &'static str {
+pub fn role_name(role: SpanRole) -> &'static str {
     ROLES.iter().find(|(_, r, _)| *r == role).map_or("", |(name, ..)| name)
 }
 

@@ -51,6 +51,7 @@ dependencies = [
  "agent-os-contracts",
  "agent-os-gateway",
  "agent-os-graphql-inspect",
+ "agent-os-policy-backend-wasm",
  "agent-os-policy-dsl",
  "agent-os-policy-engine",
  "agent-os-replay-db",
@@ -108,6 +109,17 @@ dependencies = [
  "agent-os-contracts",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "agent-os-policy-backend-wasm"
+version = "0.1.0"
+dependencies = [
+ "agent-os-contracts",
+ "agent-os-policy-dsl",
+ "clap",
+ "serde_json",
+ "wasm-encoder",
 ]
 
 [[package]]
@@ -1259,6 +1271,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "leb128fmt"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2368,6 +2386,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-encoder"
+version = "0.258.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f64765e43c000fae008a48db8b288e175e237fc9ce20a26586836878c1bee89f"
+dependencies = [
+ "leb128fmt",
 ]
 
 [[package]]

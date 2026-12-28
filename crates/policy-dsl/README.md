@@ -62,6 +62,8 @@ agenttaint-policy lsp                      # language server for an editor
 
 `migrate` keeps every decision, and refuses a policy that says something the language cannot. The language server offers diagnostics, completion, hover and go to definition.
 
+[`policy-backend-wasm`](../policy-backend-wasm) compiles the same files to WebAssembly.
+
 There are no loops and no recursion. A rule has at most 1000 tests, with named conditions written out.
 
 Before it becomes Cedar, a policy is made smaller: tests that are repeated or already decided by another one are left out, and so are rules that never match. That changes neither a decision nor the rules named in the log.
