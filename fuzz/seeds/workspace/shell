@@ -1,0 +1,1 @@
+{"shell": {"command": "cargo test 2>&1 | tee ../out", "working_dir": "sub"}}

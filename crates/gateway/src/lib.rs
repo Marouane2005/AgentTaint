@@ -15,7 +15,10 @@ mod http;
 mod mcp;
 pub mod mcp_http;
 pub mod replay;
+#[cfg(not(fuzzing))]
 mod wire;
+#[cfg(fuzzing)]
+pub mod wire;
 pub mod workspace;
 mod world;
 

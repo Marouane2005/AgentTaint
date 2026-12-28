@@ -245,7 +245,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
 | [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, replay, `agenttaint-gateway`. |
 
-[`conformance/`](conformance) holds the language-neutral test cases. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
+[`conformance/`](conformance) holds the language-neutral test cases. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
 
 ## Develop
 
@@ -260,6 +260,7 @@ cargo deny check
 PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
 AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs
 cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
+cargo +nightly fuzz run --target x86_64-unknown-linux-gnu policy fuzz/corpus/policy fuzz/seeds/policy   # one of the fuzz targets
 (cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance
 (cd sdks/typescript && npm ci && npm run check && npm test)   # TypeScript SDK and conformance
 (cd sdks/go && go vet ./... && go test -count=1 -race ./...)   # Go SDK and conformance
@@ -270,7 +271,6 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 ## Not built yet
 
 - release packages and container images, for the programs and the SDKs
-- parser fuzzing in CI
 
 ## License
 

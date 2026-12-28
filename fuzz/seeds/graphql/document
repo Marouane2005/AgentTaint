@@ -1,0 +1,1 @@
+mutation M($t: ID = "a") { gone: deleteTeam(id: $t) { ok } ...F } fragment F on Mutation { invite(email: "a@b.example", roles: [ADMIN]) { id } }

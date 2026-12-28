@@ -1,0 +1,1 @@
+{"contract_version": "1.7", "agent_id": "agent", "session_id": "s1", "operation": "mcp_tool", "target": "email.read", "arguments": {}, "declared_lineage": {}, "observed_inputs": []}

@@ -1,0 +1,115 @@
+[package]
+name = "agent-os-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Needs a nightly compiler, so it is not part of the workspace above.
+[workspace]
+
+[dependencies]
+agent-os-audit-log = { path = "../crates/audit-log" }
+agent-os-capabilities = { path = "../crates/capabilities" }
+agent-os-contracts = { path = "../crates/contracts" }
+agent-os-gateway = { path = "../crates/gateway" }
+agent-os-graphql-inspect = { path = "../crates/graphql-inspect" }
+agent-os-policy-dsl = { path = "../crates/policy-dsl" }
+agent-os-policy-engine = { path = "../crates/policy-engine" }
+agent-os-replay-db = { path = "../crates/replay-db" }
+agent-os-sandbox-process = { path = "../crates/sandbox-process" }
+agent-os-taint-engine = { path = "../crates/taint-engine" }
+libfuzzer-sys = "0.4"
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+tempfile = "3"
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "argument"
+path = "fuzz_targets/argument.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_log"
+path = "fuzz_targets/audit_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contracts"
+path = "fuzz_targets/contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graphql"
+path = "fuzz_targets/graphql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http"
+path = "fuzz_targets/http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lsp"
+path = "fuzz_targets/lsp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp"
+path = "fuzz_targets/mcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy"
+path = "fuzz_targets/policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recording"
+path = "fuzz_targets/recording.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sandbox_spec"
+path = "fuzz_targets/sandbox_spec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tokens"
+path = "fuzz_targets/tokens.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workspace"
+path = "fuzz_targets/workspace.rs"
+test = false
+doc = false
+bench = false

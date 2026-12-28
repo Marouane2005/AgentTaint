@@ -1,0 +1,2 @@
+permit r accepts tainted message, network when operation is ipc_send or every destination in ["a.example"];
+block b when recipient is tainted and tier in [high, medium];

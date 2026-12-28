@@ -1,0 +1,3 @@
+let partner = some destination in ["partner.example"];
+guard ask-partner when partner and not approval_validated;
+confirm ask-partner-first when partner;

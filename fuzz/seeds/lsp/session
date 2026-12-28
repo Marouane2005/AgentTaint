@@ -1,0 +1,11 @@
+Content-Length: 65
+
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}Content-Length: 280
+
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///p.policy", "text": "let partner = some destination in [\"partner.example\"];\nguard ask-partner when partner and not approval_validated;\nconfirm ask-partner-first when partner;\n"}}}Content-Length: 157
+
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///p.policy"}, "position": {"line": 1, "character": 2}}}Content-Length: 162
+
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file:///p.policy"}, "position": {"line": 0, "character": 0}}}Content-Length: 36
+
+{"jsonrpc": "2.0", "method": "exit"}

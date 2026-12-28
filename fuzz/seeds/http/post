@@ -1,0 +1,11 @@
+POST http://api.example/graphql?x=1 HTTP/1.1
+Host: api.example
+Content-Type: application/json
+Transfer-Encoding: chunked
+
+1a
+{"query":"{user(id:1){id}}"
+1
+}
+0
+

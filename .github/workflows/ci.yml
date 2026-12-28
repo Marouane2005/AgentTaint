@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -86,6 +88,36 @@ jobs:
           cache: false
       - run: test -z "$(gofmt -l .)" && go vet ./... && go test -count=1 -race ./...
         working-directory: sdks/go
+
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [argument, audit_log, contracts, graphql, http, lsp, mcp, policy, recording, sandbox_spec, tokens, workspace]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked --version 0.13.1
+      # What earlier runs found interesting. Each run starts where the last one
+      # ended.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.target }}-
+      # A minute for a change, half an hour every night.
+      - run: >
+          mkdir -p corpus/${{ matrix.target }} &&
+          cargo +nightly fuzz run --fuzz-dir . --target x86_64-unknown-linux-gnu ${{ matrix.target }}
+          corpus/${{ matrix.target }} seeds/${{ matrix.target }} --
+          -max_total_time=${{ github.event_name == 'schedule' && 1800 || 60 }} -timeout=10
+        working-directory: fuzz
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts
 
   benchmark:
     runs-on: ubuntu-latest

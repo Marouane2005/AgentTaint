@@ -1,0 +1,1 @@
+{"contract_version": "1.1", "issuer": "kernel", "subject_agent": "lead", "session_id": "s1", "operations": ["mcp_tool", "http_request"], "resources": ["https://api.corp.example/*", "mail"], "budget": {"max_calls": 10, "max_children": 2}, "expires_at_ms": 1790000000000, "revocation_id": "cap-1", "parents": ["cap-0"]}

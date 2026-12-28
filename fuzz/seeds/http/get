@@ -1,0 +1,4 @@
+GET http://user:pw@evil.example:8080/a/../b?to=x%40y HTTP/1.1
+Host: evil.example
+Connection: close, x-a
+

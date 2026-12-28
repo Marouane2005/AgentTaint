@@ -1,0 +1,2 @@
+@id("r") forbid (principal, action == Action::"execute", resource)
+when { context.parts_tainted.contains("recipient") && context.tier == "HIGH" };
