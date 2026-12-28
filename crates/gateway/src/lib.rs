@@ -26,7 +26,7 @@ mod world;
 
 pub use agent_os_capabilities::Chain;
 use approvals::stop_file;
-pub use approvals::{Approver, Resolution, ResolveError};
+pub use approvals::{Approver, ExportError, Resolution, ResolveError};
 pub use config::{
     AgentsConfig, CapabilityConfig, Config, ConfigError, ToolConfig, WorkspaceConfig,
 };

@@ -217,6 +217,16 @@ This works offline and needs only the log files and the public key. To detect a 
 
 URLs, paths, recipients and commands are logged in full because an approver has to see them. Other text and secrets are logged as digests, except for the short excerpts that serve as evidence. Treat the log as confidential.
 
+### Export for an audit or a SIEM
+
+```sh
+agenttaint-gateway export --config demo/agenttaint.json --key demo/approver.key \
+  --log-public-key demo/log.pub --approver dana bundle-2026-12
+agenttaint-verify-bundle bundle-2026-12 --approver-public-key demo/approver.pub --log-public-key demo/log.pub
+```
+
+The new folder holds both logs, the digest of every policy that decisions were made under, all events in CEF (`events.cef`) and Elastic Common Schema (`events.ndjson`), and instructions for whoever checks it. The approver's key signs it. The second command needs only the folder and the two public keys, which should reach the auditor in another way than the bundle.
+
 ### Replay a session
 
 With `"recording": "recording"` in the configuration, the gateway also stores what each decision was based on. Any of them can then be made again:
@@ -262,6 +272,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`policy-dsl`](crates/policy-dsl) | A language for your own policies, compiled to Cedar: `agenttaint-policy`. |
 | [`policy-backend-wasm`](crates/policy-backend-wasm) | The same policies as WebAssembly, for programs without the gateway: `agenttaint-policy-wasm`. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
+| [`compliance-export`](crates/compliance-export) | Signed bundles of the logs for auditors and SIEMs, `agenttaint-verify-bundle`. |
 | [`replay-db`](crates/replay-db) | Stores what each decision was based on, for a replay. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |

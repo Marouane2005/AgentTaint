@@ -22,6 +22,7 @@ path = "src/bin/agenttaint-sh.rs"
 [dependencies]
 agent-os-audit-log.workspace = true
 agent-os-capabilities.workspace = true
+agent-os-compliance-export.workspace = true
 agent-os-contracts.workspace = true
 agent-os-graphql-inspect.workspace = true
 agent-os-kernel-bus.workspace = true

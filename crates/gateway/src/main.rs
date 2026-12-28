@@ -160,6 +160,23 @@ enum Command {
         #[arg(long, conflicts_with = "at")]
         compare: Option<PathBuf>,
     },
+    /// Write both logs into a new folder that `agenttaint-verify-bundle` checks
+    /// offline, with the policies used and the events in CEF and ECS for a SIEM.
+    Export {
+        #[arg(long)]
+        config: PathBuf,
+        /// The approver's private key. It signs the bundle.
+        #[arg(long)]
+        key: PathBuf,
+        /// Public key of the audit log.
+        #[arg(long)]
+        log_public_key: PathBuf,
+        /// Recorded in the approver's log and in the bundle.
+        #[arg(long)]
+        approver: String,
+        /// The folder to create.
+        folder: PathBuf,
+    },
     /// Serve a local web page with live decisions, held actions to approve or
     /// deny, agents and their budgets, the policy, the sandbox and replays.
     /// Prints the address to open.
@@ -377,6 +394,10 @@ fn main() -> ExitCode {
             let time = Duration::from_secs(minutes.saturating_mul(60));
             approver_for(&config, &key, &log_public_key, &approver)
                 .and_then(|approver| dashboard(&config, approver, time, listen))
+        }
+        Command::Export { config, key, log_public_key, approver, folder } => {
+            approver_for(&config, &key, &log_public_key, &approver)
+                .and_then(|approver| export(&approver, &folder))
         }
         Command::Capability { action } => capability(action),
         Command::Verify { log, public_key } => verify(&log, &public_key),
@@ -704,6 +725,15 @@ fn stop(config: &Path, session: &str, key: &Path, name: &str) -> Result<ExitCode
     let log_key = key.verifying_key();
     // Only the approver's own log is used here.
     Approver::new(&Config::load(config)?, key, log_key, name).stop(session)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn export(approver: &Approver, folder: &Path) -> Result<ExitCode, Failure> {
+    let manifest = approver.export(folder)?;
+    for log in &manifest.contents.logs {
+        println!("{}: {} events", log.file, log.events);
+    }
+    println!("Wrote {}. Give the public keys to who checks it in another way.", folder.display());
     Ok(ExitCode::SUCCESS)
 }
 

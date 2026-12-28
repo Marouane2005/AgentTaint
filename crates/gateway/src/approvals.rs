@@ -1,8 +1,9 @@
-use crate::{Config, system_clock};
+use crate::{Config, Role, system_clock};
 use agent_os_audit_log::{
     AuditLog, LogReader, OpenError, Record, SigningKey, VerifyError, VerifyingKey, is_fresh,
     sign_approval, sign_denial, sign_stop,
 };
+use agent_os_compliance_export::{BundleError, Manifest, create};
 use agent_os_contracts::{
     ApprovalClaims, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind, Verdict,
     sha256_hex,
@@ -41,6 +42,14 @@ pub enum ResolveError {
     Audit(#[from] AuditError),
     #[error("cannot store the answer: {0}")]
     Store(#[from] io::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    #[error(transparent)]
+    Record(#[from] ResolveError),
+    #[error(transparent)]
+    Bundle(#[from] BundleError),
 }
 
 /// Answers held decisions. Runs apart from the gateway, which never sees the
@@ -184,6 +193,19 @@ impl Approver {
         let mut control = self.open_control_log(now, &mut HashSet::new())?;
         control.append("", kind, payload, None, now)?;
         Ok(())
+    }
+
+    /// Writes both logs, and what follows from them, into the new folder
+    /// `folder` for somebody who checks them elsewhere. The export is on record
+    /// in the bundle itself.
+    pub fn export(&self, folder: &Path) -> Result<Manifest, ExportError> {
+        let payload = json!({
+            "person": self.name, "role": Role::Admin, "action": "export", "detail": {},
+        });
+        self.note(EventKind::ControlAction, &payload)?;
+        let (log_key, now) = (&self.log_key, system_clock());
+        let control = self.control_log();
+        Ok(create(folder, &self.log, log_key, &control, &self.key, &self.name, now)?)
     }
 
     fn open_control_log(

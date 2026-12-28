@@ -4,6 +4,8 @@
 
 mod support;
 
+use agent_os_audit_log::read_verifying_key;
+use agent_os_compliance_export::verify;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -129,6 +131,44 @@ fn a_held_call_goes_through_once_after_approval() {
     assert!(evaluate().status.success());
     assert_eq!(evaluate().status.code(), Some(1), "the approval worked twice");
     assert_eq!(approve(&["--yes"]).status.code(), Some(2), "a used decision was approved again");
+}
+
+#[test]
+fn invariant_15_an_export_is_recorded_and_verifies_without_the_gateway() {
+    let dir = initialised();
+    let message = call(1, "email.send", json!({"to": "bob@corp.example"}));
+    run(dir.path(), &["evaluate", "--config", "agenttaint.json"], &message);
+    let arguments = [
+        "export",
+        "--config",
+        "agenttaint.json",
+        "--key",
+        "approver.key",
+        "--log-public-key",
+        "log.pub",
+        "--approver",
+        "dana",
+        "bundle",
+    ];
+    let output = run(dir.path(), &arguments, "");
+    assert!(output.status.success(), "{output:?}");
+    let events = std::fs::read_to_string(dir.path().join("bundle/events.ndjson")).unwrap();
+    let last: Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (&last["event"]["action"], &last["user"]["name"]),
+        (&json!("export"), &json!("dana"))
+    );
+    assert_eq!(run(dir.path(), &arguments, "").status.code(), Some(2), "a bundle was replaced");
+
+    // The keys and the folder are all that somebody else has.
+    let elsewhere = TempDir::new().unwrap();
+    for name in ["bundle", "approver.pub", "log.pub"] {
+        std::fs::rename(dir.path().join(name), elsewhere.path().join(name)).unwrap();
+    }
+    let keys = [elsewhere.path().join("approver.pub"), elsewhere.path().join("log.pub")]
+        .map(|path| read_verifying_key(&path).unwrap());
+    let manifest = verify(&elsewhere.path().join("bundle"), &keys[0], &keys[1]).unwrap();
+    assert_eq!((manifest.created_by.as_str(), manifest.contents.policies.len()), ("dana", 1));
 }
 
 #[test]
