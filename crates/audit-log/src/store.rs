@@ -1,13 +1,12 @@
 use crate::merkle::Merkle;
 use crate::seal::{Seal, SealKind, SignedSeal};
-use crate::verify::{Position, Record, VerifyError, event_hash, is_fresh, scan, sibling};
+use crate::verify::{Position, Record, VerifyError, is_fresh, scan, sibling};
 use agent_os_contracts::{
-    AuditError, AuditEvent, AuditSink, ContractVersion, EventKind, GENESIS_HASH, canonical_json,
-    sha256_hex,
+    AuditError, AuditEvent, AuditSink, ContractVersion, EventKind, GENESIS_HASH, sha256_hex,
 };
 use ed25519_dalek::SigningKey;
 use fs4::fs_std::FileExt;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -184,21 +183,18 @@ impl AuditSink for AuditLog {
         timestamp_ms: u64,
     ) -> Result<AuditEvent, AuditError> {
         let event = self.guarded(|log| {
-            let payload = RawValue::from_string(canonical_json(payload))?;
-            let event = AuditEvent {
-                contract_version: ContractVersion::CURRENT,
-                sequence: log.size,
-                session_id: session_id.to_owned(),
+            let record = Record::following(
+                log.size,
+                &log.head_hash,
+                session_id,
                 kind,
-                payload_hash: sha256_hex(payload.get()),
-                previous_hash: log.head_hash.clone(),
+                payload,
+                decision_id,
                 timestamp_ms,
-                decision_id: decision_id.map(str::to_owned),
-            };
-            let record = Record { event, payload };
+            )?;
             log.file.write_all(format!("{}\n", serde_json::to_string(&record)?).as_bytes())?;
             log.file.sync_data()?;
-            log.head_hash = event_hash(&record.event)?;
+            log.head_hash = record.hash()?;
             log.merkle.push(log.head_hash.as_bytes());
             log.size += 1;
             log.write_head(timestamp_ms)?;

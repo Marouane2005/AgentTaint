@@ -57,6 +57,7 @@ dependencies = [
  "agent-os-kernel-bus",
  "agent-os-policy-dsl",
  "agent-os-policy-engine",
+ "agent-os-replay-db",
  "agent-os-scheduler",
  "agent-os-taint-engine",
  "cedar-policy",
@@ -115,6 +116,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "agent-os-replay-db"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

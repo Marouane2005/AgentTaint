@@ -14,8 +14,10 @@ pub mod egress;
 mod http;
 mod mcp;
 pub mod mcp_http;
+pub mod replay;
 mod wire;
 pub mod workspace;
+mod world;
 
 pub use agent_os_capabilities::Chain;
 use approvals::stop_file;
@@ -26,7 +28,9 @@ pub use config::{
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
 
-use agent_os_audit_log::{ApprovalError, ApprovalLedger, AuditLog, OpenError, Record, SigningKey};
+use agent_os_audit_log::{
+    ApprovalError, ApprovalLedger, AuditLog, OpenError, Record, VerifyingKey,
+};
 use agent_os_capabilities::{CapabilityLedger, ids, is_id};
 use agent_os_contracts::{
     ActionRequest, ArgumentKind, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind,
@@ -34,14 +38,16 @@ use agent_os_contracts::{
     SourceKind, SpanId, TaintAnalyzer, TaintError, Trust, Verdict, canonical_json, sha256_hex,
 };
 use agent_os_policy_engine::{CedarPolicyEngine, PolicyLoadError};
+use agent_os_replay_db::{Recorder, Run};
 use agent_os_taint_engine::{InvalidAllowlistEntry, TaintEngine};
 use agents::Swarms;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::fmt::Write;
+use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use world::{Call, World, Write};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -53,6 +59,8 @@ pub enum StartError {
     Allowlist(#[from] InvalidAllowlistEntry),
     #[error(transparent)]
     Audit(#[from] OpenError),
+    #[error("cannot record: {0}")]
+    Recording(#[from] std::io::Error),
 }
 
 /// Content could not be registered or recorded, so the agent must not see it.
@@ -134,6 +142,51 @@ pub struct Gateway {
     observed: HashMap<String, Vec<SpanId>>,
     /// Where approvers leave signed answers to held decisions.
     answers: Option<PathBuf>,
+    world: World,
+}
+
+/// What a gateway knows from its log.
+struct Memory {
+    approvals: ApprovalLedger,
+    rights: Option<Rights>,
+    swarms: Option<Swarms>,
+    observed: HashMap<String, Vec<SpanId>>,
+}
+
+impl Memory {
+    fn new(
+        config: &Config,
+        approver: VerifyingKey,
+        issuer: Option<VerifyingKey>,
+    ) -> Result<Self, ConfigError> {
+        let rights =
+            config.capabilities.as_ref().zip(issuer).map(|(capabilities, issuer)| Rights {
+                ledger: CapabilityLedger::new(issuer),
+                own: Chain::new(),
+                revocations: capabilities.revocations_dir.clone(),
+            });
+        let swarms = config.agents.as_ref().map(Swarms::new).transpose()?;
+        let approvals = ApprovalLedger::new(approver);
+        Ok(Self { approvals, rights, swarms, observed: HashMap::new() })
+    }
+
+    /// Replays one verified audit record.
+    fn restore(&mut self, record: &Record) {
+        self.approvals.restore(record);
+        if let Some(rights) = &mut self.rights {
+            rights.restore(record);
+        }
+        if let Some(swarms) = &mut self.swarms {
+            swarms.restore(record);
+        }
+        if record.event.kind == EventKind::InputObserved {
+            let payload: Option<Value> = serde_json::from_str(record.payload.get()).ok();
+            let id = payload.as_ref().and_then(|p| p.get("span_id")?.as_str());
+            let session = record.event.session_id.clone();
+            let id = id.unwrap_or("unreadable").to_owned();
+            self.observed.entry(session).or_default().push(id);
+        }
+    }
 }
 
 pub fn system_clock() -> u64 {
@@ -143,64 +196,114 @@ pub fn system_clock() -> u64 {
 
 impl Gateway {
     pub fn new(parts: Components) -> Self {
-        Self { parts, rights: None, swarms: None, observed: HashMap::new(), answers: None }
+        let (observed, world) = (HashMap::new(), World::Live);
+        Self { parts, rights: None, swarms: None, observed, answers: None, world }
     }
 
     /// Builds a gateway from configuration. Fails if the policy does not load
     /// or the existing audit log does not verify.
     pub fn open(config: &Config) -> Result<Self, StartError> {
-        let policy = CedarPolicyEngine::new(config.policy.clone())?;
-        let mut allowlist = config.allowlist.clone();
-        allowlist.extend(config.workspace.iter().map(|w| format!("{}/", w.root.display())));
-        let taint = TaintEngine::new(&allowlist, config.max_session_bytes)?;
-        let mut approvals = ApprovalLedger::new(config.approver_key()?);
-        let mut observed: HashMap<String, Vec<SpanId>> = HashMap::new();
-        let mut rights = match &config.capabilities {
-            Some(capabilities) => Some(Rights {
-                ledger: CapabilityLedger::new(capabilities.issuer_key()?),
-                own: Chain::new(),
-                revocations: capabilities.revocations_dir.clone(),
-            }),
-            None => None,
-        };
-        let mut swarms = match &config.agents {
-            Some(agents) => Some(Swarms::new(agents)?),
-            None => None,
-        };
-        let key: SigningKey = config.log_key()?;
-        let now = system_clock();
+        let policy = Box::new(CedarPolicyEngine::new(config.policy.clone())?);
+        let taint = Box::new(taint_engine(config)?);
+        let approver = config.approver_key()?;
+        let issuer = config.capabilities.as_ref().map(CapabilityConfig::issuer_key).transpose()?;
+        let mut memory = Memory::new(config, approver, issuer)?;
+        let (key, now) = (config.log_key()?, system_clock());
         let audit =
             AuditLog::open(&config.audit_log, key, config.checkpoint_every, now, |record| {
-                approvals.restore(record);
-                if let Some(rights) = &mut rights {
-                    rights.restore(record);
-                }
-                if let Some(swarms) = &mut swarms {
-                    swarms.restore(record);
-                }
-                if record.event.kind == EventKind::InputObserved {
-                    let payload: Option<serde_json::Value> =
-                        serde_json::from_str(record.payload.get()).ok();
-                    let id = payload.as_ref().and_then(|p| p.get("span_id")?.as_str());
-                    observed
-                        .entry(record.event.session_id.clone())
-                        .or_default()
-                        .push(id.unwrap_or("unreadable").to_owned());
-                }
+                memory.restore(record);
             })?;
-        let mut gateway = Self::new(Components {
-            taint: Box::new(taint),
-            policy: Box::new(policy),
-            audit: Box::new(audit),
-            approvals,
-            clock: Box::new(system_clock),
-            decision_timeout: Duration::from_millis(config.decision_timeout_ms),
+        let mut world = World::Live;
+        if let Some(path) = &config.recording {
+            let mut recorder = Recorder::open(path)?;
+            recorder.start(&Run {
+                first: audit.next_sequence(),
+                program: env!("CARGO_PKG_VERSION").to_owned(),
+                setup: serde_json::to_value(replay::Setup::new(config, approver, issuer))
+                    .map_err(std::io::Error::from)?,
+            })?;
+            world = World::Recorded(recorder, None);
+        }
+        Ok(Self::assemble(config, memory, taint, policy, Box::new(audit), world))
+    }
+
+    fn assemble(
+        config: &Config,
+        memory: Memory,
+        taint: Box<dyn TaintAnalyzer>,
+        policy: Box<dyn PolicyEngine>,
+        audit: Box<dyn AuditSink>,
+        world: World,
+    ) -> Self {
+        Self {
+            parts: Components {
+                taint,
+                policy,
+                audit,
+                approvals: memory.approvals,
+                clock: Box::new(system_clock),
+                decision_timeout: Duration::from_millis(config.decision_timeout_ms),
+            },
+            rights: memory.rights,
+            swarms: memory.swarms,
+            observed: memory.observed,
+            answers: Some(config.approvals_dir.clone()),
+            world,
+        }
+    }
+
+    fn now(&mut self) -> u64 {
+        self.world.ask(0, &self.parts.clock)
+    }
+
+    /// The text somebody may have left in `file`.
+    fn read_answer(&mut self, file: &Path) -> Result<Option<String>, AuditError> {
+        let answer =
+            self.world.ask(Err("not recorded".to_owned()), || {
+                match std::fs::read_to_string(file) {
+                    Ok(text) => Ok(Some(text)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(format!("{}: {e}", file.display())),
+                }
+            });
+        answer.map_err(AuditError)
+    }
+
+    fn append(
+        &mut self,
+        session_id: &str,
+        kind: EventKind,
+        payload: &Value,
+        decision_id: Option<&str>,
+        now: u64,
+    ) -> Result<(), AuditError> {
+        let fate = self.world.played();
+        let failed = || AuditError("the write failed".to_owned());
+        if fate == Some(Write::Failed) {
+            return Err(failed());
+        }
+        let audit = &mut self.parts.audit;
+        let before = audit.next_sequence();
+        let done = audit.append(session_id, kind, payload, decision_id, now);
+        self.world.note(&match done {
+            Ok(_) => Write::Done,
+            Err(_) if audit.next_sequence() > before => Write::Unsealed,
+            Err(_) => Write::Failed,
         });
-        gateway.observed = observed;
-        gateway.rights = rights;
-        gateway.swarms = swarms;
-        gateway.answers = Some(config.approvals_dir.clone());
-        Ok(gateway)
+        if fate == Some(Write::Unsealed) {
+            return Err(failed());
+        }
+        done.map(|_| ())
+    }
+
+    /// Records the request that comes next.
+    fn begin(&mut self, call: impl FnOnce() -> Call) {
+        self.world.begin(self.parts.audit.next_sequence(), call);
+    }
+
+    /// If this fails, the caller must not get what it asked for.
+    fn finish(&mut self) -> Result<(), AuditError> {
+        self.world.finish(self.parts.audit.next_sequence())
     }
 
     /// Registers content on its way to the agent. If this fails the content
@@ -213,7 +316,16 @@ impl Gateway {
         origin: &str,
         content: String,
     ) -> Result<SpanId, ObserveError> {
-        self.register(session_id, source, trust, origin, content, Map::new())
+        self.begin(|| Call::Observe {
+            session: session_id.to_owned(),
+            source,
+            trust,
+            origin: origin.to_owned(),
+            content: content.clone(),
+        });
+        let id = self.register(session_id, source, trust, origin, content, Map::new());
+        self.finish()?;
+        id
     }
 
     /// [`Self::observe`] with more to record about the content.
@@ -246,14 +358,8 @@ impl Gateway {
         ] {
             payload.insert(name.to_owned(), value);
         }
-        let now = (self.parts.clock)();
-        self.parts.audit.append(
-            session_id,
-            EventKind::InputObserved,
-            &payload.into(),
-            None,
-            now,
-        )?;
+        let now = self.now();
+        self.append(session_id, EventKind::InputObserved, &payload.into(), None, now)?;
         Ok(id)
     }
 
@@ -285,7 +391,17 @@ impl Gateway {
         risk: RiskTier,
         approval: Option<&str>,
     ) -> Outcome {
-        self.decide(chain, request, risk, approval, None)
+        self.begin(|| Call::Authorize {
+            chain: chain.clone(),
+            request: request.clone(),
+            risk,
+            approval: approval.map(str::to_owned),
+        });
+        let outcome = self.decide(chain, request, risk, approval, None);
+        match self.finish() {
+            Ok(()) => outcome,
+            Err(_) => Outcome::Blocked(withdrawn(outcome.decision())),
+        }
     }
 
     /// `objection` is a reason to refuse that the caller found.
@@ -323,7 +439,7 @@ impl Gateway {
         let stopped = self.parts.approvals.is_stopped(&session);
         // Nobody can approve these; asking must not use an approval up.
         let hopeless = stopped || objection.is_some();
-        let now = (self.parts.clock)();
+        let now = self.now();
         let right = match &self.rights {
             Some(rights) => rights.ledger.check(&chain, &request, now).map(|()| ids(&chain)),
             None => Ok(Vec::new()),
@@ -340,7 +456,7 @@ impl Gateway {
         let mut rejected = None;
         let mut spent = None;
         for token in tokens {
-            let now = (self.parts.clock)();
+            let now = self.now();
             match self.parts.approvals.redeem(&token, &digest, &session, now) {
                 Err(error) => rejected = Some(error),
                 Ok(claims) => {
@@ -348,13 +464,8 @@ impl Gateway {
                     let recorded = serde_json::to_value(&claims)
                         .map_err(|e| AuditError(e.to_string()))
                         .and_then(|payload| {
-                            self.parts.audit.append(
-                                &session,
-                                EventKind::ApprovalConsumed,
-                                &payload,
-                                Some(&claims.decision_id),
-                                now,
-                            )
+                            let (kind, id) = (EventKind::ApprovalConsumed, &claims.decision_id);
+                            self.append(&session, kind, &payload, Some(id), now)
                         });
                     if recorded.is_err() {
                         return Outcome::Blocked(PolicyDecision::fail_closed(
@@ -389,7 +500,8 @@ impl Gateway {
             Ok(_) => fail("decision-for-another-action"),
             Err(_) => fail("policy-engine-failure"),
         };
-        if started.elapsed() > self.parts.decision_timeout {
+        let limit = self.parts.decision_timeout;
+        if self.world.ask(true, || started.elapsed() > limit) {
             decision = fail("decision-timeout");
         }
         if let Some(swarms) = &mut self.swarms {
@@ -414,12 +526,12 @@ impl Gateway {
             approval: spent,
             capabilities: right.unwrap_or_default(),
         };
-        let decided_at = (self.parts.clock)();
+        let decided_at = self.now();
         let recorded = serde_json::to_value(&record)
             .map_err(|e| AuditError(e.to_string()))
             .and_then(|payload| {
                 let id = Some(record.decision.decision_id.as_str());
-                self.parts.audit.append(&session, EventKind::Decision, &payload, id, decided_at)
+                self.append(&session, EventKind::Decision, &payload, id, decided_at)
             });
         if recorded.is_err() {
             return Outcome::Blocked(fail("audit-unavailable"));
@@ -444,11 +556,13 @@ impl Gateway {
     }
 
     /// What approvers left for earlier, identical actions.
-    fn answers(&self, digest: &str, session: &str, kind: &str) -> Vec<String> {
-        let Some(folder) = &self.answers else { return Vec::new() };
+    fn answers(&mut self, digest: &str, session: &str, kind: &str) -> Vec<String> {
+        let Some(folder) = self.answers.clone() else { return Vec::new() };
         let ids = self.parts.approvals.held_for(digest, session);
-        let texts =
-            ids.filter_map(|id| std::fs::read_to_string(folder.join(format!("{id}.{kind}"))).ok());
+        let mut files: Vec<_> = ids.map(|id| folder.join(format!("{id}.{kind}"))).collect();
+        // The ledger has no order, and a replay needs one.
+        files.sort();
+        let texts = files.iter().filter_map(|file| self.read_answer(file).ok().flatten());
         texts.map(|text| text.trim().to_owned()).collect()
     }
 
@@ -459,15 +573,11 @@ impl Gateway {
             return Ok(());
         }
         let file = folder.join(stop_file(session));
-        let text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(AuditError(format!("{}: {e}", file.display()))),
-        };
+        let Some(text) = self.read_answer(&file)? else { return Ok(()) };
         // One that is not signed by the approver means nothing.
         if self.parts.approvals.stop(&text, session) {
-            let (kind, now) = (EventKind::SessionStopped, (self.parts.clock)());
-            self.parts.audit.append(session, kind, &json!({}), None, now)?;
+            let (kind, now) = (EventKind::SessionStopped, self.now());
+            self.append(session, kind, &json!({}), None, now)?;
         }
         Ok(())
     }
@@ -475,23 +585,19 @@ impl Gateway {
     /// Takes over revocations of the capabilities in `chain`. They are recorded,
     /// so removing the file does not give the right back.
     fn settle_revocations(&mut self, chain: &Chain, session: &str) -> Result<(), AuditError> {
-        let Some(rights) = &mut self.rights else { return Ok(()) };
         for id in ids(chain) {
+            let Some(rights) = &self.rights else { return Ok(()) };
             // Anything else than an id would name a file elsewhere.
             if rights.ledger.is_revoked(&id) || !is_id(&id) {
                 continue;
             }
             let file = rights.revocations.join(format!("{id}.revoked"));
-            let text = match std::fs::read_to_string(&file) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(AuditError(format!("{}: {e}", file.display()))),
-            };
+            let Some(text) = self.read_answer(&file)? else { continue };
             // One that is not signed by the issuer means nothing.
-            if rights.ledger.revoke(&id, &text) {
+            if self.rights.as_mut().is_some_and(|r| r.ledger.revoke(&id, &text)) {
                 let payload = json!({ "capability": id });
-                let (kind, now) = (EventKind::CapabilityRevoked, (self.parts.clock)());
-                self.parts.audit.append(session, kind, &payload, None, now)?;
+                let (kind, now) = (EventKind::CapabilityRevoked, self.now());
+                self.append(session, kind, &payload, None, now)?;
             }
         }
         Ok(())
@@ -504,10 +610,27 @@ impl Gateway {
             // One that is not signed by the approver means nothing.
             let Ok(claims) = self.parts.approvals.deny(&denial, digest, session) else { continue };
             let payload = serde_json::to_value(&claims).map_err(|e| AuditError(e.to_string()))?;
-            let (now, id) = ((self.parts.clock)(), Some(claims.decision_id.as_str()));
-            self.parts.audit.append(session, EventKind::ApprovalDenied, &payload, id, now)?;
+            let (now, id) = (self.now(), Some(claims.decision_id.as_str()));
+            self.append(session, EventKind::ApprovalDenied, &payload, id, now)?;
         }
         Ok(())
+    }
+}
+
+fn taint_engine(config: &Config) -> Result<TaintEngine, InvalidAllowlistEntry> {
+    let mut allowlist = config.allowlist.clone();
+    allowlist.extend(config.workspace.iter().map(|w| format!("{}/", w.root.display())));
+    TaintEngine::new(&allowlist, config.max_session_bytes)
+}
+
+/// What is left of a decision that could not be recorded.
+fn withdrawn(decision: &PolicyDecision) -> PolicyDecision {
+    let reason = "audit-unavailable".to_owned();
+    PolicyDecision {
+        verdict: Verdict::Block,
+        matched_rules: vec![reason.clone()],
+        reason_code: reason,
+        ..decision.clone()
     }
 }
 

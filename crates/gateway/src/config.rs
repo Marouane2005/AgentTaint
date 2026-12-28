@@ -132,6 +132,10 @@ pub struct Config {
     pub capabilities: Option<CapabilityConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<AgentsConfig>,
+    /// Everything needed to make the decisions again goes to this file, in clear
+    /// text. Off if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<PathBuf>,
     #[serde(default = "max_session_bytes")]
     pub max_session_bytes: usize,
     #[serde(default = "decision_timeout_ms")]
@@ -182,6 +186,7 @@ impl Config {
             workspace: None,
             capabilities: None,
             agents: None,
+            recording: None,
             max_session_bytes: max_session_bytes(),
             decision_timeout_ms: decision_timeout_ms(),
         }
@@ -206,6 +211,7 @@ impl Config {
         ] {
             *file = base.join(&*file);
         }
+        config.recording = config.recording.take().map(|file| base.join(file));
         if let Some(capabilities) = &mut config.capabilities {
             for file in [&mut capabilities.issuer_public_key, &mut capabilities.revocations_dir] {
                 *file = base.join(&*file);
@@ -238,7 +244,8 @@ impl Config {
                 &config.approvals_dir,
             ];
             let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
-            let more = of_capabilities.chain(issuer_key).map(PathBuf::as_path);
+            let more =
+                of_capabilities.chain(issuer_key).chain(&config.recording).map(PathBuf::as_path);
             for file in own.into_iter().chain(more) {
                 let folder = file.parent().filter(|p| !p.as_os_str().is_empty());
                 let folder = real(folder.unwrap_or(Path::new(".")))?;

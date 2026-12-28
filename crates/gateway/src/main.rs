@@ -10,6 +10,7 @@ use agent_os_gateway::agents::Agents;
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::egress::Egress;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
+use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
     Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, explain, system_clock,
@@ -139,6 +140,25 @@ enum Command {
         /// Recorded in the approver's log.
         #[arg(long)]
         approver: String,
+    },
+    /// Make every recorded decision again and compare it with the log, byte by
+    /// byte. Exits with 1 at the first difference.
+    Replay {
+        /// The audit log; its .head and .checkpoints files must be next to it.
+        log: PathBuf,
+        /// The file named by `recording` in the configuration.
+        #[arg(long)]
+        recording: PathBuf,
+        /// Public key of the log (log.pub).
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Print what was asked and what was known at this event, as JSON.
+        #[arg(long)]
+        at: Option<u64>,
+        /// Also list the verdicts that the policy in this configuration would
+        /// change.
+        #[arg(long, conflicts_with = "at")]
+        compare: Option<PathBuf>,
     },
     /// Serve a local web page with live decisions, held actions to approve or
     /// deny, and where arguments came from. Prints the address to open.
@@ -328,6 +348,9 @@ fn main() -> ExitCode {
             .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
         Command::Stop { config, session, key, approver } => {
             stop(&config, &session, &key, &approver)
+        }
+        Command::Replay { log, recording, public_key, at, compare } => {
+            replay(&log, &recording, &public_key, at, compare.as_deref())
         }
         Command::Evaluate { session } => evaluate(&session),
         Command::Approve {
@@ -680,6 +703,32 @@ fn stop(config: &Path, session: &str, key: &Path, name: &str) -> Result<ExitCode
     let log_key = key.verifying_key();
     // Only the approver's own log is used here.
     Approver::new(&Config::load(config)?, key, log_key, name).stop(session)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn replay(
+    log: &Path,
+    recording: &Path,
+    public_key: &Path,
+    at: Option<u64>,
+    compare: Option<&Path>,
+) -> Result<ExitCode, Failure> {
+    let mut replay = Replay::open(log, read_verifying_key(public_key)?, recording)?;
+    if let Some(sequence) = at {
+        println!("{}", serde_json::to_string_pretty(&replay.moment(sequence)?)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report = match compare {
+        Some(config) => replay.compare(Config::load(config)?.policy)?,
+        None => replay.check()?,
+    };
+    for change in &report.changes {
+        println!("{}", serde_json::to_string(change)?);
+    }
+    println!(
+        "OK: {} events and {} decisions reproduced, {} from before the recording\nreplay {}",
+        report.events, report.decisions, report.skipped, report.digest
+    );
     Ok(ExitCode::SUCCESS)
 }
 

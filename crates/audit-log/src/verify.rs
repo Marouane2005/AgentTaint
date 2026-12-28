@@ -1,9 +1,11 @@
 use crate::merkle::Merkle;
 use crate::seal::{Seal, SealKind, SignedSeal};
-use agent_os_contracts::{AuditEvent, GENESIS_HASH, sha256_hex};
+use agent_os_contracts::{
+    AuditEvent, ContractVersion, EventKind, GENESIS_HASH, canonical_json, sha256_hex,
+};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -15,6 +17,37 @@ use std::path::{Path, PathBuf};
 pub struct Record {
     pub event: AuditEvent,
     pub payload: Box<RawValue>,
+}
+
+impl Record {
+    /// The record that follows one with the hash `previous_hash`.
+    pub fn following(
+        sequence: u64,
+        previous_hash: &str,
+        session_id: &str,
+        kind: EventKind,
+        payload: &Value,
+        decision_id: Option<&str>,
+        timestamp_ms: u64,
+    ) -> serde_json::Result<Self> {
+        let payload = RawValue::from_string(canonical_json(payload))?;
+        let event = AuditEvent {
+            contract_version: ContractVersion::CURRENT,
+            sequence,
+            session_id: session_id.to_owned(),
+            kind,
+            payload_hash: sha256_hex(payload.get()),
+            previous_hash: previous_hash.to_owned(),
+            timestamp_ms,
+            decision_id: decision_id.map(str::to_owned),
+        };
+        Ok(Self { event, payload })
+    }
+
+    /// What the next event links to.
+    pub fn hash(&self) -> serde_json::Result<String> {
+        event_hash(&self.event)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

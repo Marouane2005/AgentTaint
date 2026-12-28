@@ -6,6 +6,7 @@
 //! provenance: what one of them read taints the actions of all.
 
 use crate::workspace::{Workspace, refusal};
+use crate::world::Call;
 use crate::{AgentsConfig, Chain, Config, ConfigError, Gateway, McpFirewall, Outcome};
 use agent_os_audit_log::{Record, SigningKey, read_signing_key};
 use agent_os_capabilities::{CapabilityError, delegate, ids, is_id};
@@ -33,7 +34,7 @@ const MAX_PATIENCE: Duration = Duration::from_secs(30);
 
 /// The agent another one wants to start. It never gets more than its starter
 /// has.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spawn {
     /// The new agent is called `<starter>/<name>`.
@@ -160,17 +161,32 @@ fn refused(outcome: Outcome) -> Refusal {
 impl Gateway {
     /// Starts an agent: returns a capability for it that comes from `chain`.
     pub fn spawn(&mut self, session: &str, chain: Chain, new: &Spawn) -> Result<Chain, Refusal> {
+        self.begin(|| Call::Spawn {
+            session: session.to_owned(),
+            chain: chain.clone(),
+            new: new.clone(),
+        });
+        let started = self.start(session, chain, new);
+        self.finish().map_err(|e| e.to_string())?;
+        started
+    }
+
+    fn start(&mut self, session: &str, chain: Chain, new: &Spawn) -> Result<Chain, Refusal> {
         if !is_id(&new.name) {
             return Err(format!("{:?} is no name for an agent", new.name).into());
         }
         let issuer = self.swarms.as_ref().and_then(|s| s.issuer.clone());
-        let issuer = issuer.ok_or("agents cannot start others: no issuer_key".to_owned())?;
+        if !self.world.ask(false, || issuer.is_some()) {
+            return Err("agents cannot start others: no issuer_key".to_owned().into());
+        }
         let starter = chain.last().map(|token| &token.claims);
         let agent =
             starter.map_or_else(String::new, |s| format!("{}/{}", s.subject_agent, new.name));
-        let expires = (self.parts.clock)().saturating_add(new.minutes.saturating_mul(60_000));
-        let mut id = [0u8; 16];
-        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+        let expires = self.now().saturating_add(new.minutes.saturating_mul(60_000));
+        let id = self.world.ask(Err("not recorded".to_owned()), || {
+            let mut id = [0u8; 16];
+            getrandom::fill(&mut id).map(|()| hex::encode(id)).map_err(|e| e.to_string())
+        })?;
         let claims = CapabilityClaims {
             contract_version: ContractVersion::CURRENT,
             issuer: "gateway".to_owned(),
@@ -180,14 +196,22 @@ impl Gateway {
             resources: new.resources.clone(),
             budget: CapabilityBudget { max_calls: new.calls, max_children: new.children },
             expires_at_ms: starter.map_or(0, |s| s.expires_at_ms).min(expires),
-            revocation_id: hex::encode(id),
+            revocation_id: id,
             parents: ids(&chain),
         };
         let wanted = json!({
             "operations": new.operations, "resources": new.resources,
             "calls": new.calls, "children": new.children, "minutes": new.minutes,
         });
-        let longer = delegate(&chain, claims, &issuer);
+        // A replay does not have the key.
+        let invalid = || Err("capability-invalid".to_owned());
+        let longer: Result<Chain, String> = self.world.ask(invalid(), || {
+            let Some(issuer) = &issuer else { return invalid() };
+            delegate(&chain, claims, issuer).map_err(|error| match error {
+                CapabilityError::Escalation(_) => "capability-not-granted".to_owned(),
+                _ => "capability-invalid".to_owned(),
+            })
+        });
         let objection = match (&longer, &self.rights, &self.swarms) {
             (Ok(longer), Some(rights), Some(swarms)) => {
                 let none = Swarm::default();
@@ -195,7 +219,7 @@ impl Gateway {
                 let room = rights.ledger.check_children(longer).map_err(|e| e.code());
                 room.and(swarm.check(&swarms.limits, longer.len()).map_err(|e| e.code())).err()
             }
-            (Err(CapabilityError::Escalation(_)), ..) => Some("capability-not-granted"),
+            (Err(reason), ..) => Some(reason.as_str()),
             _ => Some("capability-invalid"),
         };
         let asked = request("", session, OperationKind::AgentSpawn, &agent, ("capability", wanted));
@@ -203,17 +227,15 @@ impl Gateway {
             Outcome::Released(_) => {}
             outcome => return Err(refused(outcome)),
         }
-        let longer = longer.map_err(|e| e.to_string())?;
+        let longer = longer?;
         let [.., parent, capability] = &ids(&longer)[..] else {
             return Err("the capability has no parent".to_owned().into());
         };
         let (parent, capability) = (parent.clone(), capability.clone());
         let started = Started { agent, capability, parent };
-        let (payload, now) = (json!(started), (self.parts.clock)());
+        let (payload, now) = (json!(started), self.now());
         // An agent that is not on record would not count after a restart.
-        self.parts
-            .audit
-            .append(session, EventKind::AgentSpawned, &payload, None, now)
+        self.append(session, EventKind::AgentSpawned, &payload, None, now)
             .map_err(|e| e.to_string())?;
         if let Some(rights) = &mut self.rights {
             rights.ledger.record_child(&started.parent, &started.capability);
@@ -227,6 +249,24 @@ impl Gateway {
     /// Decides on a message to another agent and registers it. The recipient
     /// gets it with what is known about its origin.
     pub fn send(
+        &mut self,
+        session: &str,
+        chain: Chain,
+        to: &str,
+        text: &str,
+    ) -> Result<AgentMessage, Refusal> {
+        self.begin(|| Call::Send {
+            session: session.to_owned(),
+            chain: chain.clone(),
+            to: to.to_owned(),
+            text: text.to_owned(),
+        });
+        let sent = self.pass_on(session, chain, to, text);
+        self.finish().map_err(|e| e.to_string())?;
+        sent
+    }
+
+    fn pass_on(
         &mut self,
         session: &str,
         chain: Chain,
@@ -270,14 +310,25 @@ impl Gateway {
 
     /// The agent that presents `chain`, if it may still take part in the
     /// session. The error is a reason code.
-    fn identify(&mut self, session: &str, chain: &Chain) -> Result<String, &'static str> {
+    pub(crate) fn identify(
+        &mut self,
+        session: &str,
+        chain: &Chain,
+    ) -> Result<String, &'static str> {
+        self.begin(|| Call::Identify { session: session.to_owned(), chain: chain.clone() });
+        let known = self.recognise(session, chain);
+        self.finish().map_err(|_| "audit-unavailable")?;
+        known
+    }
+
+    fn recognise(&mut self, session: &str, chain: &Chain) -> Result<String, &'static str> {
         self.settle_stop(session)
             .and_then(|()| self.settle_revocations(chain, session))
             .map_err(|_| "audit-unavailable")?;
         if self.parts.approvals.is_stopped(session) {
             return Err("session-stopped");
         }
-        let now = (self.parts.clock)();
+        let now = self.now();
         let rights = self.rights.as_ref().ok_or(CapabilityError::Missing.code())?;
         let claims = rights.ledger.authenticate(chain, session, now).map_err(|e| e.code())?;
         Ok(claims.subject_agent.clone())

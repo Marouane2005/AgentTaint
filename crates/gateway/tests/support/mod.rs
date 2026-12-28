@@ -9,6 +9,7 @@ use agent_os_audit_log::{
     ApprovalLedger, AuditLog, SigningKey, generate_key_pair, read_signing_key, read_verifying_key,
 };
 use agent_os_contracts::*;
+use agent_os_gateway::replay::{Replay, ReplayError, Report};
 use agent_os_gateway::{Components, Config, Gateway, McpFirewall, WorkspaceConfig};
 use agent_os_policy_engine::{CedarPolicyEngine, Preset};
 use agent_os_taint_engine::TaintEngine;
@@ -63,6 +64,26 @@ impl Setup {
         let path = dir.path().join("agenttaint.json");
         std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
         Self { config: Config::load(&path).unwrap(), dir }
+    }
+
+    /// The same, with everything recorded.
+    pub fn recorded(mut self) -> Self {
+        self.config.recording = Some(self.path("recording"));
+        self
+    }
+
+    pub fn replay(&self) -> Result<Replay, ReplayError> {
+        let key = read_verifying_key(&self.path("log.pub")).unwrap();
+        Replay::open(&self.config.audit_log, key, self.config.recording.as_ref().unwrap())
+    }
+
+    /// Every event of the log is reproduced, and always in the same way.
+    pub fn check_replay(&self) -> Report {
+        let report = self.replay().unwrap().check().unwrap();
+        let log = std::fs::read_to_string(&self.config.audit_log).unwrap();
+        assert_eq!((report.events, report.skipped), (log.lines().count() as u64, 0));
+        assert_eq!(self.replay().unwrap().check().unwrap(), report);
+        report
     }
 
     pub fn path(&self, name: &str) -> PathBuf {

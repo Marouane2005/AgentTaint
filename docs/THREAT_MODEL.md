@@ -64,13 +64,13 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. A rule in the policy language that lets one pass has to say so. | `taint-engine` and `policy-dsl`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
 | 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
-| 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks. | `gateway`: `invariant_06_*` (2) |
+| 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks, and so does a failed recording. | `gateway`: `invariant_06_*` (3) |
 | 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors | `audit-log`: `invariant_07_*` (6); `audit_tamper.json` |
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
 | 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*` (also for agents that agents start); `contracts`: `attenuation_refuses_every_kind_of_escalation` |
 | 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. Agents that share a session reach only what their own capability covers. `sandbox-ebpf` repeats the file and network rules in the kernel, for a program that got out. | `sandbox-process`: `invariant_11_*` (6); `sandbox-ebpf`: `invariant_11_*` (2, need root); `gateway`: `invariant_11_*` |
-| 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. | `policy-engine` and `gateway`: `invariant_12_*` |
+| 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. With `recording` configured, a replay reproduces the log byte by byte. | `policy-engine` and `gateway`: `invariant_12_*`; the gateway replays every case of the corpus |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
 | 15 | **Control-plane accountability** | Approvals and denials are signed and written to the approver's own signed log before they take effect. Configuration changes are not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
@@ -120,6 +120,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - Whoever obtains a capability can use it in its session. It is not bound to a key of the agent.
 - Restoring an older copy of all three log files is only detected with an anchor kept elsewhere.
 - The log contains destinations, commands and short excerpts in clear text.
+- A recording for replays contains everything the agent read and wrote. It is not signed. A replay notices a changed request, but not a changed answer that no decision depended on.
 
 **Availability**
 

@@ -192,6 +192,21 @@ This works offline and needs only the log files and the public key. To detect a 
 
 URLs, paths, recipients and commands are logged in full because an approver has to see them. Other text and secrets are logged as digests, except for the short excerpts that serve as evidence. Treat the log as confidential.
 
+### Replay a session
+
+With `"recording": "recording"` in the configuration, the gateway also stores what each decision was based on. Any of them can then be made again:
+
+```sh
+R="--recording demo/recording --public-key demo/log.pub"
+agenttaint-gateway replay demo/audit.log $R                           # every event, byte by byte
+agenttaint-gateway replay demo/audit.log $R --at 7                    # all that was known at event 7
+agenttaint-gateway replay demo/audit.log $R --compare new/agenttaint.json   # what another policy would change
+```
+
+The first one fails at the first event that differs from the signed log, so it also notices a changed recording. `--at` prints the full request and the origin of every part of it. `--compare` lists the policy verdicts that would change, and takes everything before each decision as it was.
+
+Use the version of the gateway that made the recording, while no gateway is writing to it. **The recording holds everything the agent read and wrote, in clear text.** Keep it as safe as that.
+
 ## Configuration
 
 `init` writes a working `agenttaint.json`. Unknown keys are errors.
@@ -206,6 +221,7 @@ URLs, paths, recipients and commands are logged in full because an approver has 
 | `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment` and `network`. |
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
+| `recording` | A file for everything a replay needs. Off if left out. |
 | `default_risk` | For tools not listed. `high` by default. |
 | `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 
@@ -220,13 +236,14 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
 | [`policy-dsl`](crates/policy-dsl) | A language for your own policies, compiled to Cedar: `agenttaint-policy`. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
+| [`replay-db`](crates/replay-db) | Stores what each decision was based on, for a replay. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |
 | [`capabilities`](crates/capabilities) | Issues, delegates, revokes and checks capability tokens and their budgets. |
 | [`scheduler`](crates/scheduler) | Bounds the number of agents, notices loops and shares out turns. |
 | [`kernel-bus`](crates/kernel-bus) | The Unix socket and the mailboxes between agents. |
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
-| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, `agenttaint-gateway`. |
+| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, replay, `agenttaint-gateway`. |
 
 [`conformance/`](conformance) holds the language-neutral test cases. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
 

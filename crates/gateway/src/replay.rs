@@ -1,0 +1,349 @@
+//! Makes recorded decisions again and compares them with the audit log.
+//!
+//! The recording says what the gateway was asked and what the world outside
+//! told it. A gateway that gets the same again has to write the same log, byte
+//! by byte. The log is signed and the recording is not: one that was changed
+//! leads to other events than the log has.
+
+use crate::world::{Call, World};
+use crate::{Config, Gateway, Memory, taint_engine};
+use agent_os_audit_log::{LogReader, Record, VerifyError, VerifyingKey};
+use agent_os_contracts::{
+    AuditError, AuditEvent, AuditSink, EventKind, GENESIS_HASH, PolicyDecision, PolicyEngine,
+    PolicyInput, Verdict, sha256_hex,
+};
+use agent_os_policy_engine::{CedarPolicyEngine, PolicyConfig, PolicyLoadError};
+use agent_os_replay_db::{Entry, Recording, Run};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// What a gateway is built from: its configuration and public keys.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Setup {
+    config: Config,
+    approver: String,
+    issuer: Option<String>,
+}
+
+impl Setup {
+    pub fn new(config: &Config, approver: VerifyingKey, issuer: Option<VerifyingKey>) -> Self {
+        let mut config = config.clone();
+        // A replay reads no files, and needs no private key.
+        if let Some(agents) = &mut config.agents {
+            agents.issuer_key = None;
+        }
+        let text = |key: VerifyingKey| hex::encode(key.as_bytes());
+        Self { config, approver: text(approver), issuer: issuer.map(text) }
+    }
+
+    fn key(text: &str) -> Option<VerifyingKey> {
+        VerifyingKey::from_bytes(&hex::decode(text).ok()?.try_into().ok()?).ok()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReplayError {
+    #[error("the log does not verify: {0}")]
+    Log(#[from] VerifyError),
+    #[error("cannot read the recording: {0}")]
+    Recording(#[from] io::Error),
+    #[error("cannot build the gateway of run {0}: {1}")]
+    Setup(usize, String),
+    #[error("event {0} is in the log, but not in the recording")]
+    Unrecorded(u64),
+    #[error("event {sequence} differs\n  log:    {expected}\n  replay: {found}")]
+    Different { sequence: u64, expected: String, found: String },
+    /// The same events, but not for the same reasons.
+    #[error("the request behind event {0} was handled in another way")]
+    Strayed(u64),
+    #[error(transparent)]
+    Policy(#[from] PolicyLoadError),
+}
+
+/// Another verdict that a changed policy would give.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Change {
+    pub sequence: u64,
+    pub target: String,
+    pub from: Verdict,
+    pub to: Verdict,
+    /// Why, under the changed policy.
+    pub reason: String,
+}
+
+/// What came out of a replay that agrees with the log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub events: u64,
+    pub decisions: u64,
+    /// Events from before recording was switched on.
+    pub skipped: u64,
+    /// Hash over every reproduced line. The same for every replay.
+    pub digest: String,
+    /// Only with a policy to compare with.
+    pub changes: Vec<Change>,
+}
+
+/// Everything about one event.
+#[derive(Clone, Debug, Serialize)]
+pub struct Moment {
+    pub event: Record,
+    /// The request, in full.
+    pub call: Value,
+    /// What the policy was asked, with the origin of every part of every
+    /// argument. None if the request led to no decision.
+    pub input: Option<PolicyInput>,
+}
+
+/// What a replayed gateway did so far.
+#[derive(Default)]
+struct Seen {
+    next: u64,
+    previous: String,
+    decisions: u64,
+    digest: String,
+    different: Option<(u64, String, String)>,
+    input: Option<PolicyInput>,
+    changes: Vec<Change>,
+}
+
+type Shared = Arc<Mutex<Seen>>;
+
+fn lock(seen: &Shared) -> MutexGuard<'_, Seen> {
+    seen.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes the place of the audit log.
+struct Compare {
+    log: Arc<Vec<Record>>,
+    seen: Shared,
+}
+
+fn text(record: &Record) -> String {
+    serde_json::to_string(record).unwrap_or_default()
+}
+
+impl AuditSink for Compare {
+    fn append(
+        &mut self,
+        session_id: &str,
+        kind: EventKind,
+        payload: &Value,
+        decision_id: Option<&str>,
+        timestamp_ms: u64,
+    ) -> Result<AuditEvent, AuditError> {
+        let mut seen = lock(&self.seen);
+        let record = Record::following(
+            seen.next,
+            &seen.previous,
+            session_id,
+            kind,
+            payload,
+            decision_id,
+            timestamp_ms,
+        );
+        let failed = |e: serde_json::Error| AuditError(e.to_string());
+        let record = record.map_err(failed)?;
+        let index = usize::try_from(seen.next).unwrap_or(usize::MAX);
+        let expected = self.log.get(index).map_or("nothing".to_owned(), text);
+        let found = text(&record);
+        seen.digest = sha256_hex(format!("{}{found}", seen.digest));
+        if found != expected && seen.different.is_none() {
+            seen.different = Some((seen.next, expected, found));
+        }
+        seen.previous = record.hash().map_err(failed)?;
+        seen.next += 1;
+        seen.decisions += u64::from(kind == EventKind::Decision);
+        Ok(record.event)
+    }
+
+    fn next_sequence(&self) -> u64 {
+        lock(&self.seen).next
+    }
+}
+
+/// Decides like the recorded gateway, and notes what `other` would say.
+struct Watch {
+    policy: CedarPolicyEngine,
+    other: Option<Arc<CedarPolicyEngine>>,
+    seen: Shared,
+}
+
+impl PolicyEngine for Watch {
+    fn evaluate(&self, input: &PolicyInput) -> PolicyDecision {
+        let decision = self.policy.evaluate(input);
+        let mut seen = lock(&self.seen);
+        if let Some(other) = self.other.as_ref().map(|other| other.evaluate(input)) {
+            if other.verdict != decision.verdict {
+                seen.changes.push(Change {
+                    sequence: input.nonce,
+                    target: input.request.target.clone(),
+                    from: decision.verdict,
+                    to: other.verdict,
+                    reason: other.reason_code,
+                });
+            }
+        }
+        seen.input = Some(input.clone());
+        decision
+    }
+
+    fn policy_digest(&self) -> &str {
+        self.policy.policy_digest()
+    }
+}
+
+/// A verified log with its recording.
+pub struct Replay {
+    // shortcut: the whole log in memory, read it in parts for logs of many gigabytes.
+    log: Arc<Vec<Record>>,
+    recording: Recording,
+}
+
+impl Replay {
+    pub fn open(log: &Path, key: VerifyingKey, recording: &Path) -> Result<Self, ReplayError> {
+        let mut records = Vec::new();
+        LogReader::new(log, key).read_new(|record| records.push(record.clone()))?;
+        Ok(Self { log: Arc::new(records), recording: Recording::open(recording)? })
+    }
+
+    /// Makes every recorded decision again. Fails at the first that differs.
+    pub fn check(&mut self) -> Result<Report, ReplayError> {
+        self.run_all(None)
+    }
+
+    /// [`Self::check`], and which policy verdicts would change under `policy`.
+    /// Everything before a decision is taken as it was.
+    pub fn compare(&mut self, policy: PolicyConfig) -> Result<Report, ReplayError> {
+        self.run_all(Some(Arc::new(CedarPolicyEngine::new(policy)?)))
+    }
+
+    /// Goes to any event: what was asked then, and what was known.
+    pub fn moment(&mut self, sequence: u64) -> Result<Moment, ReplayError> {
+        let unrecorded = || ReplayError::Unrecorded(sequence);
+        let (run, step) = self.recording.find(sequence).ok_or_else(unrecorded)?;
+        let (start, entries) = self.recording.runs().get(run).cloned().ok_or_else(unrecorded)?;
+        let seen = Shared::default();
+        let mut gateway = self.gateway(run, &start, None, &seen)?;
+        for entry in entries.iter().take(step + 1) {
+            lock(&seen).input = None;
+            self.step(&mut gateway, *entry, &seen)?;
+        }
+        let entry = entries.get(step).ok_or_else(unrecorded)?;
+        let index = usize::try_from(sequence).unwrap_or(usize::MAX);
+        let event = self.log.get(index).cloned().ok_or_else(unrecorded)?;
+        let input = lock(&seen).input.take();
+        Ok(Moment { event, call: self.recording.read(*entry)?.call, input })
+    }
+
+    fn run_all(&mut self, other: Option<Arc<CedarPolicyEngine>>) -> Result<Report, ReplayError> {
+        let runs = self.recording.runs().to_vec();
+        let events = self.log.len() as u64;
+        let first = runs.first().map_or(events, |(run, _)| run.first);
+        let mut report = Report {
+            events: 0,
+            decisions: 0,
+            skipped: first,
+            digest: String::new(),
+            changes: Vec::new(),
+        };
+        let mut done = first;
+        for (index, (run, entries)) in runs.iter().enumerate() {
+            self.covered(done, run.first)?;
+            let seen = Shared::default();
+            let mut gateway = self.gateway(index, run, other.clone(), &seen)?;
+            for entry in entries {
+                self.step(&mut gateway, *entry, &seen)?;
+            }
+            let mut seen = lock(&seen);
+            report.events += seen.next - run.first;
+            report.decisions += seen.decisions;
+            report.digest = sha256_hex(format!("{}{}", report.digest, seen.digest));
+            report.changes.append(&mut seen.changes);
+            done = seen.next;
+        }
+        self.covered(done, events)?;
+        Ok(report)
+    }
+
+    /// Between two runs, a gateway that starts can only record that it repaired
+    /// the log.
+    fn covered(&self, from: u64, to: u64) -> Result<(), ReplayError> {
+        let is_repair = |r: &&Record| r.event.kind == EventKind::LogRecovered;
+        let between = self.log.iter().filter(|r| (from..to).contains(&r.event.sequence));
+        match between.filter(|r| !is_repair(r)).map(|r| r.event.sequence).next() {
+            Some(sequence) => Err(ReplayError::Unrecorded(sequence)),
+            None => Ok(()),
+        }
+    }
+
+    /// The gateway as it was when a run began.
+    fn gateway(
+        &self,
+        index: usize,
+        run: &Run,
+        other: Option<Arc<CedarPolicyEngine>>,
+        seen: &Shared,
+    ) -> Result<Gateway, ReplayError> {
+        let failed = |why: String| ReplayError::Setup(index + 1, why);
+        let setup: Setup =
+            serde_json::from_value(run.setup.clone()).map_err(|e| failed(e.to_string()))?;
+        let approver = Setup::key(&setup.approver).ok_or_else(|| failed("bad key".into()))?;
+        let issuer = setup.issuer.as_deref().and_then(Setup::key);
+        let mut memory = Memory::new(&setup.config, approver, issuer)
+            .map_err(|error| failed(error.to_string()))?;
+        let mut previous = GENESIS_HASH.to_owned();
+        for record in self.log.iter().filter(|r| r.event.sequence < run.first) {
+            memory.restore(record);
+            previous = record.hash().map_err(io::Error::from)?;
+        }
+        *lock(seen) = Seen { next: run.first, previous, ..Seen::default() };
+        let policy = CedarPolicyEngine::new(setup.config.policy.clone())?;
+        let taint = taint_engine(&setup.config).map_err(|e| failed(e.to_string()))?;
+        let watch = Watch { policy, other, seen: Arc::clone(seen) };
+        let audit = Compare { log: Arc::clone(&self.log), seen: Arc::clone(seen) };
+        let world = World::Played { answers: VecDeque::new(), strayed: false };
+        let (taint, watch, audit) = (Box::new(taint), Box::new(watch), Box::new(audit));
+        Ok(Gateway::assemble(&setup.config, memory, taint, watch, audit, world))
+    }
+
+    fn step(
+        &mut self,
+        gateway: &mut Gateway,
+        entry: Entry,
+        seen: &Shared,
+    ) -> Result<(), ReplayError> {
+        let step = self.recording.read(entry)?;
+        let call = serde_json::from_value(step.call).map_err(io::Error::from)?;
+        gateway.world = World::Played { answers: step.answers.into(), strayed: false };
+        // What the caller got is in the events, or is an error without any.
+        match call {
+            Call::Observe { session, source, trust, origin, content } => {
+                let _ = gateway.observe(&session, source, trust, &origin, content);
+            }
+            Call::Authorize { chain, request, risk, approval } => {
+                let _ = gateway.authorize_under(chain, request, risk, approval.as_deref());
+            }
+            Call::Spawn { session, chain, new } => {
+                let _ = gateway.spawn(&session, chain, &new);
+            }
+            Call::Send { session, chain, to, text } => {
+                let _ = gateway.send(&session, chain, &to, &text);
+            }
+            Call::Identify { session, chain } => {
+                let _ = gateway.identify(&session, &chain);
+            }
+        }
+        if let Some((sequence, expected, found)) = lock(seen).different.take() {
+            return Err(ReplayError::Different { sequence, expected, found });
+        }
+        let is_same = lock(seen).next == entry.next
+            && matches!(&gateway.world, World::Played { answers, strayed: false } if answers.is_empty());
+        if is_same { Ok(()) } else { Err(ReplayError::Strayed(entry.first)) }
+    }
+}

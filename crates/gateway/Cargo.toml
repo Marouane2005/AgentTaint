@@ -27,6 +27,7 @@ agent-os-graphql-inspect.workspace = true
 agent-os-kernel-bus.workspace = true
 agent-os-policy-dsl.workspace = true
 agent-os-policy-engine.workspace = true
+agent-os-replay-db.workspace = true
 agent-os-scheduler.workspace = true
 agent-os-taint-engine.workspace = true
 clap.workspace = true

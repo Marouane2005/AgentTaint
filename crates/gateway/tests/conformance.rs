@@ -101,7 +101,7 @@ struct Redirect {
 impl DecisionCase {
     /// The recorded decision, read back from the audit log.
     fn run(&self, preset: Preset) -> PolicyDecision {
-        let setup = Setup::with_workspace(preset, self.allowlist.clone());
+        let setup = Setup::with_workspace(preset, self.allowlist.clone()).recorded();
         let mut firewall = setup.firewall();
         for seen in &self.context {
             match seen {
@@ -127,6 +127,7 @@ impl DecisionCase {
         } else {
             panic!("{}: no action", self.name);
         }
+        setup.check_replay();
         let log = std::fs::read_to_string(&setup.config.audit_log).unwrap();
         let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         serde_json::from_value(last["payload"]["decision"].clone()).unwrap()
