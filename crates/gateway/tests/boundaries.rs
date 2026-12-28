@@ -9,6 +9,7 @@ use std::process::Command;
 /// Every permitted dependency between workspace crates.
 const ALLOWED: &[(&str, &[&str])] = &[
     ("contracts", &[]),
+    ("sandbox-process", &["contracts"]),
     ("taint-engine", &["contracts"]),
     ("policy-engine", &["contracts"]),
     ("audit-log", &["contracts"]),

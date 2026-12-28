@@ -6,7 +6,6 @@ use agent_os_contracts::{
 use agent_os_taint_engine::classify_argument;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 
 const META_APPROVAL: &str = "agenttaint/approval";
 const META_LINEAGE: &str = "agenttaint/lineage";
@@ -53,23 +52,29 @@ pub struct McpFirewall {
     session_id: String,
     tools: BTreeMap<String, ToolConfig>,
     default_risk: RiskTier,
-    approvals_dir: PathBuf,
-    in_flight: HashMap<String, InFlight>,
+    in_flight: HashMap<InFlightKey, InFlight>,
 }
+
+/// Channel and JSON-RPC id. Channels keep apart clients that count their
+/// requests from the same number; they all belong to one gateway session.
+type InFlightKey = (String, String);
+
+/// A server that never answers must not make the gateway grow without limit.
+const MAX_IN_FLIGHT: usize = 4096;
 
 impl McpFirewall {
     pub fn open(config: &Config, session_id: &str) -> Result<Self, StartError> {
         Ok(Self::new(Gateway::open(config)?, config, session_id))
     }
 
-    pub fn new(gateway: Gateway, config: &Config, session_id: &str) -> Self {
+    pub fn new(mut gateway: Gateway, config: &Config, session_id: &str) -> Self {
+        gateway.answers = Some(config.approvals_dir.clone());
         Self {
             gateway,
             agent_id: config.agent_id.clone(),
             session_id: session_id.to_owned(),
             tools: config.tools.clone(),
             default_risk: config.default_risk,
-            approvals_dir: config.approvals_dir.clone(),
             in_flight: HashMap::new(),
         }
     }
@@ -82,8 +87,31 @@ impl McpFirewall {
         &self.session_id
     }
 
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
+    }
+
+    /// Forgets the unanswered requests of a channel that was closed.
+    pub fn close_channel(&mut self, channel: &str) {
+        self.in_flight.retain(|(of, _), _| of != channel);
+    }
+
+    pub fn is_in_flight(&self, channel: &str, id: &Value) -> bool {
+        self.in_flight.contains_key(&(channel.to_owned(), id.to_string()))
+    }
+
     /// Handles a message from the agent's side.
     pub fn from_client(&mut self, text: &str) -> Route {
+        self.from_client_on("", text)
+    }
+
+    /// Handles a message from the server.
+    pub fn from_server(&mut self, text: &str) -> Route {
+        self.from_server_on("", text)
+    }
+
+    /// [`Self::from_client`] for a transport with several channels.
+    pub fn from_client_on(&mut self, channel: &str, text: &str) -> Route {
         let Ok(message) = serde_json::from_str::<Value>(text) else {
             return Route::Reply(error(&Value::Null, -32700, "message is not valid JSON"));
         };
@@ -106,7 +134,8 @@ impl McpFirewall {
             };
         }
         if !(reply_to.is_string() || reply_to.is_number())
-            || self.in_flight.contains_key(&reply_to.to_string())
+            || self.is_in_flight(channel, &reply_to)
+            || self.in_flight.len() >= MAX_IN_FLIGHT
         {
             return Route::Reply(error(&reply_to, -32600, "request id is invalid or in use"));
         }
@@ -132,21 +161,26 @@ impl McpFirewall {
                         (method.clone(), message)
                     }
                     Err(refusal) => {
-                        let text = explain(refusal.decision());
-                        return Route::Reply(error(&reply_to, -32001, &text));
+                        // Reads have no result that could carry a refusal.
+                        let message = explain(refusal.decision());
+                        let data = json!({ META_DECISION: summary(refusal.decision()) });
+                        let error = json!({"code": -32001, "message": message, "data": data});
+                        let reply = json!({"jsonrpc": "2.0", "id": reply_to, "error": error});
+                        return Route::Reply(reply.to_string());
                     }
                 }
             }
             known if PASS_THROUGH.contains(&known) => (method.clone(), message),
             _ => return Route::Reply(error(&reply_to, -32601, "method is not mediated")),
         };
-        self.in_flight.insert(reply_to.to_string(), InFlight { method, origin });
+        self.in_flight
+            .insert((channel.to_owned(), reply_to.to_string()), InFlight { method, origin });
         Route::Forward(forward.to_string())
     }
 
-    /// Handles a message from the server. Whatever it says is registered as
-    /// untrusted before the agent can see it.
-    pub fn from_server(&mut self, text: &str) -> Route {
+    /// [`Self::from_server`] for a transport with several channels. Whatever the
+    /// server says is registered as untrusted before the agent can see it.
+    pub fn from_server_on(&mut self, channel: &str, text: &str) -> Route {
         let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(text) else {
             return Route::Drop;
         };
@@ -171,7 +205,7 @@ impl McpFirewall {
             };
         }
         let id = message.get("id").cloned().unwrap_or_default();
-        let Some(request) = self.in_flight.remove(&id.to_string()) else {
+        let Some(request) = self.in_flight.remove(&(channel.to_owned(), id.to_string())) else {
             return Route::Drop;
         };
         let (source, trust) = match request.method.as_str() {
@@ -229,22 +263,11 @@ impl McpFirewall {
             declared_lineage: declared_lineage(meta),
             observed_inputs: Vec::new(),
         };
-        let presented = meta.and_then(|m| m.get(META_APPROVAL)?.as_str()).map(str::to_owned);
-        let token = presented.or_else(|| self.stored_approval(&request));
-        match self.gateway.authorize(request, risk, token.as_deref()) {
+        let presented = meta.and_then(|m| m.get(META_APPROVAL)?.as_str());
+        match self.gateway.authorize(request, risk, presented) {
             Outcome::Released(permit) => Ok(permit),
             refusal => Err(refusal),
         }
-    }
-
-    /// A token left by the approver for an earlier, identical call. Stock
-    /// clients can only repeat a call; they cannot attach a token to it.
-    fn stored_approval(&self, request: &ActionRequest) -> Option<String> {
-        self.gateway.held_for(&request.digest(), &self.session_id).iter().find_map(|id| {
-            std::fs::read_to_string(self.approvals_dir.join(format!("{id}.token")))
-                .ok()
-                .map(|token| token.trim().to_owned())
-        })
     }
 }
 
@@ -275,8 +298,16 @@ fn call_message(id: &Value, permit: &Permit, params: &Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": out})
 }
 
-fn error(id: &Value, code: i32, message: &str) -> String {
+pub(crate) fn error(id: &Value, code: i32, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
+}
+
+fn summary(decision: &PolicyDecision) -> Value {
+    json!({
+        "id": decision.decision_id,
+        "verdict": decision.verdict,
+        "reason": decision.reason_code,
+    })
 }
 
 /// A refused call is reported as a tool error, which agents can read.
@@ -297,11 +328,7 @@ fn refused(id: &Value, outcome: &Outcome) -> String {
         "result": {
             "content": [{"type": "text", "text": text}],
             "isError": true,
-            "_meta": { META_DECISION: {
-                "id": decision.decision_id,
-                "verdict": decision.verdict,
-                "reason": decision.reason_code,
-            }},
+            "_meta": { META_DECISION: summary(decision) },
         },
     })
     .to_string()

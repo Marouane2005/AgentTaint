@@ -24,10 +24,23 @@ ed25519-dalek = "3"
 fs4 = "0.13"
 getrandom = "0.3"
 hex = "0.4"
+httparse = "1.10"
 idna = "1.1"
+landlock = "0.4.8"
+libc = "0.2"
+nix = "0.32"
 percent-encoding = "2.3"
 proptest = { version = "1.11", default-features = false, features = ["std"] }
 psl = "2.1"
+rustix = "1.1"
+rustls = { version = "0.23", default-features = false, features = [
+    "aws_lc_rs",
+    "prefer-post-quantum",
+    "std",
+    "tls12",
+] }
+rustls-native-certs = "0.8"
+seccompiler = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
@@ -51,3 +64,7 @@ indexing_slicing = "warn"
 curve25519-dalek.opt-level = 3
 ed25519-dalek.opt-level = 3
 sha2.opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

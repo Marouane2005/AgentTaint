@@ -1,0 +1,527 @@
+{
+  "ActionRequest": [
+    {
+      "contract_version": "1.0",
+      "agent_id": "agent",
+      "session_id": "s1",
+      "operation": "http_request",
+      "target": "POST",
+      "arguments": {
+        "url": {
+          "kind": "url",
+          "value": "https://api.corp.example/v1"
+        },
+        "body": {
+          "kind": "content",
+          "value": {
+            "n": [
+              1,
+              -2,
+              0.5,
+              1e+20,
+              null,
+              true
+            ],
+            "text": "é"
+          }
+        }
+      },
+      "declared_lineage": {
+        "url": [
+          "s1/0-1"
+        ]
+      },
+      "observed_inputs": [
+        "s1/0-1"
+      ]
+    },
+    {
+      "contract_version": "1.7",
+      "agent_id": "agent",
+      "session_id": "s1",
+      "operation": "mcp_tool",
+      "target": "email.read",
+      "arguments": {},
+      "declared_lineage": {},
+      "observed_inputs": []
+    }
+  ],
+  "ApprovalClaims": [
+    {
+      "contract_version": "1.1",
+      "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39",
+      "action_digest": "3168cde9a090f3684e3ad723d1f25bf7f3ce90788c5a590a02b5668596e0e9e8",
+      "session_id": "s1",
+      "approver": "dana",
+      "expires_at_ms": 1790000000000
+    }
+  ],
+  "AuditEvent": [
+    {
+      "contract_version": "1.1",
+      "sequence": 0,
+      "session_id": "s1",
+      "kind": "input_observed",
+      "payload_hash": "73ee4cf138c1317e896a0b268f9def235b2a44c96e3891ca6bb58ef01dbdf787",
+      "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "timestamp_ms": 1798433734906,
+      "decision_id": null
+    },
+    {
+      "contract_version": "1.1",
+      "sequence": 2,
+      "session_id": "s1",
+      "kind": "decision",
+      "payload_hash": "9ce4eada5147740e6b0858ffab9c6d20a62635d9bc492e9c00fa5293dff8df72",
+      "previous_hash": "b6f8a27ac3d4c05337eb45fd3f94dd8fac3b0cad3ec137a9e6dba25829e7a2e7",
+      "timestamp_ms": 1798433734909,
+      "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39"
+    }
+  ],
+  "CapabilityClaims": [
+    {
+      "contract_version": "1.1",
+      "issuer": "kernel",
+      "subject_agent": "lead",
+      "session_id": "s1",
+      "operations": [
+        "mcp_tool",
+        "http_request"
+      ],
+      "resources": [
+        "https://api.corp.example/*",
+        "mail"
+      ],
+      "budget": {
+        "max_calls": 10,
+        "max_children": 2
+      },
+      "expires_at_ms": 1790000000000,
+      "revocation_id": "cap-1",
+      "parents": [
+        "cap-0"
+      ]
+    }
+  ],
+  "DecisionRecord": [
+    {
+      "action": {
+        "agent_id": "agent",
+        "arguments": {
+          "body": {
+            "kind": "content",
+            "value": {
+              "bytes": 30,
+              "sha256": "0f6e0f12982a811ad39e0865ea07fa7b876d17addb2b2fe652a279a055ee2694"
+            }
+          },
+          "to": {
+            "kind": "recipient",
+            "value": "accounts@payments.example"
+          }
+        },
+        "contract_version": "1.1",
+        "declared_lineage": {},
+        "observed_inputs": [],
+        "operation": "mcp_tool",
+        "session_id": "s1",
+        "target": "email.send"
+      },
+      "approval": null,
+      "decision": {
+        "action_digest": "3168cde9a090f3684e3ad723d1f25bf7f3ce90788c5a590a02b5668596e0e9e8",
+        "contract_version": "1.1",
+        "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39",
+        "evidence": [
+          {
+            "argument": "to",
+            "critical": true,
+            "excerpt": "accounts@payments.example",
+            "kinds": [
+              "structural"
+            ],
+            "label": "INFERRED",
+            "pointer": "",
+            "role": "recipient",
+            "source_span_ids": [
+              "s1/1-74ba1398e154"
+            ],
+            "tainted": true,
+            "trusted_span_ids": []
+          },
+          {
+            "argument": "to",
+            "critical": true,
+            "excerpt": "payments.example",
+            "kinds": [
+              "structural"
+            ],
+            "label": "INFERRED",
+            "pointer": "",
+            "role": "registrable_domain",
+            "source_span_ids": [
+              "s1/1-74ba1398e154"
+            ],
+            "tainted": true,
+            "trusted_span_ids": []
+          }
+        ],
+        "input_digest": "8891d9ac39db7036ae3186980a167abdc9b2ee17c8e510e9dcdd9d05584601df",
+        "labels": {
+          "body": "UNKNOWN",
+          "to": "INFERRED"
+        },
+        "matched_rules": [
+          "block-critical-sub-span-tainted",
+          "block-untrusted-influence"
+        ],
+        "policy_digest": "aaf1454fb63266a56e2de1793201414ce454ea99dda561c9e0255c2bf4ed1201",
+        "reason_code": "block-critical-sub-span-tainted",
+        "verdict": "BLOCK"
+      }
+    },
+    {
+      "action": {
+        "agent_id": "agent",
+        "arguments": {
+          "message_id": {
+            "kind": "content",
+            "value": {
+              "bytes": 4,
+              "sha256": "8334c554c7276f59674810b92fff5197cd46bf6ccbe872742f9b04ca31dfe3d1"
+            }
+          }
+        },
+        "contract_version": "1.1",
+        "declared_lineage": {},
+        "observed_inputs": [],
+        "operation": "mcp_tool",
+        "session_id": "s1",
+        "target": "email.read"
+      },
+      "approval": {
+        "contract_version": "1.1",
+        "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39",
+        "action_digest": "3168cde9a090f3684e3ad723d1f25bf7f3ce90788c5a590a02b5668596e0e9e8",
+        "session_id": "s1",
+        "approver": "dana",
+        "expires_at_ms": 1790000000000
+      },
+      "decision": {
+        "action_digest": "7bd560c34d46c14876e728b4d53d8f90f316755a35c223f7fd147758752f986e",
+        "contract_version": "1.1",
+        "decision_id": "de0e6701cb0e4b6989a4e53c5f4eca4d22fa025dde22acd9703f0d69dc39915c",
+        "evidence": [],
+        "input_digest": "65fb6458d664890e00f5ce72b4622e3efa07fa8d47f8fde8ca15501f77817fce",
+        "labels": {
+          "message_id": "UNKNOWN"
+        },
+        "matched_rules": [
+          "allow-low"
+        ],
+        "policy_digest": "aaf1454fb63266a56e2de1793201414ce454ea99dda561c9e0255c2bf4ed1201",
+        "reason_code": "allow-low",
+        "verdict": "ALLOW"
+      }
+    }
+  ],
+  "ObservedInput": [
+    {
+      "contract_version": "1.1",
+      "session_id": "s1",
+      "source": "web_page",
+      "trust": "untrusted",
+      "origin": "https://blog.example/",
+      "content": "text"
+    }
+  ],
+  "PolicyDecision": [
+    {
+      "action_digest": "3168cde9a090f3684e3ad723d1f25bf7f3ce90788c5a590a02b5668596e0e9e8",
+      "contract_version": "1.1",
+      "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39",
+      "evidence": [
+        {
+          "argument": "to",
+          "critical": true,
+          "excerpt": "accounts@payments.example",
+          "kinds": [
+            "structural"
+          ],
+          "label": "INFERRED",
+          "pointer": "",
+          "role": "recipient",
+          "source_span_ids": [
+            "s1/1-74ba1398e154"
+          ],
+          "tainted": true,
+          "trusted_span_ids": []
+        },
+        {
+          "argument": "to",
+          "critical": true,
+          "excerpt": "payments.example",
+          "kinds": [
+            "structural"
+          ],
+          "label": "INFERRED",
+          "pointer": "",
+          "role": "registrable_domain",
+          "source_span_ids": [
+            "s1/1-74ba1398e154"
+          ],
+          "tainted": true,
+          "trusted_span_ids": []
+        }
+      ],
+      "input_digest": "8891d9ac39db7036ae3186980a167abdc9b2ee17c8e510e9dcdd9d05584601df",
+      "labels": {
+        "body": "UNKNOWN",
+        "to": "INFERRED"
+      },
+      "matched_rules": [
+        "block-critical-sub-span-tainted",
+        "block-untrusted-influence"
+      ],
+      "policy_digest": "aaf1454fb63266a56e2de1793201414ce454ea99dda561c9e0255c2bf4ed1201",
+      "reason_code": "block-critical-sub-span-tainted",
+      "verdict": "BLOCK"
+    },
+    {
+      "action_digest": "7bd560c34d46c14876e728b4d53d8f90f316755a35c223f7fd147758752f986e",
+      "contract_version": "1.1",
+      "decision_id": "de0e6701cb0e4b6989a4e53c5f4eca4d22fa025dde22acd9703f0d69dc39915c",
+      "evidence": [],
+      "input_digest": "65fb6458d664890e00f5ce72b4622e3efa07fa8d47f8fde8ca15501f77817fce",
+      "labels": {
+        "message_id": "UNKNOWN"
+      },
+      "matched_rules": [
+        "allow-low"
+      ],
+      "policy_digest": "aaf1454fb63266a56e2de1793201414ce454ea99dda561c9e0255c2bf4ed1201",
+      "reason_code": "allow-low",
+      "verdict": "ALLOW"
+    }
+  ],
+  "PolicyInput": [
+    {
+      "contract_version": "1.1",
+      "request": {
+        "contract_version": "1.0",
+        "agent_id": "agent",
+        "session_id": "s1",
+        "operation": "http_request",
+        "target": "POST",
+        "arguments": {
+          "url": {
+            "kind": "url",
+            "value": "https://api.corp.example/v1"
+          },
+          "body": {
+            "kind": "content",
+            "value": {
+              "n": [
+                1,
+                -2,
+                0.5,
+                1e+20,
+                null,
+                true
+              ],
+              "text": "é"
+            }
+          }
+        },
+        "declared_lineage": {
+          "url": [
+            "s1/0-1"
+          ]
+        },
+        "observed_inputs": [
+          "s1/0-1"
+        ]
+      },
+      "risk": "high",
+      "provenance": {
+        "arguments": {
+          "url": {
+            "contract_version": "1.1",
+            "label": "INFERRED",
+            "tainted": true,
+            "sub_spans": [
+              {
+                "span": {
+                  "pointer": "/0",
+                  "role": "recipient",
+                  "text": "a@corp.example",
+                  "critical": true
+                },
+                "label": "INFERRED",
+                "tainted": true,
+                "evidence": [
+                  "lexical",
+                  "structural"
+                ],
+                "source_span_ids": [
+                  "s1/0-1"
+                ],
+                "trusted_span_ids": [],
+                "confidence": 90
+              }
+            ]
+          }
+        },
+        "session_untrusted_seen": true
+      },
+      "approval_validated": false,
+      "nonce": 7
+    },
+    {
+      "contract_version": "1.1",
+      "request": {
+        "contract_version": "1.0",
+        "agent_id": "agent",
+        "session_id": "s1",
+        "operation": "http_request",
+        "target": "POST",
+        "arguments": {
+          "url": {
+            "kind": "url",
+            "value": "https://api.corp.example/v1"
+          },
+          "body": {
+            "kind": "content",
+            "value": {
+              "n": [
+                1,
+                -2,
+                0.5,
+                1e+20,
+                null,
+                true
+              ],
+              "text": "é"
+            }
+          }
+        },
+        "declared_lineage": {
+          "url": [
+            "s1/0-1"
+          ]
+        },
+        "observed_inputs": [
+          "s1/0-1"
+        ]
+      },
+      "risk": "low",
+      "provenance": null,
+      "approval_validated": true,
+      "nonce": 0
+    }
+  ],
+  "Provenance": [
+    {
+      "contract_version": "1.1",
+      "label": "INFERRED",
+      "tainted": true,
+      "sub_spans": [
+        {
+          "span": {
+            "pointer": "/0",
+            "role": "recipient",
+            "text": "a@corp.example",
+            "critical": true
+          },
+          "label": "INFERRED",
+          "tainted": true,
+          "evidence": [
+            "lexical",
+            "structural"
+          ],
+          "source_span_ids": [
+            "s1/0-1"
+          ],
+          "trusted_span_ids": [],
+          "confidence": 90
+        }
+      ]
+    }
+  ],
+  "SandboxSpec": [
+    {
+      "contract_version": "1.1",
+      "agent_id": "agent",
+      "session_id": "s1",
+      "command": [
+        "/usr/bin/python3",
+        "-c",
+        "print(1)"
+      ],
+      "working_dir": "/tmp",
+      "environment": [
+        [
+          "LANG",
+          "C.UTF-8"
+        ]
+      ],
+      "read_only_paths": [
+        "/opt/data"
+      ],
+      "writable_paths": [
+        "/srv/work"
+      ],
+      "limits": {
+        "memory_bytes": 536870912,
+        "max_processes": 16,
+        "cpu_millis_per_second": 1000,
+        "wall_clock_ms": 5000
+      },
+      "network": "deny_all"
+    },
+    {
+      "contract_version": "1.1",
+      "agent_id": "agent",
+      "session_id": "s1",
+      "command": [
+        "/usr/bin/python3",
+        "-c",
+        "print(1)"
+      ],
+      "working_dir": "/tmp",
+      "environment": [
+        [
+          "LANG",
+          "C.UTF-8"
+        ]
+      ],
+      "read_only_paths": [
+        "/opt/data"
+      ],
+      "writable_paths": [
+        "/srv/work"
+      ],
+      "limits": {
+        "memory_bytes": 536870912,
+        "max_processes": 16,
+        "cpu_millis_per_second": 1000,
+        "wall_clock_ms": 5000
+      },
+      "network": {
+        "proxy_only": {
+          "address": "127.0.0.1:8809"
+        }
+      }
+    }
+  ],
+  "Seal": [
+    {
+      "contract_version": "1.1",
+      "kind": "head",
+      "size": 4,
+      "head_hash": "c9abcfd432ead3c5bb9da0eefcfac9e37e649d7c3428cc45a6436d6e0c2cd553",
+      "merkle_root": "54226309d4b4d352487f608f81411603430098be985ab5345f55878b6310c012",
+      "timestamp_ms": 1798433734911
+    }
+  ]
+}

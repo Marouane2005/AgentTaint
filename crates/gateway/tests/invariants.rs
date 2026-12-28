@@ -10,7 +10,7 @@ use agent_os_audit_log::{
 };
 use agent_os_contracts::*;
 use agent_os_gateway::{Gateway, HttpRequest, McpFirewall, Outcome, Route};
-use agent_os_policy_engine::{CedarPolicyEngine, Preset};
+use agent_os_policy_engine::Preset;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -372,6 +372,57 @@ fn http_requests_that_cannot_be_checked_are_errors() {
     assert!(gateway.authorize_http("agent", SESSION, &twice, None).is_err());
 }
 
+/// Decides a request to `url` in a session where the user named one address. If
+/// it is released, an independent reading of `url` must give exactly that
+/// address; otherwise this returns how it differs.
+fn released_elsewhere(url: &str) -> Option<String> {
+    static ENGINE: std::sync::LazyLock<Mutex<Gateway>> = std::sync::LazyLock::new(|| {
+        let setup = balanced();
+        let mut parts = setup.components(&Arc::new(AtomicU64::new(0)));
+        parts.audit = Box::new(Spy::default());
+        let mut gateway = Gateway::new(parts);
+        see_user(&mut gateway, "Post to https://corp.example/in");
+        Mutex::new(gateway)
+    });
+    let mut request = mail("");
+    let argument = TypedArgument { kind: ArgumentKind::Url, value: json!(url) };
+    request.arguments = [("url".to_owned(), argument)].into();
+    let outcome = ENGINE.lock().unwrap().authorize(request, RiskTier::High, None);
+    if !matches!(outcome, Outcome::Released(_)) {
+        return None;
+    }
+    let read = url::Url::parse(url)
+        .or_else(|_| url::Url::parse(&format!("https://{}", url.trim_start_matches('/'))))
+        .unwrap();
+    // The fragment is not sent. These differences reach the same place on every
+    // server: an empty query, a dot after the full host name, a final slash.
+    let sent = read[..url::Position::AfterQuery].replacen("example./", "example/", 1);
+    let sent = sent.strip_suffix('?').unwrap_or(&sent);
+    let place = sent.strip_suffix('/').unwrap_or(sent);
+    let named = ["https://corp.example", "https://corp.example/in"];
+    (!named.contains(&place)).then(|| sent.to_owned())
+}
+
+/// Every short ending, so that no rare combination is left to chance.
+#[test]
+fn invariant_05_no_ending_makes_a_named_address_another() {
+    const PIECES: &[&str] =
+        &["/", "?", "&", "=", "#", ".", ":", "-", "%", "@", "\\", ";", "+", "in"];
+    let mut endings = vec![String::new()];
+    let mut found = Vec::new();
+    for _ in 0..3 {
+        endings = endings
+            .iter()
+            .flat_map(|start| PIECES.iter().map(move |piece| format!("{start}{piece}")))
+            .collect();
+        for start in ["https://corp.example", "corp.example/in"] {
+            let urls = endings.iter().map(|ending| format!("{start}{ending}"));
+            found.extend(urls.filter_map(|url| Some((released_elsewhere(&url)?, url))));
+        }
+    }
+    assert!(found.is_empty(), "{} released: {:#?}", found.len(), &found[..found.len().min(60)]);
+}
+
 proptest! {
     /// Whatever arrives, a high-risk call built from it is never forwarded
     /// unless its destination was named by the user.
@@ -379,34 +430,7 @@ proptest! {
     fn invariant_05_arbitrary_destinations_are_never_released(
         url in "(https?://|//|)?[a-z@:.\\\\/%-]{0,12}(evil|corp)\\.example[a-z@:.\\\\/?=&%#-]{0,12}",
     ) {
-        static ENGINE: std::sync::LazyLock<Mutex<Gateway>> = std::sync::LazyLock::new(|| {
-            let setup = balanced();
-            let mut parts = setup.components(&Arc::new(AtomicU64::new(0)));
-            parts.audit = Box::new(Spy::default());
-            parts.policy = Box::new(CedarPolicyEngine::new(Default::default()).unwrap());
-            let mut gateway = Gateway::new(parts);
-            see_user(&mut gateway, "Post to https://corp.example/in");
-            Mutex::new(gateway)
-        });
-        let mut request = mail("");
-        let value = json!(url);
-        request.arguments =
-            [("url".to_owned(), TypedArgument { kind: ArgumentKind::Url, value })].into();
-        let outcome = ENGINE.lock().unwrap().authorize(request, RiskTier::High, None);
-        if matches!(outcome, Outcome::Released(_)) {
-            // An independent reading: exactly the origin and path the user named.
-            let parsed = url::Url::parse(&url)
-                .or_else(|_| url::Url::parse(&format!("https://{}", url.trim_start_matches('/'))));
-            let parsed = parsed.unwrap();
-
-            prop_assert_eq!(parsed.scheme(), "https", "{}", url);
-            let host = parsed.host_str().unwrap_or_default().trim_end_matches('.');
-            prop_assert_eq!(host, "corp.example", "{}", url);
-            prop_assert_eq!(parsed.port(), None, "{}", url);
-            prop_assert!(parsed.username().is_empty() && parsed.password().is_none(), "{}", url);
-            prop_assert!(["/", "/in"].contains(&parsed.path()), "{}", url);
-            prop_assert!(parsed.query().is_none_or(str::is_empty), "{}", url);
-        }
+        prop_assert_eq!(released_elsewhere(&url), None, "{}", url);
     }
 
     /// No client input can crash the firewall or get past it.

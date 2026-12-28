@@ -5,12 +5,12 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// One line of the log. The payload is kept as raw text so its hash covers the
 /// exact bytes on disk.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub event: AuditEvent,
@@ -56,17 +56,51 @@ pub(crate) fn sibling(log: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+/// Whether a log was never written to. A log that lost its events still has a
+/// signed head.
+pub fn is_fresh(log: &Path) -> bool {
+    std::fs::metadata(log).map_or(true, |file| file.len() == 0)
+        && [".head", ".checkpoints"].iter().all(|suffix| !sibling(log, suffix).exists())
+}
+
 pub(crate) fn event_hash(event: &AuditEvent) -> serde_json::Result<String> {
     Ok(sha256_hex(serde_json::to_string(event)?))
 }
 
+/// How far a log was read, and what it looked like up to there.
+#[derive(Clone)]
+pub(crate) struct Position {
+    size: u64,
+    previous: String,
+    pub merkle: Merkle,
+    /// Bytes occupied by the events read.
+    pub bytes: u64,
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Self { size: 0, previous: GENESIS_HASH.to_owned(), merkle: Merkle::default(), bytes: 0 }
+    }
+}
+
 pub(crate) struct Scan {
     pub head: Seal,
-    pub merkle: Merkle,
     pub checkpoints: usize,
-    /// Bytes occupied by the events the head covers.
-    pub sealed_bytes: u64,
+    /// The end of the events the head covers.
+    pub position: Position,
     pub tail_bytes: u64,
+}
+
+impl Scan {
+    fn report(&self, anchors: usize) -> VerifyReport {
+        VerifyReport {
+            events: self.head.size,
+            checkpoints: self.checkpoints,
+            anchors,
+            head_hash: self.head.head_hash.clone(),
+            merkle_root: self.head.merkle_root.clone(),
+        }
+    }
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, VerifyError> {
@@ -77,12 +111,13 @@ fn read_optional(path: &Path) -> Result<Option<String>, VerifyError> {
     }
 }
 
-/// Checks every event the signed head covers and hands it to `visit`. Bytes
-/// after them are only counted: they may be an append in progress.
+/// Checks every event from `start` to the signed head and hands it to `visit`.
+/// Bytes after them are only counted: they may be an append in progress.
 pub(crate) fn scan(
     log: &Path,
     key: &VerifyingKey,
     anchors: &[SignedSeal],
+    start: Position,
     mut visit: impl FnMut(&Record),
 ) -> Result<Scan, VerifyError> {
     // Read in the reverse of the order they are written, so that a log being
@@ -110,19 +145,23 @@ pub(crate) fn scan(
     if let Some(later) = expected.iter().find(|c| c.size > head.size) {
         return Err(VerifyError::Truncated { sealed: later.size, found: head.size });
     }
+    if head.size < start.size {
+        return Err(VerifyError::Truncated { sealed: start.size, found: head.size });
+    }
     expected.push(head);
+    // Seals over less than what was read before were checked back then.
+    expected.retain(|seal| seal.size >= start.size);
     expected.sort_by_key(|seal| seal.size);
     let mut expected = expected.into_iter().peekable();
 
     let io = |source| VerifyError::Io { path: log.to_owned(), source };
-    let file = File::open(log).map_err(io)?;
+    let mut file = File::open(log).map_err(io)?;
     let total_bytes = file.metadata().map_err(io)?.len();
+    let Position { size, mut previous, mut merkle, mut bytes } = start;
+    file.seek(SeekFrom::Start(bytes)).map_err(io)?;
     let mut reader = BufReader::new(file);
-    let mut merkle = Merkle::default();
-    let mut previous = GENESIS_HASH.to_owned();
-    let mut sealed_bytes = 0u64;
     let mut line = String::new();
-    for sequence in 0..=head.size {
+    for sequence in size..=head.size {
         while let Some(seal) = expected.next_if(|seal| seal.size == sequence) {
             if seal.head_hash != previous || seal.merkle_root != merkle.root() {
                 return Err(VerifyError::SealMismatch(sequence));
@@ -139,7 +178,7 @@ pub(crate) fn scan(
         if !line.ends_with('\n') {
             return Err(VerifyError::Truncated { sealed: head.size, found: sequence });
         }
-        sealed_bytes += read as u64;
+        bytes += read as u64;
         let malformed = || VerifyError::MalformedEvent(sequence);
         let text = line.trim_end_matches('\n');
         let record: Record = serde_json::from_str(text).map_err(|_| malformed())?;
@@ -164,10 +203,9 @@ pub(crate) fn scan(
     }
     Ok(Scan {
         head: head.clone(),
-        merkle,
         checkpoints,
-        sealed_bytes,
-        tail_bytes: total_bytes.saturating_sub(sealed_bytes),
+        tail_bytes: total_bytes.saturating_sub(bytes),
+        position: Position { size: head.size, previous, merkle, bytes },
     })
 }
 
@@ -178,24 +216,37 @@ pub fn verify_log(
     key: &VerifyingKey,
     anchors: &[SignedSeal],
 ) -> Result<VerifyReport, VerifyError> {
-    let scan = scan(log, key, anchors, |_| {})?;
+    let scan = scan(log, key, anchors, Position::default(), |_| {})?;
     if scan.tail_bytes > 0 {
         return Err(VerifyError::UnsealedTail(scan.tail_bytes));
     }
-    Ok(VerifyReport {
-        events: scan.head.size,
-        checkpoints: scan.checkpoints,
-        anchors: anchors.len(),
-        head_hash: scan.head.head_hash,
-        merkle_root: scan.head.merkle_root,
-    })
+    Ok(scan.report(anchors.len()))
 }
 
-/// Verified records of a log that may still be in use.
-pub fn read_sealed_records(
-    log: &Path,
-    key: &VerifyingKey,
-    visit: impl FnMut(&Record),
-) -> Result<(), VerifyError> {
-    scan(log, key, &[], visit).map(|_| ())
+/// Follows a log that may still be written to. Everything it hands out was
+/// verified first. Changes to records it already read are only found by a new
+/// reader.
+pub struct LogReader {
+    log: PathBuf,
+    key: VerifyingKey,
+    position: Position,
+}
+
+impl LogReader {
+    pub fn new(log: &Path, key: VerifyingKey) -> Self {
+        Self { log: log.to_owned(), key, position: Position::default() }
+    }
+
+    /// Whether no record was handed out yet.
+    pub fn is_unread(&self) -> bool {
+        self.position.size == 0
+    }
+
+    /// Verifies and visits the records added since the last call.
+    pub fn read_new(&mut self, visit: impl FnMut(&Record)) -> Result<VerifyReport, VerifyError> {
+        let scan = scan(&self.log, &self.key, &[], self.position.clone(), visit)?;
+        let report = scan.report(0);
+        self.position = scan.position;
+        Ok(report)
+    }
 }

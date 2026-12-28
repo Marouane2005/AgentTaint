@@ -341,3 +341,48 @@ proptest! {
         prop_assert!(used.iter().all(|count| *count <= 1));
     }
 }
+
+#[test]
+fn a_denial_is_final_and_is_not_an_approval() {
+    let mut ledger = ApprovalLedger::new(key(2).verifying_key());
+    ledger.hold(&held("d", "digest"), "s");
+    let claims = claims("d", "digest");
+    let denial = sign_denial(&claims, &key(2)).unwrap();
+    let approval = sign_approval(&claims, &key(2)).unwrap();
+    // Neither kind of token passes for the other.
+    assert_eq!(ledger.redeem(&denial, "digest", "s", 0), Err(ApprovalError::Invalid));
+    assert_eq!(ledger.deny(&approval, "digest", "s"), Err(ApprovalError::Invalid));
+    let forged = sign_denial(&claims, &key(3)).unwrap();
+    assert_eq!(ledger.deny(&forged, "digest", "s"), Err(ApprovalError::Invalid));
+    assert_eq!(ledger.deny(&denial, "another", "s"), Err(ApprovalError::WrongAction));
+    assert!(!ledger.is_denied("digest", "s"));
+
+    ledger.deny(&denial, "digest", "s").unwrap();
+    assert!(ledger.is_denied("digest", "s") && !ledger.is_denied("digest", "other"));
+    assert_eq!(ledger.redeem(&approval, "digest", "s", 0), Err(ApprovalError::Spent));
+}
+
+#[test]
+fn a_reader_follows_a_growing_log_and_notices_a_shorter_one() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("log");
+    let mut log = open(&path).unwrap();
+    let mut reader = LogReader::new(&path, key(1).verifying_key());
+    let mut seen = Vec::new();
+    let mut read = |reader: &mut LogReader| reader.read_new(|r| seen.push(r.event.sequence));
+    assert_eq!(read(&mut reader).unwrap().events, 0);
+    write_events(&mut log, 5);
+    let earlier = FILES.map(|name| fs::read(dir.path().join(name)).unwrap());
+    assert_eq!(read(&mut reader).unwrap().events, 5);
+    write_events(&mut log, 6);
+    let report = read(&mut reader).unwrap();
+    assert_eq!(report, verify_log(&path, &key(1).verifying_key(), &[]).unwrap());
+    read(&mut reader).unwrap();
+    assert_eq!(seen, (0..11).collect::<Vec<_>>());
+
+    // A valid older copy of all files is still a rollback to this reader.
+    for (name, bytes) in FILES.iter().zip(earlier) {
+        fs::write(dir.path().join(name), bytes).unwrap();
+    }
+    assert!(matches!(reader.read_new(|_| {}), Err(VerifyError::Truncated { .. })));
+}

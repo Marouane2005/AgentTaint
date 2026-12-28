@@ -4,7 +4,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use std::collections::{HashMap, HashSet};
 
-const DOMAIN: &str = "agent-os/approval/v1\n";
+const APPROVAL: &str = "agent-os/approval/v1\n";
+/// Part of the signed text, so a denial cannot be passed off as an approval.
+const DENIAL: &str = "agent-os/denial/v1\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ApprovalError {
@@ -23,24 +25,35 @@ pub enum ApprovalError {
 /// Encodes and signs an approval. The result may pass through untrusted hands:
 /// it is worthless for any action but the one it names.
 pub fn sign_approval(claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
+    sign(APPROVAL, claims, key)
+}
+
+/// Encodes and signs a denial of the action `claims` describes.
+pub fn sign_denial(claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
+    sign(DENIAL, claims, key)
+}
+
+fn sign(domain: &str, claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
     let body = URL_SAFE_NO_PAD.encode(serde_json::to_string(claims)?);
-    let signature = key.sign(format!("{DOMAIN}{body}").as_bytes());
+    let signature = key.sign(format!("{domain}{body}").as_bytes());
     Ok(format!("{body}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes())))
 }
 
-/// Tracks held decisions and which of them were already approved and used. Its
-/// state is rebuilt from the audit log, so a restart does not revive a spent
-/// approval.
+/// Tracks held decisions, which of them were already approved and used, and
+/// which actions were denied. Its state is rebuilt from the audit log, so a
+/// restart does not revive a spent approval or forget a denial.
 pub struct ApprovalLedger {
     approver: VerifyingKey,
     /// Decision id to the action and session it held.
     held: HashMap<String, (String, String)>,
     spent: HashSet<String>,
+    /// Action digest and session.
+    denied: HashSet<(String, String)>,
 }
 
 impl ApprovalLedger {
     pub fn new(approver: VerifyingKey) -> Self {
-        Self { approver, held: HashMap::new(), spent: HashSet::new() }
+        Self { approver, held: HashMap::new(), spent: HashSet::new(), denied: HashSet::new() }
     }
 
     /// Replays one verified audit record.
@@ -52,7 +65,12 @@ impl ApprovalLedger {
                 }
             }
             EventKind::ApprovalConsumed => self.spent.extend(record.event.decision_id.clone()),
-            EventKind::InputObserved | EventKind::LogRecovered => {}
+            EventKind::ApprovalDenied => {
+                if let Ok(claims) = serde_json::from_str::<ApprovalClaims>(record.payload.get()) {
+                    self.record_denial(&claims);
+                }
+            }
+            EventKind::ApprovalGranted | EventKind::InputObserved | EventKind::LogRecovered => {}
         }
     }
 
@@ -88,13 +106,49 @@ impl ApprovalLedger {
         session_id: &str,
         now_ms: u64,
     ) -> Result<ApprovalClaims, ApprovalError> {
-        let claims = self.open(token).ok_or(ApprovalError::Invalid)?;
+        let claims = self.open(APPROVAL, token).ok_or(ApprovalError::Invalid)?;
         if self.spent.contains(&claims.decision_id) {
             return Err(ApprovalError::Spent);
         }
         if now_ms >= claims.expires_at_ms {
             return Err(ApprovalError::Expired);
         }
+        self.check_binding(&claims, action_digest, session_id)?;
+        self.held.remove(&claims.decision_id);
+        self.spent.insert(claims.decision_id.clone());
+        Ok(claims)
+    }
+
+    /// Accepts a denial. The action stays refused in this session, and no
+    /// approval for the same decision is accepted any more.
+    pub fn deny(
+        &mut self,
+        token: &str,
+        action_digest: &str,
+        session_id: &str,
+    ) -> Result<ApprovalClaims, ApprovalError> {
+        let claims = self.open(DENIAL, token).ok_or(ApprovalError::Invalid)?;
+        self.check_binding(&claims, action_digest, session_id)?;
+        self.record_denial(&claims);
+        Ok(claims)
+    }
+
+    pub fn is_denied(&self, action_digest: &str, session_id: &str) -> bool {
+        self.denied.contains(&(action_digest.to_owned(), session_id.to_owned()))
+    }
+
+    fn record_denial(&mut self, claims: &ApprovalClaims) {
+        self.held.remove(&claims.decision_id);
+        self.spent.insert(claims.decision_id.clone());
+        self.denied.insert((claims.action_digest.clone(), claims.session_id.clone()));
+    }
+
+    fn check_binding(
+        &self,
+        claims: &ApprovalClaims,
+        action_digest: &str,
+        session_id: &str,
+    ) -> Result<(), ApprovalError> {
         let (held_action, held_session) =
             self.held.get(&claims.decision_id).ok_or(ApprovalError::UnknownDecision)?;
         let matches = [held_action, &claims.action_digest].iter().all(|a| *a == action_digest)
@@ -102,15 +156,13 @@ impl ApprovalLedger {
         if !matches {
             return Err(ApprovalError::WrongAction);
         }
-        self.held.remove(&claims.decision_id);
-        self.spent.insert(claims.decision_id.clone());
-        Ok(claims)
+        Ok(())
     }
 
-    fn open(&self, token: &str) -> Option<ApprovalClaims> {
+    fn open(&self, domain: &str, token: &str) -> Option<ApprovalClaims> {
         let (body, signature) = token.split_once('.')?;
         let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).ok()?).ok()?;
-        self.approver.verify_strict(format!("{DOMAIN}{body}").as_bytes(), &signature).ok()?;
+        self.approver.verify_strict(format!("{domain}{body}").as_bytes(), &signature).ok()?;
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()
     }
 }

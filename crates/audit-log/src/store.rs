@@ -1,6 +1,6 @@
 use crate::merkle::Merkle;
 use crate::seal::{Seal, SealKind, SignedSeal};
-use crate::verify::{Record, VerifyError, event_hash, scan, sibling};
+use crate::verify::{Position, Record, VerifyError, event_hash, is_fresh, scan, sibling};
 use agent_os_contracts::{
     AuditError, AuditEvent, AuditSink, ContractVersion, EventKind, GENESIS_HASH, canonical_json,
     sha256_hex,
@@ -96,27 +96,25 @@ impl AuditLog {
             failed: false,
             file: file.try_clone()?,
         };
-        let fresh = file.metadata()?.len() == 0
-            && !sibling(path, ".head").exists()
-            && !sibling(path, ".checkpoints").exists();
-        if fresh {
+        if is_fresh(path) {
             log.write_head(now_ms)?;
             return Ok(log);
         }
         drop_unfinished_line(&sibling(path, ".checkpoints"))?;
-        let scan = scan(path, &log.key.verifying_key(), &[], visit)?;
+        let scan = scan(path, &log.key.verifying_key(), &[], Position::default(), visit)?;
         log.size = scan.head.size;
         log.head_hash = scan.head.head_hash;
-        log.merkle = scan.merkle;
+        log.merkle = scan.position.merkle;
+        let sealed_bytes = scan.position.bytes;
         if scan.tail_bytes > 0 {
             let mut tail = Vec::new();
-            file.seek(SeekFrom::Start(scan.sealed_bytes))?;
+            file.seek(SeekFrom::Start(sealed_bytes))?;
             file.read_to_end(&mut tail)?;
             let kept = sibling(path, &format!(".discarded-{}-{now_ms}", log.size));
             let mut side = options().write(true).create_new(true).open(&kept)?;
             side.write_all(&tail)?;
             side.sync_all()?;
-            file.set_len(scan.sealed_bytes)?;
+            file.set_len(sealed_bytes)?;
             file.sync_all()?;
             let payload = json!({ "bytes": tail.len(), "sha256": sha256_hex(&tail) });
             log.append("", EventKind::LogRecovered, &payload, None, now_ms)?;

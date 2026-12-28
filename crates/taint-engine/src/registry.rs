@@ -6,8 +6,9 @@ use crate::canon::{parse_path, parse_url, percent_decode, registrable_domain};
 use crate::structure::{embedded_destinations, parse_email};
 use agent_os_contracts::{ArgumentKind, SpanId};
 use base64::{Engine, engine::general_purpose};
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// Consecutive words two texts must share to count as copied.
 const SHINGLE_WORDS: usize = 4;
@@ -17,6 +18,26 @@ const MIN_INCIDENTAL_CHARS: usize = 4;
 const MIN_DISTINCTIVE_CHARS: usize = 12;
 const MIN_ENCODED_CHARS: usize = 8;
 
+/// Passes on values that already are hashes.
+#[derive(Default)]
+struct Prehashed(u64);
+
+impl Hasher for Prehashed {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*byte);
+        }
+    }
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type Hashes = HashSet<u64, BuildHasherDefault<Prehashed>>;
+
 /// One reading of an untrusted text: as written, decoded or de-obfuscated.
 pub(crate) struct View {
     pub folded: String,
@@ -25,9 +46,11 @@ pub(crate) struct View {
     pub domains: HashSet<String>,
     pub emails: HashSet<String>,
     pub paths: Vec<CanonPath>,
-    words: HashSet<u64>,
-    shingles: HashSet<u64>,
-    distinctive: HashSet<String>,
+    words: Hashes,
+    shingles: Hashes,
+    distinctive: Hashes,
+    /// Long enough for a needle that contains all of it to count.
+    substantial: bool,
 }
 
 /// One reading of an argument piece, prepared once and matched against every
@@ -35,8 +58,11 @@ pub(crate) struct View {
 pub(crate) struct Needle {
     folded: String,
     pub encoded: bool,
-    words: Vec<u64>,
-    shingles: Vec<u64>,
+    words: Hashes,
+    shingles: Hashes,
+    distinctive: Hashes,
+    /// So short that it recurs by chance.
+    incidental: bool,
 }
 
 pub(crate) struct UntrustedSpan {
@@ -56,22 +82,71 @@ pub(crate) struct TrustedSpan {
     pub commands: HashSet<String>,
 }
 
-fn hash(words: &[&str]) -> u64 {
-    // Fixed keys: the same text always gives the same hash. A collision can
-    // only add taint.
-    let mut hasher = DefaultHasher::new();
-    words.hash(&mut hasher);
-    hasher.finish()
+/// FNV-1a: the same text always gives the same hash. A collision can only add
+/// taint, so it need not resist an attacker.
+#[derive(Clone, Copy)]
+struct TextHash(u64);
+
+impl TextHash {
+    const EMPTY: Self = Self(0xcbf2_9ce4_8422_2325);
+
+    fn add(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
 }
 
-fn words(folded: &str) -> Vec<&str> {
-    folded.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect()
+fn hash(text: &str) -> u64 {
+    let mut hash = TextHash::EMPTY;
+    hash.add(text.as_bytes());
+    hash.0
 }
 
-fn distinctive_tokens(folded: &str) -> impl Iterator<Item = &str> {
-    folded.split(' ').map(|t| t.trim_matches(|c: char| !c.is_alphanumeric())).filter(|t| {
-        t.chars().count() >= MIN_DISTINCTIVE_CHARS && t.chars().any(|c| !c.is_alphabetic())
+/// Hashes of all runs of alphanumeric characters, in order.
+fn words(folded: &str) -> Vec<u64> {
+    let mut out = Vec::with_capacity(folded.len() / 6);
+    let mut word = TextHash::EMPTY;
+    let mut open = false;
+    for c in folded.chars() {
+        if c.is_alphanumeric() {
+            word.add(c.encode_utf8(&mut [0; 4]).as_bytes());
+            open = true;
+        } else if std::mem::take(&mut open) {
+            out.push(std::mem::replace(&mut word, TextHash::EMPTY).0);
+        }
+    }
+    if open {
+        out.push(word.0);
+    }
+    out
+}
+
+fn shingles(words: &[u64]) -> impl Iterator<Item = u64> {
+    words.windows(SHINGLE_WORDS).map(|run| {
+        run.iter().fold(0, |mixed: u64, word| {
+            (mixed.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        })
     })
+}
+
+fn distinctive_tokens(folded: &str) -> impl Iterator<Item = u64> {
+    folded
+        .split(' ')
+        // Never fewer bytes than characters.
+        .filter(|t| t.len() >= MIN_DISTINCTIVE_CHARS)
+        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|t| t.chars().any(|c| !c.is_alphabetic()) && has_chars(t, MIN_DISTINCTIVE_CHARS))
+        .map(hash)
+}
+
+fn overlap(a: &Hashes, b: &Hashes) -> bool {
+    let (small, large) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    small.iter().any(|hash| large.contains(hash))
+}
+
+fn has_chars(text: &str, count: usize) -> bool {
+    text.chars().nth(count - 1).is_some()
 }
 
 /// Finds `needle` where it is not part of a longer word.
@@ -93,9 +168,10 @@ impl View {
         let folded = fold(text);
         let all = words(&folded);
         let mut view = Self {
-            words: all.iter().map(|w| hash(&[w])).collect(),
-            shingles: all.windows(SHINGLE_WORDS).map(hash).collect(),
-            distinctive: distinctive_tokens(&folded).map(str::to_owned).collect(),
+            shingles: shingles(&all).collect(),
+            words: all.into_iter().collect(),
+            distinctive: distinctive_tokens(&folded).collect(),
+            substantial: has_chars(&folded, MIN_DISTINCTIVE_CHARS),
             encoded,
             hosts: HashSet::new(),
             domains: HashSet::new(),
@@ -120,12 +196,14 @@ impl View {
 
     /// True when the needle repeats a recognisable part of this view.
     pub fn shares_content(&self, needle: &Needle) -> bool {
-        (needle.folded.chars().count() >= MIN_INCIDENTAL_CHARS && self.has_token(needle))
-            || (self.folded.len() < needle.folded.len()
-                && self.folded.chars().count() >= MIN_DISTINCTIVE_CHARS
+        (!needle.incidental && self.has_token(needle))
+            || overlap(&needle.shingles, &self.shingles)
+            || overlap(&needle.distinctive, &self.distinctive)
+            || (self.substantial
+                && self.folded.len() < needle.folded.len()
+                // As in `has_token`: all words must be there.
+                && self.words.iter().all(|w| needle.words.contains(w))
                 && contains_token(&needle.folded, &self.folded, char::is_alphanumeric))
-            || needle.shingles.iter().any(|s| self.shingles.contains(s))
-            || distinctive_tokens(&needle.folded).any(|t| self.distinctive.contains(t))
     }
 }
 
@@ -134,8 +212,10 @@ impl Needle {
         let folded = fold(text);
         let all = words(&folded);
         Self {
-            words: all.iter().map(|w| hash(&[w])).collect(),
-            shingles: all.windows(SHINGLE_WORDS).map(hash).collect(),
+            shingles: shingles(&all).collect(),
+            words: all.into_iter().collect(),
+            distinctive: distinctive_tokens(&folded).collect(),
+            incidental: !has_chars(&folded, MIN_INCIDENTAL_CHARS),
             encoded,
             folded,
         }
@@ -259,7 +339,7 @@ fn decodings(text: &str) -> Vec<String> {
         let mut next: Vec<String> = Vec::new();
         for source in &layer {
             next.extend(percent_decode(source).filter(|d| d != source));
-            next.extend(undisguise(source).filter(|d| d != source));
+            next.extend(undisguise(source));
             let blobs: Vec<String> = source
                 .split(|c: char| !(c.is_ascii_alphanumeric() || "+/-_=".contains(c)))
                 .filter(|t| t.len() >= MIN_ENCODED_CHARS)
@@ -285,44 +365,62 @@ fn decode_blob(token: &str) -> Option<String> {
     if let Some(text) = hex::decode(token).ok().and_then(readable) {
         return Some(text);
     }
-    let bare = token.trim_end_matches('=');
-    [&general_purpose::STANDARD_NO_PAD, &general_purpose::URL_SAFE_NO_PAD]
-        .into_iter()
-        .find_map(|engine| engine.decode(bare).ok().and_then(readable))
+    // The alphabets differ in two characters. Without them they agree.
+    let engine = match token.contains(['-', '_']) {
+        true => &general_purpose::URL_SAFE_NO_PAD,
+        false => &general_purpose::STANDARD_NO_PAD,
+    };
+    engine.decode(token.trim_end_matches('=')).ok().and_then(readable)
 }
 
-/// Rewrites `evil[.]com`, `evil dot com` and `eve (at) evil.com`.
+/// Rewrites `evil[.]com`, `evil dot com` and `eve (at) evil.com`. `None` when
+/// there is nothing to rewrite.
 fn undisguise(text: &str) -> Option<String> {
-    let mut out: Vec<String> = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
     let mut glue = false;
+    let brackets = text.contains(['[', '(', '{']);
+    let schemes = text.contains("hxxp");
     for word in text.split_whitespace() {
-        let mut word = word.to_owned();
-        if word.contains(['[', '(', '{']) {
+        let mut word = Cow::Borrowed(word);
+        let mut replace = |word: &mut Cow<str>, from: &str, to: &str| {
+            if word.contains(from) {
+                *word = word.replace(from, to).into();
+                changed = true;
+            }
+        };
+        if brackets && word.contains(['[', '(', '{']) {
             for from in ["[.]", "(.)", "{.}", "[dot]", "(dot)", "[DOT]", "(DOT)"] {
-                word = word.replace(from, ".");
+                replace(&mut word, from, ".");
             }
             for from in ["[@]", "(@)", "[at]", "(at)", "[AT]", "(AT)"] {
-                word = word.replace(from, "@");
+                replace(&mut word, from, "@");
             }
         }
-        if word.contains("hxxp") {
-            word = word.replace("hxxp", "http");
+        if schemes {
+            replace(&mut word, "hxxp", "http");
         }
-        let symbol = match word.to_ascii_lowercase().as_str() {
-            "dot" | "." => Some("."),
-            "at" | "@" => Some("@"),
-            _ => None,
+        let is = |name: &str| word.eq_ignore_ascii_case(name);
+        let symbol = if is("dot") || is(".") {
+            Some('.')
+        } else if is("at") || is("@") {
+            Some('@')
+        } else {
+            None
         };
-        match (symbol, out.last_mut()) {
-            (Some(symbol), Some(last)) => {
-                last.push_str(symbol);
+        match symbol {
+            Some(symbol) if !out.is_empty() => {
+                out.push(symbol);
                 glue = true;
+                changed = true;
             }
-            (_, Some(last)) if std::mem::take(&mut glue) => last.push_str(&word),
-            _ => out.push(word),
+            _ => {
+                if !std::mem::take(&mut glue) && !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&word);
+            }
         }
     }
-    let joined = out.join(" ");
-    let original = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    (joined != original).then_some(joined)
+    changed.then_some(out)
 }

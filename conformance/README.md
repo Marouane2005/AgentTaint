@@ -1,6 +1,8 @@
 # Conformance corpus
 
-Language-neutral cases that every engine and SDK must agree on. `cargo test -p agent-os-gateway --test conformance` runs all of them against the Rust gateway.
+Language-neutral cases that every engine and SDK must agree on. `cargo test -p agent-os-gateway --test conformance` runs all of them against the Rust gateway, and `sdks/python/tests/test_conformance.py` does the same from Python.
+
+What the installed programs do not offer, such as labels of single pieces or broken components, a harness gets from `cargo run -p agent-os-gateway --example conformance_driver`: one JSON job per line, one answer per line.
 
 | File | Checks |
 |---|---|
@@ -9,6 +11,7 @@ Language-neutral cases that every engine and SDK must agree on. `cargo test -p a
 | `fixtures/benign.json` | Ordinary work that must stay possible. |
 | `fixtures/fail_closed.json` | Broken components and unreadable input. |
 | `fixtures/audit_tamper.json` | Edits to a stored audit log. |
+| `fixtures/contracts.json` | Samples of every contract. Reading and writing one must give the same JSON, and version 2.0 must be refused. |
 
 ## Decision cases
 

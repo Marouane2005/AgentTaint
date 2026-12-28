@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agenttaint-sdk"
+version = "0.1.0"
+description = "Put the AgentTaint Gateway between an AI agent and its tools"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [{ name = "Marouane El Aasri" }]
+classifiers = ["Typing :: Typed"]
+dependencies = []
+
+[project.scripts]
+agenttaint-sdk = "agenttaint_sdk.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+# The published Python implementation the differential test compares with.
+reference = ["agenttaint==1.0.2; python_version >= '3.12'"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agenttaint_sdk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

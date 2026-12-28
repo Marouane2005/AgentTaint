@@ -3,7 +3,10 @@
 //! against trusted content is strict (see `CanonPath::plain`).
 
 use percent_encoding::percent_decode_str;
-use unicode_normalization::UnicodeNormalization;
+use std::borrow::Cow;
+use unicode_normalization::{
+    IsNormalized, UnicodeNormalization, char::canonical_combining_class, is_nfkc_quick,
+};
 use url::Url;
 
 /// Layers of percent-encoding that are unwrapped before a value is reported as
@@ -18,24 +21,97 @@ fn is_invisible(c: char) -> bool {
         | '\u{FEFF}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
+/// Already normalised, and never joins the character before it.
+fn is_inert(c: char) -> bool {
+    // Most text is in this range, where the tables always agree.
+    c.is_ascii() || matches!(c, '\u{C0}'..='\u{FF}') || is_inert_by_table(c)
+}
+
+fn is_inert_by_table(c: char) -> bool {
+    is_nfkc_quick(std::iter::once(c)) == IsNormalized::Yes && canonical_combining_class(c) == 0
+}
+
+/// NFKC. A character that is already normalised and never joins the one before
+/// it is a boundary, so only the text between boundaries needs the full
+/// algorithm, and only where something in it is not normalised.
+fn nfkc(text: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut done = 0;
+    let mut boundary = 0;
+    let mut dirty = false;
+    let mut flush = |done: &mut usize, from: usize, to: usize| {
+        out.push_str(text.get(*done..from).unwrap_or_default());
+        out.extend(text.get(from..to).unwrap_or_default().nfkc());
+        *done = to;
+    };
+    for (at, c) in text.char_indices() {
+        if !is_inert(c) {
+            dirty = true;
+            continue;
+        }
+        if std::mem::take(&mut dirty) {
+            flush(&mut done, boundary, at);
+        }
+        boundary = at;
+    }
+    if dirty {
+        flush(&mut done, boundary, text.len());
+    }
+    if done == 0 {
+        return text.into();
+    }
+    out.push_str(text.get(done..).unwrap_or_default());
+    out.into()
+}
+
 /// Text form used to look for untrusted influence: NFKC, lower case, no
 /// invisible characters, single spaces.
 pub(crate) fn fold(text: &str) -> String {
-    if text.is_ascii() {
-        // Nothing to compose, and by far the most common case.
-        let words: Vec<&str> = text.split_whitespace().collect();
-        return words.join(" ").to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    // White space in ASCII never composes, so the pieces around it are
+    // independent. Most of them are ASCII, where there is nothing to compose.
+    for piece in text.split(|c: char| c.is_ascii() && c.is_whitespace()) {
+        if piece.is_ascii() {
+            push_word(&mut out, piece);
+            let start = out.len() - piece.len();
+            if let Some(word) = out.get_mut(start..) {
+                word.make_ascii_lowercase();
+            }
+            continue;
+        }
+        let composed = nfkc(piece);
+        let mut lower = String::with_capacity(composed.len());
+        for c in composed.chars() {
+            match c.is_ascii() {
+                true => lower.push(c.to_ascii_lowercase()),
+                false => lower.extend(c.to_lowercase()),
+            }
+        }
+        let mut visible = if lower == composed { composed } else { nfkc(&lower) };
+        if visible.contains(is_invisible) {
+            // Removing characters can bring combining sequences together.
+            let shorter = visible.replace(is_invisible, "");
+            visible = nfkc(&shorter).into_owned().into();
+        }
+        visible.split_whitespace().for_each(|word| push_word(&mut out, word));
     }
-    let visible: String =
-        text.nfkc().flat_map(char::to_lowercase).nfkc().filter(|c| !is_invisible(*c)).collect();
-    // Removing characters can bring combining sequences together.
-    visible.split_whitespace().collect::<Vec<_>>().join(" ").nfkc().collect()
+    out
+}
+
+fn push_word(out: &mut String, word: &str) {
+    if !word.is_empty() && !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(word);
 }
 
 /// Percent-decodes until stable. `None` when it is still changing after
 /// [`MAX_DECODE_LAYERS`].
 pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let mut current = text.to_owned();
+    if !text.contains('%') {
+        return Some(current);
+    }
     for _ in 0..MAX_DECODE_LAYERS {
         let next = percent_decode_str(&current).decode_utf8_lossy().into_owned();
         if next == current {
@@ -82,6 +158,12 @@ pub(crate) struct CanonUrl {
     pub port: Option<u16>,
     pub segments: Vec<String>,
     pub query: Vec<(String, String)>,
+    /// The path, if it has empty components. Servers disagree on whether
+    /// `//a` is `/a`, and `segments` does not show the difference.
+    pub doubled_slashes: Option<String>,
+    /// The query, if it has pairs without a key or value, as in `?&&`. They
+    /// are sent like any other and could carry something in their number.
+    pub empty_pairs: Option<String>,
     pub fragment: Option<String>,
 }
 
@@ -129,6 +211,9 @@ pub(crate) fn parse_url(raw: &str) -> ParsedUrl {
         };
         query.push((key, value));
     }
+    let raw_query = url.query().unwrap_or_default();
+    let has_empty_pair =
+        !raw_query.is_empty() && raw_query.split('&').any(|pair| matches!(pair, "" | "="));
     ParsedUrl::Url(CanonUrl {
         scheme: url.scheme().to_owned(),
         userinfo,
@@ -136,6 +221,8 @@ pub(crate) fn parse_url(raw: &str) -> ParsedUrl {
         port: url.port(),
         segments: resolve_segments(&path),
         query,
+        doubled_slashes: path.contains("//").then_some(path),
+        empty_pairs: has_empty_pair.then(|| raw_query.to_owned()),
         fragment: url.fragment().and_then(percent_decode).filter(|f| !f.is_empty()),
     })
 }
@@ -245,9 +332,16 @@ mod tests {
         for raw in [
             "HTTPS://BÜCHER.example:443/a/./b?q=x%20y",
             "https://bücher.example/a/c/../b?q=x+y",
-            "https://b%C3%BCcher.example./a//b?q=x%2520y",
+            "https://b%C3%BCcher.example./a/b/?q=x%2520y",
         ] {
             assert_eq!(url(raw), expected, "{raw}");
+        }
+        // Nothing that is sent may be missing from the form.
+        let plain = url("https://a.example/b?q=1");
+        for raw in
+            ["https://a.example//b?q=1", "https://a.example/b?q=1&", "https://a.example/b?=&q=1"]
+        {
+            assert_ne!(url(raw), plain, "{raw}");
         }
         assert_eq!(url("http://0x7f.1/").host, "127.0.0.1");
         assert_eq!(url("https://corp.example@evil.example/").host, "evil.example");
@@ -301,7 +395,27 @@ mod tests {
         assert_eq!(percent_decode("%2541").as_deref(), Some("A"));
     }
 
+    /// `fold` without its shortcuts.
+    fn plain_fold(text: &str) -> String {
+        let lower = text.nfkc().flat_map(char::to_lowercase).nfkc();
+        let visible: String = lower.filter(|c| !is_invisible(*c)).collect();
+        visible.split_whitespace().collect::<Vec<_>>().join(" ").nfkc().collect()
+    }
+
+    #[test]
+    fn the_short_cut_agrees_with_the_tables() {
+        assert!((char::MIN..=char::MAX).all(|c| is_inert(c) == is_inert_by_table(c)));
+    }
+
     proptest! {
+        #[test]
+        fn folding_piece_by_piece_changes_nothing(
+            text in "([a-cA-C]|[ \t\n\u{a0}\u{2003}]|[\u{300}-\u{316}\u{345}]|[\u{200b}\u{ad}]|[\u{1100}-\u{11ff}가-각]|[か\u{3099}ﾊﾟ]|[ÀéßİΣﬁＡ㎏]|.){0,24}",
+        ) {
+            prop_assert_eq!(nfkc(&text), text.nfkc().collect::<String>());
+            prop_assert_eq!(fold(&text), plain_fold(&text));
+        }
+
         #[test]
         fn canonicalisation_is_idempotent(text in "\\PC{0,24}", path in "[a-c./\\\\%2eE;~]{0,24}") {
             let folded = fold(&text);

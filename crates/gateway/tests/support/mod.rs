@@ -1,6 +1,9 @@
 //! Shared by the gateway's integration tests.
 #![allow(dead_code)]
 
+pub mod corpus;
+pub mod net;
+
 use agent_os_audit_log::{
     ApprovalLedger, AuditLog, SigningKey, generate_key_pair, read_signing_key, read_verifying_key,
 };

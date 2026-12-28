@@ -2,7 +2,7 @@
 
 AgentTaint decides whether an AI agent's action may go ahead by asking where its arguments came from. If a web page, an email or a tool result chose the recipient, the domain or the command, the action is blocked or held for a person, whatever the agent believes it is doing.
 
-This repository is the Rust core. The first product on it is the **AgentTaint Gateway**: a firewall for MCP tool calls and outgoing HTTP requests, with a signed audit log that cannot be edited unnoticed.
+This repository is the Rust core. The first product on it is the **AgentTaint Gateway**: a firewall for MCP tool calls and outgoing HTTP requests, with a signed audit log that cannot be edited unnoticed. A process sandbox and a [Python SDK](sdks/python) belong to it.
 
 ```text
 agent ──▶ normalise ──▶ taint ──▶ policy ──▶ audit (on disk) ──▶ enforce ──▶ tool
@@ -46,6 +46,39 @@ agenttaint-gateway proxy --config demo/agenttaint.json --task "…" -- your-mcp-
 
 `--task` is trusted, so it must be what the user typed and never text the agent wrote. Without it nothing is trusted except the allowlist, and most high-risk calls are held.
 
+For a server that speaks Streamable HTTP, let the gateway listen on this machine and connect your client to `http://127.0.0.1:8808/mcp`:
+
+```sh
+agenttaint-gateway serve-mcp --config demo/agenttaint.json --task "…" \
+  --listen 127.0.0.1:8808 --upstream https://mcp.example.com/mcp
+```
+
+One gateway process is one session with one client. Requests with a foreign `Host` or `Origin` header are refused, so a web page cannot reach it.
+
+### In front of HTTP and HTTPS
+
+```sh
+agenttaint-gateway egress --config demo/agenttaint.json --task "…" --listen 127.0.0.1:8809
+HTTP_PROXY=http://127.0.0.1:8809 HTTPS_PROXY=http://127.0.0.1:8809 your-agent
+```
+
+- **HTTP:** the URL, headers and body are checked before anything is sent. A redirect goes back to the client. The next request is checked like any other, and its address counts as coming from that server.
+- **HTTPS:** only the host and port are visible, and are checked before the tunnel opens. Paths, bodies and redirects inside TLS cannot be inspected. To open a tunnel, the whole host has to be trusted: `https://api.example/` and not only `https://api.example/v1/`.
+- **Internal addresses:** loopback, private, link-local and metadata addresses are refused, also when a public name resolves to one. List exceptions in `egress_allow_internal`.
+
+To let the proxy see what the agent's tools returned, run both in one process: `proxy` and `serve-mcp` take `--egress 127.0.0.1:8809`. A log has one writer, so two gateway processes cannot share a configuration.
+
+The variables only ask a program to use the proxy. Use the sandbox to leave it no other way.
+
+### In a sandbox
+
+```sh
+agenttaint-sandbox probe                    # what this host can enforce
+agenttaint-sandbox run --spec spec.json     # runs the command in the spec, or refuses
+```
+
+The spec lists the files, the network and the resources a program gets; everything else is out of reach. With `"network": {"proxy_only": {"address": "127.0.0.1:8809"}}`, the egress proxy is its only connection. The [sandbox README](crates/sandbox-process/README.md) has an example and the details. Linux only.
+
 ### Approve a held call
 
 ```sh
@@ -53,7 +86,16 @@ agenttaint-gateway approve --config demo/agenttaint.json DECISION_ID \
   --key demo/approver.key --log-public-key demo/log.pub --approver dana
 ```
 
-This shows the action and the reason. Add `--yes` to approve it. The agent then repeats the same call in the same session, and it goes through once. Approvals expire after 10 minutes unless `--minutes` says otherwise. Move `approver.key` to an account the agent and the gateway cannot read; anyone who has it can approve.
+This shows the action and the reason. Add `--yes` to approve it. The agent then repeats the same call in the same session, and it goes through once. Approvals expire after 10 minutes unless `--minutes` says otherwise. Move `approver.key` to an account the agent and the gateway cannot read; anyone who has it can approve. `--deny` refuses the call for the rest of the session.
+
+### Dashboard
+
+```sh
+agenttaint-gateway dashboard --config demo/agenttaint.json \
+  --key demo/approver.key --log-public-key demo/log.pub --approver dana
+```
+
+This prints an address with an access token that is valid until the command ends. The page shows decisions as they are made, held calls to approve or deny, what a session read and where it ended up, and whether the log is intact. It runs next to any of the commands above, as a user who can read the log and write to the approvals folder. The approver key stays in the process and never reaches the browser.
 
 ### Verify the log
 
@@ -77,6 +119,7 @@ URLs, paths, recipients and commands are logged in full because an approver has 
 | `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
 | `default_risk` | For tools not listed. `high` by default. |
+| `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 
 Some parts of an argument decide where an action lands: the registrable domain, the recipient, the executable, the path root. In every preset, if untrusted content supplied such a part, or its origin is unknown, the action needs a person's approval or is blocked. The one exception is a value that untrusted content repeats but the user or the allowlist names exactly: `balanced` and `permissive` accept it and log that they did.
 
@@ -88,9 +131,10 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`taint-engine`](crates/taint-engine) | Remembers what a session read and labels each part of an argument. |
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
-| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP egress check, `agenttaint-gateway`. |
+| [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
+| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, dashboard, `agenttaint-gateway`. |
 
-[`conformance/`](conformance) holds the language-neutral test cases. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered. [`ARCHITECTURE_BLUEPRINT.md`](ARCHITECTURE_BLUEPRINT.md) is the full design.
+[`conformance/`](conformance) holds the language-neutral test cases. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
 
 ## Develop
 
@@ -103,22 +147,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo deny check
 PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
+cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
+(cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance
 ```
 
 Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Cargo.lock` keeps `psm` at 0.1.28. Run the full build after `cargo update`.
 
-## Status
+## Not built yet
 
-Working: the contracts, taint engine, policy engine, audit log, approvals, the MCP proxy over stdio and the HTTP check as a library call.
-
-Not built yet:
-
-- MCP over streamable HTTP, and a forwarding HTTP proxy
-- the process sandbox (only its contract exists)
-- the Python SDK and the local dashboard
-- release packages and container images
-- differential tests against the Python AgentTaint reference
-- parser fuzzing and latency benchmarks in CI
+- release packages and container images, for the programs and the SDK
+- parser fuzzing in CI
+- mediation of shell commands, files and GraphQL below the tool call
+- capability tokens and several agents in one session
 
 ## License
 

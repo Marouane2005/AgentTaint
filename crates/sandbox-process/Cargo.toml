@@ -1,0 +1,33 @@
+[package]
+name = "agent-os-sandbox-process"
+description = "Linux process sandbox: namespaces, Landlock, seccomp and resource limits, failing closed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "agenttaint-sandbox"
+path = "src/main.rs"
+
+[dependencies]
+agent-os-contracts.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+libc.workspace = true
+nix = { workspace = true, features = ["fs", "hostname", "mount", "process", "resource", "sched", "signal", "socket", "user"] }
+rustix = { workspace = true, features = ["pipe", "thread"] }
+seccompiler.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { workspace = true, features = ["ptrace"] }

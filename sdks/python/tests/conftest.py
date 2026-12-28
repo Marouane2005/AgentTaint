@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "conformance" / "fixtures"
+PRESETS = ("strict", "balanced", "permissive")
+
+
+def fixture(name: str):
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def pytest_configure() -> None:
+    """Builds the programs under test and points the SDK at them."""
+    build = ["cargo", "build", "--quiet", "--locked", "--workspace", "--bins"]
+    subprocess.run(build, cwd=ROOT, check=True)
+    driver = ["--package=agent-os-gateway", "--example=conformance_driver"]
+    subprocess.run(["cargo", "build", "--quiet", "--locked", *driver], cwd=ROOT, check=True)
+    target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+    os.environ["AGENTTAINT_BIN"] = str(target / "debug")
+
+
+class Setup:
+    """A directory as ``agenttaint-gateway init`` creates it."""
+
+    def __init__(self, folder: Path) -> None:
+        from agenttaint_sdk import Approver, find_program
+
+        self.folder = folder / "gateway"
+        gateway = find_program("agenttaint-gateway")
+        subprocess.run([gateway, "init", self.folder], check=True, capture_output=True)
+        self.config = self.folder / "agenttaint.json"
+        self.log = self.folder / "audit.log"
+        self.approver = Approver(
+            self.config, self.folder / "approver.key", self.folder / "log.pub", "mara"
+        )
+
+    def change(self, **settings) -> None:
+        config = json.loads(self.config.read_text())
+        config.update(settings)
+        self.config.write_text(json.dumps(config))
+
+    def verify(self) -> subprocess.CompletedProcess[str]:
+        return verify(self.log, self.folder / "log.pub")
+
+
+def verify(log: Path, key: Path) -> subprocess.CompletedProcess[str]:
+    from agenttaint_sdk import find_program
+
+    command = [find_program("agenttaint-gateway"), "verify", "--public-key", key, log]
+    return subprocess.run(command, capture_output=True, text=True, check=False)
+
+
+@pytest.fixture
+def setup(tmp_path: Path) -> Setup:
+    return Setup(tmp_path)
+
+
+@pytest.fixture(scope="session")
+def driver():
+    """Asks the Rust types and components directly."""
+    program = Path(os.environ["AGENTTAINT_BIN"]) / "examples" / "conformance_driver"
+    process = subprocess.Popen(
+        [program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8"
+    )
+
+    def ask(**job):
+        process.stdin.write(json.dumps(job) + "\n")
+        process.stdin.flush()
+        return json.loads(process.stdout.readline())
+
+    yield ask
+    process.stdin.close()
+    process.wait(timeout=10)
+    process.stdout.close()

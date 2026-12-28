@@ -10,6 +10,11 @@ pub enum EventKind {
     Decision,
     InputObserved,
     ApprovalConsumed,
+    /// A person approved a held decision. Kept in the approver's own log.
+    ApprovalGranted,
+    /// A person refused a held decision. Kept in the approver's log, and in the
+    /// gateway's once it acts on it.
+    ApprovalDenied,
     /// Bytes past the signed head were discarded after an interrupted append.
     LogRecovered,
 }

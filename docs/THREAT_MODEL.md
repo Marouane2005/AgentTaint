@@ -1,6 +1,6 @@
 # Threat model
 
-Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The sandbox, multi-agent scheduling and the control plane are later phases; their invariants are listed with their current state.
+Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. Multi-agent scheduling and the control plane are later phases; their invariants are listed with their current state.
 
 ## Assets
 
@@ -19,9 +19,10 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 |---|---|---|
 | **Prompt injection through content** | Text in pages, emails, documents and tool results | Everything a tool returns is untrusted unless configured otherwise. The agent may believe the text, but a destination or command taken from it is blocked or held. |
 | **Malicious MCP server** | Tool descriptions, results, notifications, requests to the client | All of it is registered as untrusted before the agent sees it. Malformed and unsolicited responses are dropped. |
-| **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is out of reach until the sandbox exists. |
+| **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is limited only if it runs in the sandbox. |
 | **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Several agents behind one gateway session are not told apart. |
 | **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
+| **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs its access token, and a CSRF token for every change. |
 
 The operator who writes the configuration, the user who writes the task and the person who approves are trusted.
 
@@ -68,11 +69,11 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | Not enforced yet. `CapabilityToken` is defined. | Later phase |
 | 10 | **Attenuation** | `CapabilityToken` refuses to widen a grant. Nothing issues or revokes tokens yet. | `contracts`: `attenuation_refuses_every_kind_of_escalation` |
-| 11 | **Isolation** | Not enforced yet. `SandboxBackend` is defined; there is no backend. | Later phase |
+| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. | `sandbox-process`: `invariant_11_*` (6) |
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. | `policy-engine` and `gateway`: `invariant_12_*` |
 | 13 | **Budgets** | Not enforced yet | Later phase |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
-| 15 | **Control-plane accountability** | Approvals are signed and logged. Configuration changes are not, but each decision records the digest of its policy. | Later phase |
+| 15 | **Control-plane accountability** | Approvals and denials are signed and written to the approver's own signed log before they take effect. Configuration changes are not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
 
 A timeout (2) is measured after the work is done: a slow decision is refused, not interrupted.
@@ -89,9 +90,11 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 
 **Coverage**
 
-- Only traffic that goes through the gateway is checked. An agent with its own network or shell access can go around it.
+- Only traffic that goes through the gateway is checked. An agent with its own network or shell access can go around it, unless it runs in the sandbox with the egress proxy as its only connection.
+- Inside HTTPS, the egress proxy sees the host and port and nothing else. Data sent to a trusted host over TLS is not checked.
 - These MCP messages pass without a decision: listing, `initialize`, `prompts/get`, `completion/complete`, notifications, and the client's answers to requests the server makes. A server can receive data through them.
-- Names are not resolved. Internal addresses are blocked when written as such, but a public name that points to one is not noticed. The HTTP caller must check the address it connects to.
+- The egress proxy resolves names itself and connects only to the address it checked. Its refusal of an internal address is logged as an observation, because the decision on the name came first. A caller that uses the HTTP check as a library has to check the address on its own.
+- Other programs of the same machine can use the MCP and egress listeners. They get no more than the agent would, but they share its session.
 - After a restart, a session that has already read something cannot continue: its calls are blocked. Start a new session.
 
 **Audit log**
@@ -106,7 +109,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 
 ## Differences from the Python AgentTaint reference
 
-These are intended. A differential test against the reference is still to come.
+These are intended. `sdks/python/tests/test_reference.py` runs the corpus through both and lists every case where they disagree.
 
 - A tool that is not configured counts as high risk.
 - An unknown or tainted critical sub-span is never allowed, at any risk tier.

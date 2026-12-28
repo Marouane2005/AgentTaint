@@ -6,10 +6,16 @@
 //! its answer. An action can only be carried out with a [`Permit`], and a
 //! `Permit` only exists once the decision behind it is durably recorded.
 
+mod approvals;
 mod config;
+pub mod dashboard;
+pub mod egress;
 mod http;
 mod mcp;
+pub mod mcp_http;
+mod wire;
 
+pub use approvals::{Approver, Resolution, ResolveError};
 pub use config::{Config, ConfigError, ToolConfig};
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
@@ -26,6 +32,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, thiserror::Error)]
@@ -106,6 +113,8 @@ pub struct Gateway {
     /// Every input recorded per session. The taint engine must account for
     /// all of them, which it cannot after a restart.
     observed: HashMap<String, Vec<SpanId>>,
+    /// Where approvers leave signed answers to held decisions.
+    answers: Option<PathBuf>,
 }
 
 pub fn system_clock() -> u64 {
@@ -115,7 +124,7 @@ pub fn system_clock() -> u64 {
 
 impl Gateway {
     pub fn new(parts: Components) -> Self {
-        Self { parts, observed: HashMap::new() }
+        Self { parts, observed: HashMap::new(), answers: None }
     }
 
     /// Builds a gateway from configuration. Fails if the policy does not load
@@ -149,6 +158,7 @@ impl Gateway {
             decision_timeout: Duration::from_millis(config.decision_timeout_ms),
         });
         gateway.observed = observed;
+        gateway.answers = Some(config.approvals_dir.clone());
         Ok(gateway)
     }
 
@@ -199,11 +209,27 @@ impl Gateway {
         let digest = request.digest();
         let policy_digest = self.parts.policy.policy_digest().to_owned();
 
+        if self.settle_denials(&digest, &session).is_err() {
+            return Outcome::Blocked(PolicyDecision::fail_closed(
+                &request,
+                self.parts.audit.next_sequence(),
+                &policy_digest,
+                "audit-unavailable",
+            ));
+        }
+        let denied = self.parts.approvals.is_denied(&digest, &session);
+        // Stock clients can only repeat a call; they cannot attach a token.
+        let tokens = match approval {
+            Some(token) => vec![token.to_owned()],
+            None if denied => Vec::new(),
+            None => self.answers(&digest, &session, "token"),
+        };
+
         let mut rejected = None;
         let mut spent = None;
-        if let Some(token) = approval {
+        for token in tokens {
             let now = (self.parts.clock)();
-            match self.parts.approvals.redeem(token, &digest, &session, now) {
+            match self.parts.approvals.redeem(&token, &digest, &session, now) {
                 Err(error) => rejected = Some(error),
                 Ok(claims) => {
                     // Recorded before use, so no restart can make it valid again.
@@ -227,6 +253,7 @@ impl Gateway {
                         ));
                     }
                     spent = Some(claims);
+                    break;
                 }
             }
         }
@@ -252,6 +279,9 @@ impl Gateway {
         };
         if started.elapsed() > self.parts.decision_timeout {
             decision = fail("decision-timeout");
+        }
+        if denied {
+            decision = fail("denied-by-approver");
         }
 
         let record = DecisionRecord { decision, action: redact(request.clone()), approval: spent };
@@ -280,8 +310,26 @@ impl Gateway {
         }
     }
 
-    fn held_for(&self, digest: &str, session: &str) -> Vec<String> {
-        self.parts.approvals.held_for(digest, session).map(str::to_owned).collect()
+    /// What approvers left for earlier, identical actions.
+    fn answers(&self, digest: &str, session: &str, kind: &str) -> Vec<String> {
+        let Some(folder) = &self.answers else { return Vec::new() };
+        let ids = self.parts.approvals.held_for(digest, session);
+        let texts =
+            ids.filter_map(|id| std::fs::read_to_string(folder.join(format!("{id}.{kind}"))).ok());
+        texts.map(|text| text.trim().to_owned()).collect()
+    }
+
+    /// Takes over denials of this action. They are recorded, so a restart does
+    /// not forget them.
+    fn settle_denials(&mut self, digest: &str, session: &str) -> Result<(), AuditError> {
+        for denial in self.answers(digest, session, "denied") {
+            // One that is not signed by the approver means nothing.
+            let Ok(claims) = self.parts.approvals.deny(&denial, digest, session) else { continue };
+            let payload = serde_json::to_value(&claims).map_err(|e| AuditError(e.to_string()))?;
+            let (now, id) = ((self.parts.clock)(), Some(claims.decision_id.as_str()));
+            self.parts.audit.append(session, EventKind::ApprovalDenied, &payload, id, now)?;
+        }
+        Ok(())
     }
 }
 

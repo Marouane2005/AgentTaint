@@ -116,6 +116,8 @@ impl Voucher<'_> {
                     | SpanRole::RegistrableDomain
                     | SpanRole::Subdomain
                     | SpanRole::Port => Cover::Exact,
+                    // Some servers would read it as a path outside the prefix.
+                    SpanRole::PathSegment if span.text.contains("//") => Cover::None,
                     SpanRole::PathSegment if segment < prefix.segments.len() => Cover::Exact,
                     SpanRole::PathSegment
                     | SpanRole::QueryKey
@@ -137,9 +139,11 @@ impl Voucher<'_> {
                 SpanRole::Port => {
                     text.urls.iter().any(|t| t.host == url.host && t.port == url.port)
                 }
-                SpanRole::PathSegment => {
-                    text.urls.iter().any(|t| same_origin(t, url) && t.segments == url.segments)
-                }
+                SpanRole::PathSegment => text.urls.iter().any(|t| {
+                    same_origin(t, url)
+                        && t.segments == url.segments
+                        && t.doubled_slashes == url.doubled_slashes
+                }),
                 _ => false,
             }),
             (Form::Path(path), Self::Rule(AllowRule::PathPrefix(prefix))) => match span.role {

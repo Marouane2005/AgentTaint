@@ -1,5 +1,9 @@
 /target/
 /consult/
+/.playwright-mcp/
+__pycache__/
+.venv/
+/sdks/python/dist/
 *.log
 *.log.head
 *.log.checkpoints
@@ -9,4 +13,5 @@
 *.key
 *.pem
 *.token
+*.denied
 .env

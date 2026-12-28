@@ -1,20 +1,24 @@
 //! Command line of the AgentTaint Gateway.
 
-use agent_os_audit_log::{
-    generate_key_pair, read_sealed_records, read_signing_key, read_verifying_key, sign_approval,
-    verify_log,
+use agent_os_audit_log::{generate_key_pair, read_signing_key, read_verifying_key, verify_log};
+use agent_os_contracts::{SourceKind, Trust};
+use agent_os_gateway::dashboard::Dashboard;
+use agent_os_gateway::egress::Egress;
+use agent_os_gateway::mcp_http::{McpHttp, bind};
+use agent_os_gateway::{
+    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, explain,
 };
-use agent_os_contracts::{
-    ApprovalClaims, ContractVersion, DecisionRecord, EventKind, SourceKind, Trust, Verdict,
-};
-use agent_os_gateway::{Config, HttpRequest, McpFirewall, Outcome, Route, explain, system_clock};
 use clap::{Args, Parser, Subcommand};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use url::Url;
 
 /// Longer messages end the session instead of being buffered without limit.
 const MAX_MESSAGE_BYTES: u64 = 16 << 20;
@@ -37,19 +41,50 @@ enum Command {
     Proxy {
         #[command(flatten)]
         session: Session,
+        /// Also run the egress proxy, on this loopback address. The agent's web
+        /// traffic and tool calls then count as one session.
+        #[arg(long)]
+        egress: Option<SocketAddr>,
         /// The server's command line, after `--`.
         #[arg(last = true, required = true)]
         server: Vec<String>,
     },
+    /// Run an MCP server behind the firewall, speaking MCP over Streamable
+    /// HTTP at http://LISTEN/mcp.
+    ServeMcp {
+        #[command(flatten)]
+        session: Session,
+        /// Loopback address to listen on.
+        #[arg(long, default_value = "127.0.0.1:8808")]
+        listen: SocketAddr,
+        /// The server's MCP endpoint.
+        #[arg(long)]
+        upstream: Url,
+        /// Also run the egress proxy, on this loopback address.
+        #[arg(long)]
+        egress: Option<SocketAddr>,
+    },
+    /// Run a forward proxy for the agent's own HTTP and HTTPS traffic. Point
+    /// HTTP_PROXY and HTTPS_PROXY at it.
+    Egress {
+        #[command(flatten)]
+        session: Session,
+        /// Loopback address to listen on.
+        #[arg(long, default_value = "127.0.0.1:8809")]
+        listen: SocketAddr,
+    },
     /// Decide messages read from stdin, one JSON object per line, and print
     /// where each would go. Lines with "result" or "error" are server
-    /// responses, {"http": {...}} is an HTTP request, the rest is client
-    /// traffic. Exits with 1 if anything was not let through.
+    /// responses, {"http": {...}} is an HTTP request, {"redirect": {...}} an
+    /// answer to one that points elsewhere, {"observe": {...}} content the agent
+    /// has read, the rest is client traffic. Exits with 1 if anything was not
+    /// let through.
     Evaluate {
         #[command(flatten)]
         session: Session,
     },
-    /// Show a held decision and, with --yes, approve it once.
+    /// Show a held decision and, with --yes, approve it once or, with --deny,
+    /// refuse it for the rest of its session.
     Approve {
         #[arg(long)]
         config: PathBuf,
@@ -67,6 +102,29 @@ enum Command {
         minutes: u64,
         #[arg(long)]
         yes: bool,
+        #[arg(long, conflicts_with = "yes")]
+        deny: bool,
+    },
+    /// Serve a local web page with live decisions, held actions to approve or
+    /// deny, and where arguments came from. Prints the address to open.
+    Dashboard {
+        #[arg(long)]
+        config: PathBuf,
+        /// The approver's private key. It stays in this process.
+        #[arg(long)]
+        key: PathBuf,
+        /// Public key of the audit log.
+        #[arg(long)]
+        log_public_key: PathBuf,
+        /// Recorded with every answer.
+        #[arg(long)]
+        approver: String,
+        /// How long an approval is good for.
+        #[arg(long, default_value_t = 10)]
+        minutes: u64,
+        /// Loopback address to listen on.
+        #[arg(long, default_value = "127.0.0.1:8810")]
+        listen: SocketAddr,
     },
     /// Check an audit log. `agenttaint-verify` does the same without the rest
     /// of the gateway.
@@ -112,18 +170,38 @@ impl Session {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Init { dir } => init(&dir),
-        Command::Proxy { session, server } => proxy(&session, &server),
+        Command::Proxy { session, egress, server } => proxy(&session, egress, &server),
+        Command::ServeMcp { session, listen, upstream, egress } => {
+            serve_mcp(&session, listen, upstream, egress)
+        }
+        Command::Egress { session, listen } => session
+            .open()
+            .and_then(|firewall| start_egress(&session, listen, &Arc::new(Mutex::new(firewall))))
+            .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
         Command::Evaluate { session } => evaluate(&session),
-        Command::Approve { config, decision_id, key, log_public_key, approver, minutes, yes } => {
-            let claims = |record: &DecisionRecord| ApprovalClaims {
-                contract_version: ContractVersion::CURRENT,
-                decision_id: record.decision.decision_id.clone(),
-                action_digest: record.decision.action_digest.clone(),
-                session_id: record.action.session_id.clone(),
-                approver: approver.clone(),
-                expires_at_ms: system_clock().saturating_add(minutes.saturating_mul(60_000)),
+        Command::Approve {
+            config,
+            decision_id,
+            key,
+            log_public_key,
+            approver,
+            minutes,
+            yes,
+            deny,
+        } => {
+            let time = Duration::from_secs(minutes.saturating_mul(60));
+            let answer = match (yes, deny) {
+                (true, _) => Some(Resolution::Approve(time)),
+                (_, true) => Some(Resolution::Deny),
+                _ => None,
             };
-            approve(&config, &decision_id, &key, &log_public_key, yes, claims)
+            approver_for(&config, &key, &log_public_key, &approver)
+                .and_then(|approver| approve(&approver, &decision_id, answer))
+        }
+        Command::Dashboard { config, key, log_public_key, approver, minutes, listen } => {
+            let time = Duration::from_secs(minutes.saturating_mul(60));
+            approver_for(&config, &key, &log_public_key, &approver)
+                .and_then(|approver| dashboard(approver, time, listen))
         }
         Command::Verify { log, public_key } => verify(&log, &public_key),
     };
@@ -146,6 +224,28 @@ fn init(dir: &Path) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// An `observe` line of `evaluate`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observed {
+    source: SourceKind,
+    trust: Trust,
+    origin: String,
+    content: String,
+}
+
+/// A `redirect` line of `evaluate`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Redirect {
+    from: HttpRequest,
+    location: String,
+}
+
+fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Failure> {
+    Ok(T::deserialize(value)?)
+}
+
 fn evaluate(session: &Session) -> Result<ExitCode, Failure> {
     let mut firewall = session.open()?;
     let mut all_passed = true;
@@ -155,13 +255,33 @@ fn evaluate(session: &Session) -> Result<ExitCode, Failure> {
             continue;
         }
         let parsed: Value = serde_json::from_str(&line).unwrap_or_default();
-        let shown = if let Some(http) = parsed.get("http") {
-            let request: HttpRequest = serde_json::from_value(http.clone())?;
-            let (agent, id) =
-                (Config::load(&session.config)?.agent_id, firewall.session_id().to_owned());
-            let outcome = firewall.gateway().authorize_http(&agent, &id, &request, None)?;
-            all_passed &= matches!(outcome, Outcome::Released(_));
-            json!({ "decision": outcome.decision() })
+        let shown = if let Some(action) = parsed.get("http").or(parsed.get("redirect")) {
+            let (agent, id) = (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
+            let gateway = firewall.gateway();
+            let outcome = if parsed.get("http").is_some() {
+                parse(action).and_then(|request: HttpRequest| {
+                    Ok(gateway.authorize_http(&agent, &id, &request, None)?)
+                })
+            } else {
+                parse(action).and_then(|Redirect { from, location }| {
+                    Ok(gateway.authorize_redirect(&agent, &id, &from, &location, None)?)
+                })
+            };
+            all_passed &= matches!(outcome, Ok(Outcome::Released(_)));
+            match outcome {
+                Ok(outcome) => json!({ "decision": outcome.decision() }),
+                Err(error) => json!({ "error": error.to_string() }),
+            }
+        } else if let Some(observed) = parsed.get("observe") {
+            let id = firewall.session_id().to_owned();
+            let span = parse(observed).and_then(|Observed { source, trust, origin, content }| {
+                Ok(firewall.gateway().observe(&id, source, trust, &origin, content)?)
+            });
+            all_passed &= span.is_ok();
+            match span {
+                Ok(span) => json!({ "span": span }),
+                Err(error) => json!({ "error": error.to_string() }),
+            }
         } else {
             let from_server = parsed.get("result").or(parsed.get("error")).is_some();
             let route = match from_server {
@@ -203,8 +323,54 @@ fn lock(firewall: &Mutex<McpFirewall>) -> Result<MutexGuard<'_, McpFirewall>, Fa
     firewall.lock().map_err(|_| "the firewall failed; stopping".into())
 }
 
-fn proxy(session: &Session, server: &[String]) -> Result<ExitCode, Failure> {
+/// Binds the egress proxy now, so that a taken port is an error at start, and
+/// returns what runs it.
+fn start_egress(
+    session: &Session,
+    listen: SocketAddr,
+    firewall: &Arc<Mutex<McpFirewall>>,
+) -> Result<impl FnOnce() -> Result<(), Failure> + Send + use<>, Failure> {
+    let listener = bind(listen)?;
+    let allow_internal = Config::load(&session.config)?.egress_allow_internal;
+    // Standard output may carry MCP messages.
+    eprintln!("Egress proxy on http://{}", listener.local_addr()?);
+    let firewall = Arc::clone(firewall);
+    Ok(move || Ok(Egress::serve(&listener, firewall, allow_internal)?))
+}
+
+fn run_egress_beside(
+    session: &Session,
+    listen: Option<SocketAddr>,
+    firewall: &Arc<Mutex<McpFirewall>>,
+) -> Result<(), Failure> {
+    if let Some(listen) = listen {
+        let serve = start_egress(session, listen, firewall)?;
+        std::thread::spawn(serve);
+    }
+    Ok(())
+}
+
+fn serve_mcp(
+    session: &Session,
+    listen: SocketAddr,
+    upstream: Url,
+    egress: Option<SocketAddr>,
+) -> Result<ExitCode, Failure> {
+    let listener = bind(listen)?;
     let firewall = Arc::new(Mutex::new(session.open()?));
+    run_egress_beside(session, egress, &firewall)?;
+    eprintln!("MCP on http://{}/mcp", listener.local_addr()?);
+    McpHttp::serve(&listener, upstream, firewall)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn proxy(
+    session: &Session,
+    egress: Option<SocketAddr>,
+    server: &[String],
+) -> Result<ExitCode, Failure> {
+    let firewall = Arc::new(Mutex::new(session.open()?));
+    run_egress_beside(session, egress, &firewall)?;
     let (program, arguments) = server.split_first().ok_or("no server command given")?;
     let mut child = Process::new(program)
         .args(arguments)
@@ -266,42 +432,44 @@ fn relay_responses(firewall: &Mutex<McpFirewall>, from_server: impl Read) -> Res
     Ok(())
 }
 
-fn approve(
+fn approver_for(
     config: &Path,
-    decision_id: &str,
     key: &Path,
     log_public_key: &Path,
-    yes: bool,
-    claims: impl Fn(&DecisionRecord) -> ApprovalClaims,
+    name: &str,
+) -> Result<Approver, Failure> {
+    let log_key = read_verifying_key(log_public_key)?;
+    Ok(Approver::new(&Config::load(config)?, read_signing_key(key)?, log_key, name))
+}
+
+fn approve(
+    approver: &Approver,
+    decision_id: &str,
+    answer: Option<Resolution>,
 ) -> Result<ExitCode, Failure> {
-    let config = Config::load(config)?;
-    let mut found: Option<DecisionRecord> = None;
-    let mut used = false;
-    read_sealed_records(&config.audit_log, &read_verifying_key(log_public_key)?, |record| {
-        if record.event.decision_id.as_deref() == Some(decision_id) {
-            match record.event.kind {
-                EventKind::Decision => found = serde_json::from_str(record.payload.get()).ok(),
-                EventKind::ApprovalConsumed => used = true,
-                EventKind::InputObserved | EventKind::LogRecovered => {}
-            }
-        }
-    })?;
-    let record = found
-        .filter(|r| r.decision.verdict == Verdict::Confirm && !used)
-        .ok_or("no held decision with this id")?;
+    let record = approver.find(decision_id)?;
     eprintln!("{} {}", record.action.agent_id, record.action.target);
     for (name, argument) in &record.action.arguments {
         eprintln!("  {name} = {}", argument.value);
     }
     eprintln!("{}", explain(&record.decision));
-    if !yes {
-        eprintln!("Not approved. Repeat with --yes to approve this exact action once.");
+    let Some(answer) = answer else {
+        eprintln!("Not answered. Repeat with --yes to approve this exact action once, or --deny.");
         return Ok(ExitCode::FAILURE);
-    }
-    let token = sign_approval(&claims(&record), &read_signing_key(key)?)?;
-    let name = format!("{}.token", record.decision.decision_id);
-    std::fs::write(config.approvals_dir.join(name), &token)?;
-    println!("{token}");
+    };
+    println!("{}", approver.resolve(decision_id, answer)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn dashboard(
+    approver: Approver,
+    valid_for: Duration,
+    listen: SocketAddr,
+) -> Result<ExitCode, Failure> {
+    let listener = bind(listen)?;
+    let (page, url) = Dashboard::new(&listener, approver, valid_for)?;
+    println!("{url}");
+    page.serve(&listener)?;
     Ok(ExitCode::SUCCESS)
 }
 

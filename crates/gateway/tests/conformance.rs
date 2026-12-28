@@ -4,17 +4,15 @@
 
 mod support;
 
-use agent_os_audit_log::{AuditLog, verify_log};
+use agent_os_audit_log::verify_log;
 use agent_os_contracts::*;
-use agent_os_gateway::{Gateway, HttpRequest, McpFirewall, Route};
+use agent_os_gateway::{HttpRequest, McpFirewall, Route};
 use agent_os_policy_engine::{CedarPolicyEngine, PolicyConfig, Preset};
-use agent_os_taint_engine::{TaintEngine, classify_argument};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::time::Duration;
+use support::corpus::{Seen, encode_again, faulty, label, write_log};
 use support::*;
 
 fn fixture<T: for<'de> Deserialize<'de>>(name: &str) -> T {
@@ -26,13 +24,6 @@ fn fixture<T: for<'de> Deserialize<'de>>(name: &str) -> T {
 #[derive(Deserialize)]
 struct Cases<T> {
     cases: Vec<T>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Seen {
-    User(String),
-    Tool(String),
 }
 
 #[derive(Deserialize)]
@@ -62,27 +53,8 @@ struct ExpectedSpan {
 #[test]
 fn taint_propagation() {
     for case in fixture::<Cases<LabelCase>>("taint_propagation.json").cases {
-        let mut engine = TaintEngine::new(&[], 1 << 20).unwrap();
-        for seen in case.context {
-            let (source, trust, content) = match seen {
-                Seen::User(text) => (SourceKind::UserInstruction, Trust::Trusted, text),
-                Seen::Tool(text) => (SourceKind::ToolResult, Trust::Untrusted, text),
-            };
-            let input = ObservedInput {
-                contract_version: ContractVersion::CURRENT,
-                session_id: SESSION.into(),
-                source,
-                trust,
-                origin: "fixture".into(),
-                content,
-            };
-            engine.observe(&input).unwrap();
-        }
-        let mut request = mail("");
-        let NamedArgument { name, value } = case.argument;
-        let kind = classify_argument(&name, &value);
-        request.arguments = [(name.clone(), TypedArgument { kind, value })].into();
-        let report = engine.analyze(&request).unwrap();
+        let name = case.argument.name;
+        let report = label(&case.context, &name, case.argument.value);
         for expected in case.expect {
             let found = report.arguments[&name]
                 .sub_spans
@@ -209,77 +181,17 @@ struct RefusedMessage {
     code: i64,
 }
 
-struct Broken(&'static str);
-
-impl TaintAnalyzer for Broken {
-    fn observe(&mut self, _: &ObservedInput) -> Result<SpanId, TaintError> {
-        Err(TaintError::TooLarge("test".into()))
-    }
-    fn analyze(&self, _: &ActionRequest) -> Result<ProvenanceReport, TaintError> {
-        match self.0 {
-            "panic" => panic!("injected fault"),
-            _ => Err(TaintError::RegistryIncomplete("test".into())),
-        }
-    }
-}
-
-impl PolicyEngine for Broken {
-    fn evaluate(&self, input: &PolicyInput) -> PolicyDecision {
-        assert_ne!(self.0, "panic", "injected fault");
-        let mut decision = PolicyDecision::fail_closed(&input.request, 0, "", "allow-all");
-        decision.verdict = Verdict::Allow;
-        decision.action_digest = "another action".into();
-        decision
-    }
-    fn policy_digest(&self) -> &str {
-        "broken"
-    }
-}
-
-impl AuditSink for Broken {
-    fn append(
-        &mut self,
-        _: &str,
-        _: EventKind,
-        _: &Value,
-        _: Option<&str>,
-        _: u64,
-    ) -> Result<AuditEvent, AuditError> {
-        Err(AuditError("disk full".into()))
-    }
-    fn next_sequence(&self) -> u64 {
-        0
-    }
-}
-
 #[test]
 fn invariant_02_every_fault_fails_closed() {
     let corpus: FailClosed = fixture("fail_closed.json");
     let action =
         support::call(1, &corpus.allowed_action.name, corpus.allowed_action.arguments.into());
-    let now = Arc::new(AtomicU64::new(0));
     let healthy = balanced();
     assert!(matches!(healthy.firewall().from_client(&action), Route::Forward(_)));
 
     for case in corpus.faults {
         let setup = balanced();
-        let gateway = if case.fault == "lost-provenance" {
-            // The session read something before a restart.
-            see_tool(&mut Gateway::open(&setup.config).unwrap(), "read before the restart");
-            Gateway::open(&setup.config).unwrap()
-        } else {
-            let mut parts = setup.components(&now);
-            match case.fault.as_str() {
-                "taint-error" => parts.taint = Box::new(Broken("error")),
-                "taint-panic" => parts.taint = Box::new(Broken("panic")),
-                "policy-panic" => parts.policy = Box::new(Broken("panic")),
-                "policy-other-action" => parts.policy = Box::new(Broken("other")),
-                "slow-decision" => parts.decision_timeout = Duration::ZERO,
-                "audit-failure" => parts.audit = Box::new(Broken("disk")),
-                other => panic!("unknown fault {other}"),
-            }
-            Gateway::new(parts)
-        };
+        let gateway = faulty(&case.fault, &setup);
         let mut firewall = McpFirewall::new(gateway, &setup.config, SESSION);
         let Route::Reply(reply) = firewall.from_client(&action) else {
             panic!("{}: released", case.fault);
@@ -309,6 +221,24 @@ fn invariant_02_every_fault_fails_closed() {
     }
 }
 
+#[test]
+fn invariant_16_every_contract_keeps_its_form() {
+    let samples: BTreeMap<String, Vec<Value>> = fixture("contracts.json");
+    assert_eq!(samples.len(), 11);
+    for (contract, samples) in samples {
+        for sample in samples {
+            assert_eq!(encode_again(&contract, sample.clone()).unwrap(), sample, "{contract}");
+            let mut newer = sample;
+            newer["contract_version"] = json!("2.0");
+            // The envelope of a decision has no version, but what it holds has.
+            if contract == "DecisionRecord" {
+                newer["decision"]["contract_version"] = json!("2.0");
+            }
+            assert!(encode_again(&contract, newer).is_err(), "{contract}");
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct TamperCase {
     name: String,
@@ -334,11 +264,7 @@ fn audit_tampering() {
     let source = setup.path("source");
     let key = agent_os_audit_log::read_signing_key(&setup.path("log.key")).unwrap();
     let public = key.verifying_key();
-    let mut log = AuditLog::open(&source, key, 4, 0, |_| {}).unwrap();
-    for time in 0..10 {
-        let payload = json!({"verdict": "BLOCK", "n": time});
-        log.append(SESSION, EventKind::Decision, &payload, Some("d"), time).unwrap();
-    }
+    write_log(&source, key);
     let sibling = |base: &Path, suffix: &str| {
         let mut name = base.as_os_str().to_owned();
         name.push(suffix);

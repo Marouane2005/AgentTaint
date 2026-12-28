@@ -68,6 +68,10 @@ pub struct Config {
     pub approver_public_key: PathBuf,
     /// Where `approve` leaves tokens for held calls.
     pub approvals_dir: PathBuf,
+    /// Internal addresses the egress proxy may connect to, as `host:port`.
+    /// Such a destination must also be trusted to be reached.
+    #[serde(default)]
+    pub egress_allow_internal: Vec<String>,
     #[serde(default = "max_session_bytes")]
     pub max_session_bytes: usize,
     #[serde(default = "decision_timeout_ms")]
@@ -114,6 +118,7 @@ impl Config {
             checkpoint_every: checkpoint_every(),
             approver_public_key: "approver.pub".into(),
             approvals_dir: "approvals".into(),
+            egress_allow_internal: Vec::new(),
             max_session_bytes: max_session_bytes(),
             decision_timeout_ms: decision_timeout_ms(),
         }

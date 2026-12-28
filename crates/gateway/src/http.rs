@@ -26,7 +26,7 @@ pub struct HttpRequest {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InvalidHttpRequest {
-    /// Includes `CONNECT`: the contents of a tunnel cannot be checked.
+    /// Includes `CONNECT`, for which there is [`Gateway::authorize_connect`].
     #[error("method {0:?} is not supported")]
     Method(String),
     #[error("header {0:?} is malformed")]
@@ -72,17 +72,25 @@ fn action(
             return Err(InvalidHttpRequest::Header(name.clone()));
         }
     }
-    let request = ActionRequest {
+    Ok((http_action(agent_id, session_id, &request.method, arguments), risk))
+}
+
+fn http_action(
+    agent_id: &str,
+    session_id: &str,
+    method: &str,
+    arguments: BTreeMap<String, TypedArgument>,
+) -> ActionRequest {
+    ActionRequest {
         contract_version: ContractVersion::CURRENT,
         agent_id: agent_id.to_owned(),
         session_id: session_id.to_owned(),
         operation: OperationKind::HttpRequest,
-        target: request.method.clone(),
+        target: method.to_owned(),
         arguments,
         declared_lineage: BTreeMap::new(),
         observed_inputs: Vec::new(),
-    };
-    Ok((request, risk))
+    }
 }
 
 impl Gateway {
@@ -98,6 +106,22 @@ impl Gateway {
     ) -> Result<Outcome, InvalidHttpRequest> {
         let (action, risk) = action(agent_id, session_id, request)?;
         Ok(self.authorize(action, risk, approval))
+    }
+
+    /// Decides whether to open a tunnel to `origin`, such as
+    /// `https://api.example/`. What will be sent through it is unknown, so it
+    /// counts as high risk.
+    pub fn authorize_connect(
+        &mut self,
+        agent_id: &str,
+        session_id: &str,
+        origin: &Url,
+        approval: Option<&str>,
+    ) -> Outcome {
+        let argument = TypedArgument { kind: ArgumentKind::Url, value: json!(origin.as_str()) };
+        let arguments = BTreeMap::from([("url".to_owned(), argument)]);
+        let request = http_action(agent_id, session_id, "CONNECT", arguments);
+        self.authorize(request, RiskTier::High, approval)
     }
 
     /// Decides whether to follow a redirect. The target was chosen by the

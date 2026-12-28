@@ -1,0 +1,332 @@
+"""Starts the gateway and asks it for decisions."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .contracts import PolicyDecision, SourceKind, Trust, Verdict
+from .programs import GATEWAY, find_program
+
+
+class GatewayError(RuntimeError):
+    """The gateway failed or gave an answer that makes no sense.
+
+    Treat it as a refusal: nothing was allowed.
+    """
+
+
+class Refused(Exception):
+    """The gateway did not let something through."""
+
+    def __init__(
+        self,
+        explanation: str,
+        verdict: Verdict = Verdict.BLOCK,
+        reason: str = "",
+        decision_id: str | None = None,
+    ) -> None:
+        super().__init__(explanation)
+        self.explanation = explanation
+        self.verdict = verdict
+        self.reason = reason
+        self.decision_id = decision_id
+
+    @property
+    def is_held(self) -> bool:
+        """A person can still approve it; then repeat exactly the same call."""
+        return self.verdict is Verdict.CONFIRM
+
+
+@dataclass(frozen=True)
+class Permitted:
+    """A request the gateway let through. Send ``params``, not the original."""
+
+    id: int
+    method: str
+    params: dict[str, Any]
+
+
+def _session_arguments(config: Any, task: str | None, session: str | None) -> list[str]:
+    arguments = ["--config", os.fspath(config)]
+    # One argument each: a task may begin with a dash.
+    if task is not None:
+        arguments.append(f"--task={task}")
+    if session is not None:
+        arguments.append(f"--session={session}")
+    return arguments
+
+
+def proxy_command(
+    config: Any,
+    server: list[str],
+    *,
+    task: str | None = None,
+    session: str | None = None,
+    egress: str | None = None,
+) -> list[str]:
+    """The command that runs a stdio MCP server behind the gateway.
+
+    Give it to an MCP client in place of ``server``. ``task`` is trusted, so it
+    must be what the user typed and never text a model wrote.
+    """
+    arguments = _session_arguments(config, task, session)
+    if egress is not None:
+        arguments.append(f"--egress={egress}")
+    return [find_program(GATEWAY), "proxy", *arguments, "--", *server]
+
+
+class Gateway:
+    """One session with the gateway, for code that carries out calls itself.
+
+    For every call: ask with :meth:`call_tool`, carry out what it returns, and
+    pass the outcome through :meth:`result` before the model sees it. Calls that
+    are not allowed raise :class:`Refused`.
+
+    A session cannot be continued by a new process once it has read something,
+    so keep the object for as long as the conversation lasts.
+    """
+
+    def __init__(self, config: Any, *, task: str | None = None, session: str | None = None) -> None:
+        self.session = session or secrets.token_hex(8)
+        arguments = _session_arguments(config, task, self.session)
+        # A file, because a full pipe nobody reads would block the gateway.
+        self._errors = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
+        self._process = subprocess.Popen(
+            [find_program(GATEWAY), "evaluate", *arguments],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self._errors,
+            encoding="utf-8",
+        )
+        self._lock = threading.Lock()
+        self._last_id = 0
+
+    def __enter__(self) -> Gateway:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Ends the session."""
+        with self._lock:
+            process = self._process
+            if process.stdin and not process.stdin.closed:
+                try:
+                    process.stdin.close()
+                except BrokenPipeError:
+                    pass
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            if process.stdout:
+                process.stdout.close()
+            self._errors.close()
+
+    def ask(self, line: str) -> dict[str, Any]:
+        """Sends one line to ``evaluate`` and returns its answer."""
+        if "\n" in line or "\r" in line or not line.strip():
+            raise ValueError("a message is one non-empty line")
+        with self._lock:
+            stdin, stdout = self._process.stdin, self._process.stdout
+            if stdin is None or stdout is None or stdin.closed:
+                raise GatewayError("the session is closed")
+            try:
+                stdin.write(line + "\n")
+                stdin.flush()
+                answer = stdout.readline()
+            except (OSError, UnicodeError) as error:
+                raise GatewayError(f"the gateway stopped: {error}") from error
+            except BaseException:
+                # Interrupted: the answer would be taken for that to the next question.
+                self._process.kill()
+                raise
+            if not answer.endswith("\n"):
+                self._process.wait()
+                self._errors.seek(0)
+                raise GatewayError(f"the gateway stopped: {self._errors.read().strip()}")
+        parsed = json.loads(answer)
+        if not isinstance(parsed, dict):
+            raise GatewayError(f"unexpected answer: {answer.strip()}")
+        return parsed
+
+    def observe(
+        self,
+        content: str,
+        *,
+        origin: str,
+        source: SourceKind = SourceKind.TOOL_RESULT,
+        trust: Trust = Trust.UNTRUSTED,
+    ) -> str:
+        """Registers something the model is about to read and returns its id.
+
+        If this raises, the model must not get to see the content.
+        """
+        observed = {"source": source.value, "trust": trust.value, "origin": origin}
+        answer = self.ask(json.dumps({"observe": {**observed, "content": content}}))
+        span = answer.get("span")
+        if not isinstance(span, str):
+            raise GatewayError(f"content was not registered: {answer.get('error', answer)}")
+        return span
+
+    def request(self, method: str, params: dict[str, Any] | None = None) -> Permitted:
+        """Asks whether an MCP request may be sent."""
+        with self._lock:
+            self._last_id += 1
+            number = self._last_id
+        message = {"jsonrpc": "2.0", "id": number, "method": method, "params": params or {}}
+        answer = self.ask(json.dumps(message))
+        forward = answer.get("forward")
+        if isinstance(forward, dict) and forward.get("id") == number:
+            return Permitted(number, forward["method"], forward.get("params", {}))
+        raise _refusal(answer)
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Permitted:
+        """Asks whether a tool may be called with these arguments."""
+        return self.request("tools/call", {"name": name, "arguments": arguments or {}})
+
+    def result(self, permitted: Permitted, result: dict[str, Any]) -> dict[str, Any]:
+        """Registers the MCP result of a request and returns what to show the model."""
+        message = {"jsonrpc": "2.0", "id": permitted.id, "result": result}
+        forward = self.ask(json.dumps(message)).get("forward")
+        if isinstance(forward, dict) and isinstance(forward.get("result"), dict):
+            return dict(forward["result"])
+        raise GatewayError("the result is withheld: it could not be recorded")
+
+    def failure(self, permitted: Permitted, message: str) -> None:
+        """Registers that a request failed. The message may reach the model too."""
+        error = {"code": -32000, "message": message}
+        self.ask(json.dumps({"jsonrpc": "2.0", "id": permitted.id, "error": error}))
+
+    def http(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        body: str | None = None,
+    ) -> PolicyDecision:
+        """Asks whether an HTTP request may be sent, and returns the decision.
+
+        Do not follow redirects on your own, and check the address the name
+        resolves to. The egress proxy does both.
+        """
+        request = {"method": method, "url": url, "headers": headers or {}, "body": body}
+        answer = self.ask(json.dumps({"http": request}))
+        if "decision" not in answer:
+            raise GatewayError(f"the request was not understood: {answer.get('error', answer)}")
+        decision = PolicyDecision.from_json(answer["decision"])
+        if decision.verdict is not Verdict.ALLOW:
+            text = f"{method} {url}: {decision.verdict.value} ({decision.reason_code})"
+            raise Refused(text, decision.verdict, decision.reason_code, decision.decision_id)
+        return decision
+
+
+def _refusal(answer: dict[str, Any]) -> Exception:
+    reply = answer.get("reply")
+    if not isinstance(reply, dict):
+        return GatewayError(f"unexpected answer: {answer}")
+    error = reply.get("error")
+    result = reply.get("result")
+    if isinstance(error, dict):
+        text, meta = str(error.get("message")), error.get("data")
+    elif isinstance(result, dict):
+        parts = [c.get("text", "") for c in result.get("content", []) if isinstance(c, dict)]
+        text, meta = "\n".join(parts), result.get("_meta")
+    else:
+        return GatewayError(f"unexpected answer: {answer}")
+    decision = meta.get("agenttaint/decision") if isinstance(meta, dict) else None
+    if not isinstance(decision, dict):
+        return Refused(text)
+    return Refused(text, Verdict(decision["verdict"]), decision["reason"], decision["id"])
+
+
+class Listener:
+    """A gateway process that listens on this machine. Stops with ``close``."""
+
+    def __init__(self, arguments: list[str]) -> None:
+        self._process = subprocess.Popen(
+            [find_program(GATEWAY), *arguments],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert self._process.stderr is not None
+        line = self._process.stderr.readline()
+        found = re.search(r"http://\S+", line)
+        if found is None:
+            self._process.kill()
+            rest = self._process.stderr.read()
+            self._process.wait()
+            self._process.stderr.close()
+            raise GatewayError(f"the gateway did not start: {(line + rest).strip()}")
+        self.url = found.group()
+        self._relay = threading.Thread(target=self._pass_on_errors, daemon=True)
+        self._relay.start()
+
+    def _pass_on_errors(self) -> None:
+        assert self._process.stderr is not None
+        for line in self._process.stderr:
+            sys.stderr.write(line)
+
+    def __enter__(self) -> Listener:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._process.terminate()
+        self._process.wait()
+        self._relay.join()
+        if self._process.stderr:
+            self._process.stderr.close()
+
+    def proxy_environment(self) -> dict[str, str]:
+        """Variables that point common HTTP clients at an egress proxy."""
+        names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+        # An inherited exception list would let traffic go around the proxy.
+        return {**dict.fromkeys(names, self.url), "NO_PROXY": "", "no_proxy": ""}
+
+
+def egress_proxy(
+    config: Any,
+    *,
+    task: str | None = None,
+    session: str | None = None,
+    listen: str = "127.0.0.1:0",
+) -> Listener:
+    """Starts the forward proxy for an agent's own HTTP and HTTPS traffic."""
+    return Listener(["egress", *_session_arguments(config, task, session), f"--listen={listen}"])
+
+
+def mcp_http(
+    config: Any,
+    upstream: str,
+    *,
+    task: str | None = None,
+    session: str | None = None,
+    listen: str = "127.0.0.1:0",
+) -> Listener:
+    """Puts the gateway in front of an MCP server that speaks Streamable HTTP."""
+    arguments = [*_session_arguments(config, task, session), f"--listen={listen}"]
+    return Listener(["serve-mcp", *arguments, f"--upstream={upstream}"])
+
+
+def read_log(path: Any) -> list[dict[str, Any]]:
+    """The records of an audit log, unchecked. ``agenttaint-verify`` checks them."""
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]

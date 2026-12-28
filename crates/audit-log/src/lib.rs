@@ -14,9 +14,9 @@ mod seal;
 mod store;
 mod verify;
 
-pub use approval::{ApprovalError, ApprovalLedger, sign_approval};
+pub use approval::{ApprovalError, ApprovalLedger, sign_approval, sign_denial};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use keys::{KeyError, generate_key_pair, read_signing_key, read_verifying_key};
 pub use seal::{Seal, SealKind, SignedSeal};
 pub use store::{AuditLog, OpenError};
-pub use verify::{Record, VerifyError, VerifyReport, read_sealed_records, verify_log};
+pub use verify::{LogReader, Record, VerifyError, VerifyReport, is_fresh, verify_log};

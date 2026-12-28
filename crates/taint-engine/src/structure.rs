@@ -133,7 +133,16 @@ pub(crate) fn parse_email(text: &str) -> Option<(String, String)> {
 /// Emails and links inside free text. Bare domains count only after `www.`,
 /// because `report.md` would otherwise be one.
 pub(crate) fn embedded_destinations(text: &str) -> impl Iterator<Item = (ArgumentKind, &str)> {
-    text.split(|c: char| c.is_whitespace() || "<>\"'`()[]{},;|".contains(c)).filter_map(|token| {
+    let ends = |c: char| {
+        matches!(
+            c,
+            '<' | '>' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '|'
+        ) || c.is_whitespace()
+    };
+    text.split(ends).filter_map(|token| {
+        if !token.contains(['@', ':']) && !starts_with_www(token) {
+            return None;
+        }
         let token = token.trim_end_matches(['.', ':', '!', '?', '*']);
         if let Some(at) = token.find("://") {
             let start = token[..at]
@@ -145,8 +154,12 @@ pub(crate) fn embedded_destinations(text: &str) -> impl Iterator<Item = (Argumen
         if parse_email(address).is_some() {
             return Some((ArgumentKind::Recipient, address));
         }
-        token.to_ascii_lowercase().starts_with("www.").then_some((ArgumentKind::Host, token))
+        starts_with_www(token).then_some((ArgumentKind::Host, token))
     })
+}
+
+fn starts_with_www(token: &str) -> bool {
+    token.as_bytes().get(..4).is_some_and(|start| start.eq_ignore_ascii_case(b"www."))
 }
 
 fn span(pointer: &str, role: SpanRole, text: impl Into<String>, critical: bool) -> ArgumentSpan {
@@ -283,6 +296,12 @@ fn url(raw: &str, pointer: &str) -> Leaf {
     }
     for segment in &url.segments {
         spans.push(span(pointer, SpanRole::PathSegment, segment, false));
+    }
+    if let Some(path) = &url.doubled_slashes {
+        spans.push(span(pointer, SpanRole::PathSegment, path, false));
+    }
+    if let Some(query) = &url.empty_pairs {
+        spans.push(span(pointer, SpanRole::QueryKey, query, false));
     }
     let query = url.query.iter().map(|(key, value)| (Some(key), value));
     for (key, value) in query.chain(url.fragment.iter().map(|f| (None, f))) {

@@ -1,0 +1,178 @@
+use crate::{Config, system_clock};
+use agent_os_audit_log::{
+    AuditLog, LogReader, OpenError, Record, SigningKey, VerifyError, VerifyingKey, is_fresh,
+    sign_approval, sign_denial,
+};
+use agent_os_contracts::{
+    ApprovalClaims, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind, Verdict,
+};
+use std::collections::HashSet;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
+
+/// How long to wait for another approver who is just answering.
+const LOCK_ATTEMPTS: u32 = 40;
+const LOCK_PAUSE: Duration = Duration::from_millis(50);
+const CHECKPOINT_EVERY: u64 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// The action may be carried out once within this time.
+    Approve(Duration),
+    /// The action stays refused for the rest of its session.
+    Deny,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ResolveError {
+    #[error("no held decision with this id")]
+    NotHeld,
+    #[error("this decision was already answered")]
+    AlreadyResolved,
+    #[error("the log does not verify: {0}")]
+    Log(#[from] VerifyError),
+    #[error("cannot open the approver's log: {0}")]
+    ControlLog(#[from] OpenError),
+    #[error(transparent)]
+    Audit(#[from] AuditError),
+    #[error("cannot store the answer: {0}")]
+    Store(#[from] io::Error),
+}
+
+/// Answers held decisions. Runs apart from the gateway, which never sees the
+/// private key. Every answer is first recorded in `control.log`, a log signed
+/// with that key, and a decision found there is not answered again.
+pub struct Approver {
+    key: SigningKey,
+    name: String,
+    log: PathBuf,
+    log_key: VerifyingKey,
+    folder: PathBuf,
+}
+
+impl Approver {
+    /// `name` is recorded with every answer.
+    pub fn new(config: &Config, key: SigningKey, log_key: VerifyingKey, name: &str) -> Self {
+        Self {
+            key,
+            name: name.to_owned(),
+            log: config.audit_log.clone(),
+            log_key,
+            folder: config.approvals_dir.clone(),
+        }
+    }
+
+    pub(crate) fn log(&self) -> &Path {
+        &self.log
+    }
+
+    pub(crate) fn log_key(&self) -> VerifyingKey {
+        self.log_key
+    }
+
+    pub(crate) fn control_log(&self) -> PathBuf {
+        self.folder.join("control.log")
+    }
+
+    pub(crate) fn public_key(&self) -> VerifyingKey {
+        self.key.verifying_key()
+    }
+
+    /// The held decision with this id, if it can still be answered.
+    pub fn find(&self, decision_id: &str) -> Result<DecisionRecord, ResolveError> {
+        let mut found: Option<DecisionRecord> = None;
+        let mut settled = false;
+        LogReader::new(&self.log, self.log_key).read_new(|record| {
+            if record.event.decision_id.as_deref() == Some(decision_id) {
+                match record.event.kind {
+                    EventKind::Decision => found = serde_json::from_str(record.payload.get()).ok(),
+                    EventKind::ApprovalConsumed
+                    | EventKind::ApprovalGranted
+                    | EventKind::ApprovalDenied => settled = true,
+                    EventKind::InputObserved | EventKind::LogRecovered => {}
+                }
+            }
+        })?;
+        let record = found
+            .filter(|r| r.decision.verdict == Verdict::Confirm)
+            .ok_or(ResolveError::NotHeld)?;
+        // Another answer may be creating the log right now.
+        if !is_fresh(&self.control_log()) {
+            LogReader::new(&self.control_log(), self.public_key()).read_new(|record| {
+                settled |= record.event.decision_id.as_deref() == Some(decision_id);
+            })?;
+        }
+        if settled { Err(ResolveError::AlreadyResolved) } else { Ok(record) }
+    }
+
+    /// Answers a held decision and returns the signed token.
+    pub fn resolve(
+        &self,
+        decision_id: &str,
+        resolution: Resolution,
+    ) -> Result<String, ResolveError> {
+        // Checked before the lock for the common errors, and by `answered` again under it.
+        let record = self.find(decision_id)?;
+        let now = system_clock();
+        let mut answered = HashSet::new();
+        let mut control = self.open_control_log(now, &mut answered)?;
+        if answered.contains(decision_id) {
+            return Err(ResolveError::AlreadyResolved);
+        }
+        let valid_for = match resolution {
+            Resolution::Approve(time) => u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
+            Resolution::Deny => 0,
+        };
+        let claims = ApprovalClaims {
+            contract_version: ContractVersion::CURRENT,
+            decision_id: record.decision.decision_id,
+            action_digest: record.decision.action_digest,
+            session_id: record.action.session_id,
+            approver: self.name.clone(),
+            expires_at_ms: now.saturating_add(valid_for),
+        };
+        let signed = match resolution {
+            Resolution::Approve(_) => sign_approval(&claims, &self.key),
+            Resolution::Deny => sign_denial(&claims, &self.key),
+        };
+        let token = signed.map_err(io::Error::from)?;
+        let (kind, suffix) = match resolution {
+            Resolution::Approve(_) => (EventKind::ApprovalGranted, "token"),
+            Resolution::Deny => (EventKind::ApprovalDenied, "denied"),
+        };
+        let payload = serde_json::to_value(&claims).map_err(io::Error::from)?;
+        control.append(&claims.session_id, kind, &payload, Some(decision_id), now)?;
+        write_whole(&self.folder, &format!("{decision_id}.{suffix}"), &token)?;
+        Ok(token)
+    }
+
+    fn open_control_log(
+        &self,
+        now: u64,
+        answered: &mut HashSet<String>,
+    ) -> Result<AuditLog, OpenError> {
+        let mut attempt = 0;
+        loop {
+            let visit = |record: &Record| {
+                answered.extend(record.event.decision_id.clone());
+            };
+            let path = self.control_log();
+            match AuditLog::open(&path, self.key.clone(), CHECKPOINT_EVERY, now, visit) {
+                Err(OpenError::Locked) if attempt < LOCK_ATTEMPTS => attempt += 1,
+                other => return other,
+            }
+            sleep(LOCK_PAUSE);
+        }
+    }
+}
+
+/// The gateway must never read half a token.
+fn write_whole(folder: &Path, name: &str, text: &str) -> io::Result<()> {
+    let temporary = folder.join(format!("{name}.tmp"));
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, folder.join(name))
+}

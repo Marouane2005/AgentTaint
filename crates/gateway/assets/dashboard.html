@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AgentTaint</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/dashboard.css">
+<script src="/dashboard.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <h1 class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3H3v18h6M15 3h6v18h-6"/><rect x="9" y="9" width="6" height="6"/></svg>
+    AgentTaint
+  </h1>
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button role="tab" id="tab-activity" aria-controls="view-activity">Activity</button>
+    <button role="tab" id="tab-approvals" aria-controls="view-approvals">Approvals <span id="waiting" class="count" hidden></span></button>
+    <button role="tab" id="tab-sessions" aria-controls="view-sessions">Sessions</button>
+    <span class="marker" aria-hidden="true"></span>
+  </div>
+  <p id="chain" class="chain" role="status"></p>
+</header>
+<main>
+  <section role="tabpanel" id="view-activity" aria-labelledby="tab-activity" hidden>
+    <div class="head">
+      <h2>Activity</h2>
+      <div class="segments" role="group" aria-label="Show">
+        <button data-show="all" aria-pressed="true">All</button>
+        <button data-show="ALLOW" aria-pressed="false">Allowed</button>
+        <button data-show="CONFIRM" aria-pressed="false">Held</button>
+        <button data-show="BLOCK" aria-pressed="false">Blocked</button>
+        <button data-show="read" aria-pressed="false">Read</button>
+      </div>
+    </div>
+    <div id="stream" class="stream"></div>
+    <p id="stream-empty" class="empty">No events yet. They appear here as the agent works.</p>
+  </section>
+  <section role="tabpanel" id="view-approvals" aria-labelledby="tab-approvals" hidden>
+    <div class="head">
+      <h2>Approvals</h2>
+      <p class="note">An approval covers one exact action, once.</p>
+    </div>
+    <div id="inbox" class="inbox"></div>
+    <p id="inbox-empty" class="empty">Nothing is waiting for you.</p>
+  </section>
+  <section role="tabpanel" id="view-sessions" aria-labelledby="tab-sessions" hidden>
+    <div class="head">
+      <h2>Sessions</h2>
+      <label class="pick">Session <select id="session"></select></label>
+    </div>
+    <div id="graph" class="graph" hidden>
+      <svg id="edges" aria-hidden="true"></svg>
+      <div class="column"><h3>Sources</h3><ol id="sources"></ol></div>
+      <div class="column"><h3>Arguments</h3><ol id="arguments"></ol></div>
+      <div class="column"><h3>Decisions</h3><ol id="decisions"></ol></div>
+    </div>
+    <p id="legend" class="legend" hidden>
+      <span><i class="line tainted"></i>carries untrusted content</span>
+      <span><i class="line"></i>no untrusted content found</span>
+      <span><i class="mark trusted"></i>trusted</span>
+      <span><i class="mark tainted"></i>untrusted</span>
+      <span><i class="mark read"></i>unknown origin</span>
+    </p>
+    <div id="detail" class="detail" aria-live="polite" hidden></div>
+    <p id="graph-empty" class="empty">No decisions in this session yet.</p>
+  </section>
+</main>
+</body>
+</html>
