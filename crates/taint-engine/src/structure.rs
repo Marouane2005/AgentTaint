@@ -2,7 +2,7 @@
 
 use crate::canon::{CanonPath, CanonUrl, ParsedUrl, canonical_host, fold, has_public_suffix};
 use crate::canon::{parse_path, parse_url, registrable_domain, url_is_ambiguous};
-use crate::shell::{join_argv, split_command};
+use crate::shell::{collapse, join_argv, split_command};
 use agent_os_contracts::{ArgumentKind, ArgumentSpan, SpanRole};
 use serde_json::Value;
 
@@ -49,7 +49,7 @@ impl Leaf {
 pub(crate) enum Form {
     Url(CanonUrl),
     Path(CanonPath),
-    /// Whitespace-collapsed command line.
+    /// Command line without superfluous blanks.
     Command(String),
     /// Lower-case address and its canonical domain.
     Email {
@@ -413,8 +413,7 @@ fn command(raw: &str, pointer: &str) -> Leaf {
         }
         spans.push(span(pointer, piece.role, piece.text, piece.critical));
     }
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    Leaf { form: Form::Command(collapsed), spans, children }
+    Leaf { form: Form::Command(collapse(raw)), spans, children }
 }
 
 #[cfg(test)]

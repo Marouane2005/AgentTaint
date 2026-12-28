@@ -83,7 +83,8 @@ type Argument = (&'static str, ArgumentKind, String);
 /// The absolute path of something in the workspace. Climbing out by name is
 /// refused here, climbing out by symbolic link when the file is opened.
 fn within(root: &Path, path: &Path) -> Result<String, String> {
-    let full = root.join(path);
+    // Without a final slash or `.`, so that it is spelled as in a capability.
+    let full: PathBuf = root.join(path).components().collect();
     let plain = |c| matches!(c, Component::RootDir | Component::Normal(_));
     if !full.starts_with(root) || !full.components().all(plain) {
         return Err(format!("{} is not in the workspace {}", path.display(), root.display()));
@@ -221,7 +222,11 @@ impl Workspace {
             value.ok_or_else(|| format!("the permit has no {name}"))
         };
         match permit.request().operation {
-            OperationKind::ShellExec => self.run(argument("command")?, argument("working_dir")?),
+            OperationKind::ShellExec => {
+                // The agent that was allowed to, which a capability can name.
+                let agent = &permit.request().agent_id;
+                self.run(agent, argument("command")?, argument("working_dir")?)
+            }
             OperationKind::FileOpen => self.read(argument("path")?),
             OperationKind::FileWrite => self.write(argument("path")?, argument("content")?),
             _ => Err("the permit is for something else".to_owned()),
@@ -235,12 +240,11 @@ impl Workspace {
         kept.map(drop).map_err(|_| "the answer is withheld: it could not be recorded".to_owned())
     }
 
-    fn run(&self, command: &str, working_dir: &str) -> Result<Value, String> {
-        let agent_id = self.firewall()?.agent_id().to_owned();
+    fn run(&self, agent: &str, command: &str, working_dir: &str) -> Result<Value, String> {
         let session_id = self.firewall()?.session_id().to_owned();
         let spec = SandboxSpec {
             contract_version: ContractVersion::CURRENT,
-            agent_id,
+            agent_id: agent.to_owned(),
             session_id,
             command: ["/bin/sh", "-c", command].map(str::to_owned).to_vec(),
             working_dir: working_dir.into(),

@@ -35,15 +35,28 @@ pub(crate) struct Piece {
 pub(crate) struct Unparseable;
 
 enum Token {
-    Word { text: String, substitutions: Vec<String> },
+    Word {
+        text: String,
+        substitutions: Vec<String>,
+    },
     Separator,
-    Redirect,
+    /// `>&` and `<&` can name a descriptor; the others always name a file.
+    Redirect {
+        descriptor: bool,
+    },
 }
 
 pub(crate) fn split_command(source: &str) -> Result<Vec<Piece>, Unparseable> {
     let mut pieces = Vec::new();
     split_into(source, 0, &mut pieces)?;
     if pieces.is_empty() { Err(Unparseable) } else { Ok(pieces) }
+}
+
+/// The same command with every run of blanks as one space. Line breaks stay:
+/// they separate commands.
+pub(crate) fn collapse(source: &str) -> String {
+    let lines = source.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
+    lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 /// Renders an argv array as a command line with the same words.
@@ -56,7 +69,7 @@ fn split_into(source: &str, depth: usize, out: &mut Vec<Piece>) -> Result<(), Un
         return Err(Unparseable);
     }
     let mut words: Vec<String> = Vec::new();
-    let mut redirect = false;
+    let mut redirect = None;
     for token in tokenize(source)? {
         match token {
             Token::Word { text, substitutions } => {
@@ -64,24 +77,23 @@ fn split_into(source: &str, depth: usize, out: &mut Vec<Piece>) -> Result<(), Un
                     push(out, SpanRole::Substitution, &inner, true);
                     split_into(&inner, depth + 1, out)?;
                 }
-                if !redirect {
-                    words.push(text);
-                } else if text != "-" && !text.bytes().all(|b| b.is_ascii_digit()) {
-                    push(out, SpanRole::RedirectFile, &text, true);
+                match redirect.take() {
+                    None => words.push(text),
+                    Some(true) if text == "-" || text.bytes().all(|b| b.is_ascii_digit()) => {}
+                    Some(_) => push(out, SpanRole::RedirectFile, &text, true),
                 }
-                redirect = false;
             }
-            Token::Redirect if redirect => return Err(Unparseable),
-            Token::Redirect => redirect = true,
+            Token::Redirect { .. } if redirect.is_some() => return Err(Unparseable),
+            Token::Redirect { descriptor } => redirect = Some(descriptor),
             Token::Separator => {
                 simple_command(&std::mem::take(&mut words), depth, out)?;
-                if std::mem::take(&mut redirect) {
+                if redirect.is_some() {
                     return Err(Unparseable);
                 }
             }
         }
     }
-    if redirect {
+    if redirect.is_some() {
         return Err(Unparseable);
     }
     simple_command(&words, depth, out)
@@ -193,13 +205,13 @@ impl Lexer<'_> {
         self.tokens.push(Token::Separator);
     }
 
-    fn redirect(&mut self) {
+    fn redirect(&mut self, descriptor: bool) {
         // `2>` redirects descriptor 2; the digits are not a word.
         if self.word.as_ref().is_some_and(|w| w.bytes().all(|b| b.is_ascii_digit())) {
             self.word = None;
         }
         self.finish_word();
-        self.tokens.push(Token::Redirect);
+        self.tokens.push(Token::Redirect { descriptor });
     }
 
     fn run(&mut self) -> Result<(), Unparseable> {
@@ -228,7 +240,7 @@ impl Lexer<'_> {
                 }
                 '&' if self.eat('>') => {
                     self.eat('>');
-                    self.redirect();
+                    self.redirect(false);
                 }
                 '&' => {
                     self.eat('&');
@@ -240,14 +252,24 @@ impl Lexer<'_> {
                     self.substitute(inner);
                 }
                 '<' => {
-                    let _ = self.eat('>') || self.eat('&') || (self.eat('<') && self.eat('<'));
-                    self.redirect();
+                    // shortcut: here-documents are not taken apart, so a command with
+                    // one is held; read their body once agents need them.
+                    if self.eat('<') && !self.eat('<') {
+                        return Err(Unparseable);
+                    }
+                    let _ = self.eat('>');
+                    let descriptor = self.eat('&');
+                    self.redirect(descriptor);
                 }
                 '>' => {
-                    let _ = self.eat('>') || self.eat('&') || self.eat('|');
-                    self.redirect();
+                    let _ = self.eat('>') || self.eat('|');
+                    let descriptor = self.eat('&');
+                    self.redirect(descriptor);
                 }
-                c if c.is_whitespace() => self.finish_word(),
+                // A comment. A quote in it opens nothing.
+                '#' if self.word.is_none() => while self.chars.next_if(|c| *c != '\n').is_some() {},
+                // To a shell, any other white space is part of a word.
+                ' ' | '\t' => self.finish_word(),
                 c => self.add(c),
             }
         }
@@ -429,6 +451,26 @@ mod tests {
         assert_eq!(executables("diff <(id) x"), ["id", "diff"]);
         assert!(critical("echo $HOME").iter().any(|(role, _)| *role == Substitution));
         assert!(!critical("echo '$(id)'").iter().any(|(role, _)| *role == Substitution));
+    }
+
+    #[test]
+    fn nothing_hides_a_command_from_the_shell_that_runs_it() {
+        assert_eq!(executables("ls # '\nrm x\n# '"), ["ls", "rm"]);
+        assert_eq!(executables("ls;# \"\nrm x # \""), ["ls", "rm"]);
+        assert_eq!(executables("ls a#'b' ''#c; rm x"), ["ls", "rm"]);
+        assert_eq!(executables("ls\u{a0}x"), ["ls\u{a0}x"]);
+        assert_eq!(executables("ls\rx"), ["ls\rx"]);
+        assert_eq!(split_command("cat <<1\ncat '\n1\nrm x\n# '"), Err(Unparseable));
+        assert_eq!(split_command("cat <<-EOF\nx\nEOF"), Err(Unparseable));
+        assert_eq!(collapse(" ls   a\n\n rm\tb "), "ls a\nrm b");
+    }
+
+    #[test]
+    fn a_number_is_a_descriptor_only_after_an_ampersand() {
+        assert_eq!(critical("ls > 1")[0], (RedirectFile, "1".into()));
+        assert_eq!(critical("ls &> 1")[0], (RedirectFile, "1".into()));
+        assert_eq!(critical("ls >&1 <&- 2>&1"), [(Executable, "ls".into())]);
+        assert_eq!(critical("ls >&out")[0], (RedirectFile, "out".into()));
     }
 
     #[test]

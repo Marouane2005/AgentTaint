@@ -3,6 +3,7 @@
 
 use crate::canon::{CanonPath, CanonUrl, ParsedUrl, canonical_host, fold, has_public_suffix};
 use crate::canon::{parse_path, parse_url, percent_decode, registrable_domain};
+use crate::shell::collapse;
 use crate::structure::{embedded_destinations, parse_email};
 use agent_os_contracts::{ArgumentKind, SpanId};
 use base64::{Engine, engine::general_purpose};
@@ -296,11 +297,7 @@ impl TrustedSpan {
             .cloned()
             .collect();
         let quoted = ['`', '"', '\''].into_iter().flat_map(|q| text.split(q).skip(1).step_by(2));
-        let commands = quoted
-            .chain(text.lines())
-            .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|c| !c.is_empty())
-            .collect();
+        let commands = quoted.chain(text.lines()).map(collapse).filter(|c| !c.is_empty()).collect();
         Self {
             id,
             raw: text.to_owned(),

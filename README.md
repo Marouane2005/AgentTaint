@@ -89,7 +89,7 @@ agenttaint-gateway workspace --config demo/agenttaint.json --task "…" --listen
 AGENTTAINT_WORKSPACE=/run/user/1000/agent.sock agenttaint-sh -c "cargo test 2>&1"
 ```
 
-- **Commands** run in the sandbox, with nothing but the workspace, the system's programs and what `read_only_paths` and `network` add. Programs have to be in the allowlist or the task. Chained commands, redirections, substitutions and variable assignments are each checked.
+- **Commands** run in the sandbox, with nothing but the workspace, the system's programs and what `read_only_paths` and `network` add. Programs have to be in the allowlist or the task. Chained commands, redirections, substitutions and variable assignments are each checked. A command with a here-document is always held.
 - **Files** are opened only inside `root`, and never through a symbolic link.
 - What a command prints or a file holds counts as untrusted from then on. Answers are text of at most 1 MiB.
 

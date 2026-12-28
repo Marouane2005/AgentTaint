@@ -17,7 +17,10 @@ struct Office {
 
 impl Office {
     fn new() -> Self {
-        let mut setup = Setup::new(Preset::Balanced, vec!["*@corp.example".into()]);
+        Self::in_setup(Setup::new(Preset::Balanced, vec!["*@corp.example".into()]))
+    }
+
+    fn in_setup(mut setup: Setup) -> Self {
         std::fs::create_dir(setup.path("revocations")).unwrap();
         let office = {
             setup.config.capabilities = Some(CapabilityConfig {
@@ -198,6 +201,30 @@ fn an_approval_cannot_replace_a_capability_and_is_not_spent_on_one() {
     assert_eq!(without.decision().reason_code, "capability-missing");
     assert!(matches!(ask(&chain), Outcome::Released(_)), "the approval was lost");
     assert!(matches!(ask(&chain), Outcome::Held { .. }));
+}
+
+/// What the kernel layer refuses is reported under the name in the spec.
+#[test]
+fn a_command_runs_under_the_name_of_the_agent_whose_capability_allowed_it() {
+    use agent_os_gateway::workspace::{Workspace, ask, bind};
+    use std::os::unix::fs::PermissionsExt;
+    let office = Office::in_setup(Setup::with_workspace(Preset::Balanced, vec!["ls".into()]));
+    // Stands in for the sandbox and shows what it was given.
+    let sandbox = office.setup.path("sandbox");
+    std::fs::write(&sandbox, "#!/bin/sh\ncat \"$3\"\n").unwrap();
+    std::fs::set_permissions(&sandbox, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let root = office.setup.workspace();
+    let more = ["--operation", "shell_exec", "--resource", root.to_str().unwrap()];
+    let firewall = office.firewall(&office.grant("billing", None, &more));
+    let firewall = std::sync::Arc::new(std::sync::Mutex::new(firewall));
+    let workspace = Workspace::new(&office.setup.config, firewall, sandbox).unwrap();
+    let socket = office.setup.path("agent.sock");
+    let listener = bind(&socket).unwrap();
+    std::thread::spawn(move || workspace.serve(&listener));
+
+    let done = ask(&socket, &json!({"shell": {"command": "ls"}})).unwrap();
+    let spec: Value = serde_json::from_str(done["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!((&spec["agent_id"], &spec["session_id"]), (&json!("billing"), &json!(SESSION)));
 }
 
 #[test]
