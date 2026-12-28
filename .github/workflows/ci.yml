@@ -137,6 +137,10 @@ jobs:
       - run: rustup toolchain install 1.85.1 --profile minimal && rustup default 1.85.1
       # Fails if a 64 KiB argument takes more than 5 ms at p99.
       - run: cargo bench --locked -p agent-os-taint-engine --bench argument
+      # Fails if a decision takes more than 10 ms at p99 with 64 tenants at work.
+      - run: cargo bench --locked -p agent-os-gateway --bench tenants
+        env:
+          TMPDIR: /dev/shm
 
   dependencies:
     runs-on: ubuntu-latest

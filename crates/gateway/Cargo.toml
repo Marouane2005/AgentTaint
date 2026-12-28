@@ -47,3 +47,7 @@ url.workspace = true
 [dev-dependencies]
 cedar-policy.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "tenants"
+harness = false
