@@ -1,6 +1,6 @@
 # Conformance corpus
 
-Language-neutral cases that every engine and SDK must agree on. `cargo test -p agent-os-gateway --test conformance` runs all of them against the Rust gateway, and `sdks/python/tests/test_conformance.py` does the same from Python, `sdks/typescript/test/conformance.test.ts` from TypeScript.
+Language-neutral cases that every engine and SDK must agree on. `cargo test -p agent-os-gateway --test conformance` runs all of them against the Rust gateway, and `sdks/python/tests/test_conformance.py` does the same from Python, `sdks/typescript/test/conformance.test.ts` from TypeScript, and `sdks/go/conformance_test.go` from Go.
 
 What the installed programs do not offer, such as labels of single pieces or broken components, a harness gets from `cargo run -p agent-os-gateway --example conformance_driver`: one JSON job per line, one answer per line.
 
