@@ -22,7 +22,7 @@ pub use probe::{Support, probe};
 pub use stage::{STAGE_ARGUMENT, stage_main};
 
 use agent_os_contracts::{
-    NetworkPolicy, SandboxBackend, SandboxError, SandboxExit, SandboxId, SandboxSpec, SandboxStatus,
+    SandboxBackend, SandboxError, SandboxExit, SandboxId, SandboxSpec, SandboxStatus,
 };
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -33,9 +33,8 @@ use stage::{Job, Mode};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -95,7 +94,7 @@ impl ProcessSandbox {
 
 impl SandboxBackend for ProcessSandbox {
     fn create(&mut self, spec: &SandboxSpec) -> Result<SandboxId, SandboxError> {
-        check(spec).map_err(|e| SandboxError::Backend(format!("invalid sandbox spec: {e}")))?;
+        spec.validate().map_err(|e| SandboxError::Backend(format!("invalid sandbox spec: {e}")))?;
         self.created += 1;
         let id = format!("process-{}-{}", std::process::id(), self.created);
         let sandbox = Sandbox { spec: spec.clone(), status: SandboxStatus::Created };
@@ -109,7 +108,7 @@ impl SandboxBackend for ProcessSandbox {
             return Err(SandboxError::Backend(format!("sandbox {id} was already constrained")));
         }
         let spec = sandbox.spec.clone();
-        cpus(&spec)?;
+        spec.whole_processors()?;
         launch(&self.helper, &spec, Mode::Check)?;
         self.get(id)?.status = SandboxStatus::Constrained;
         Ok(())
@@ -134,78 +133,12 @@ impl SandboxBackend for ProcessSandbox {
     }
 }
 
-/// Whole processors the program may use. Without a delegated cgroup, only
-/// whole ones can be enforced: by pinning the process tree to that many.
-fn cpus(spec: &SandboxSpec) -> Result<usize, SandboxError> {
-    match spec.limits.cpu_millis_per_second {
-        millis if millis > 0 && millis % 1000 == 0 => Ok((millis / 1000) as usize),
-        millis => Err(SandboxError::Unenforceable(format!(
-            "cpu_millis_per_second = {millis}: only whole processors (multiples of 1000) can be enforced"
-        ))),
-    }
-}
-
-/// Everything that can be judged without touching the host.
-fn check(spec: &SandboxSpec) -> Result<(), String> {
-    let text = |what: &str, value: &str| match value.contains('\0') {
-        true => Err(format!("{what} contains a NUL byte")),
-        false => Ok(()),
-    };
-    if spec.command.first().is_none_or(String::is_empty) {
-        return Err("command is empty".into());
-    }
-    spec.command.iter().try_for_each(|word| text("command", word))?;
-    for (name, value) in &spec.environment {
-        if name.is_empty() || name.contains('=') {
-            return Err(format!("environment variable name {name:?}"));
-        }
-        text("environment", name)?;
-        text("environment", value)?;
-    }
-    for path in spec.read_only_paths.iter().chain(&spec.writable_paths).chain([&spec.working_dir]) {
-        let mut components = path.components();
-        let normal = components.next() == Some(Component::RootDir)
-            && components.all(|c| matches!(c, Component::Normal(_)))
-            && !path.as_os_str().as_encoded_bytes().contains(&0);
-        if !normal {
-            return Err(format!("{} is not an absolute, normalised path", path.display()));
-        }
-    }
-    for path in spec.read_only_paths.iter().chain(&spec.writable_paths) {
-        // Granting `/` grants everything, and the kernel's file systems would
-        // show the host instead of the sandbox.
-        let refused = path == Path::new("/")
-            || ["/proc", "/sys", "/dev"].iter().any(|own| path.starts_with(own));
-        if refused {
-            return Err(format!("{} cannot be granted", path.display()));
-        }
-    }
-    if let Some(path) = spec.read_only_paths.iter().find(|p| spec.writable_paths.contains(p)) {
-        return Err(format!("{} is both read-only and writable", path.display()));
-    }
-    let limits = &spec.limits;
-    if limits.memory_bytes == 0 || limits.max_processes == 0 || limits.wall_clock_ms == 0 {
-        return Err("a limit is zero".into());
-    }
-    proxy_address(spec).map(drop)
-}
-
-fn proxy_address(spec: &SandboxSpec) -> Result<Option<SocketAddr>, String> {
-    match &spec.network {
-        NetworkPolicy::DenyAll => Ok(None),
-        NetworkPolicy::ProxyOnly { address } => match address.parse::<SocketAddr>() {
-            Ok(parsed) if parsed.port() != 0 => Ok(Some(parsed)),
-            _ => Err(format!("proxy address {address:?} is not IP:PORT")),
-        },
-    }
-}
-
 /// Runs both stages and reports how it went.
 fn launch(helper: &Path, spec: &SandboxSpec, mode: Mode) -> Result<Ending, SandboxError> {
     let backend = |what: &str, e: &dyn std::fmt::Display| {
         SandboxError::Backend(format!("cannot {what}: {e}"))
     };
-    let address = proxy_address(spec).map_err(SandboxError::Backend)?;
+    let address = spec.proxy_address().map_err(SandboxError::Backend)?;
     let relay = address
         .map(HostRelay::start)
         .transpose()

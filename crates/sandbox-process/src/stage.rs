@@ -1,9 +1,9 @@
 //! What the helper program does before the sandboxed program starts.
 
 use crate::filesystem::{build_root, restrict_access};
+use crate::probe;
 use crate::proxy::{INNER_THREADS, listen_inside, relay_inside};
 use crate::seccomp::restrict_calls;
-use crate::{cpus, probe, proxy_address};
 use agent_os_contracts::SandboxSpec;
 use nix::sched::{CloneFlags, CpuSet, sched_getaffinity, sched_setaffinity, unshare};
 use nix::sys::prctl::{set_dumpable, set_no_new_privs, set_pdeathsig};
@@ -222,7 +222,7 @@ fn confine(job: &Job) -> Step<()> {
     let spec = &job.spec;
     step("follow stage 1", set_pdeathsig(Signal::SIGKILL))?;
     step("set the host name", nix::unistd::sethostname("sandbox"))?;
-    let proxy_port = proxy_address(spec)?.map(|address| address.port());
+    let proxy_port = spec.proxy_address()?.map(|address| address.port());
     let listener = match proxy_port {
         Some(port) => {
             raise_loopback()?;
@@ -248,7 +248,7 @@ fn confine(job: &Job) -> Step<()> {
 
 fn limit_resources(spec: &SandboxSpec) -> Step<()> {
     let limits = &spec.limits;
-    let wanted = cpus(spec).map_err(|e| e.to_string())?;
+    let wanted = spec.whole_processors().map_err(|e| e.to_string())?;
     let myself = Pid::from_raw(0);
     let available = step("read the processors", sched_getaffinity(myself))?;
     let mut chosen = CpuSet::new();
@@ -258,7 +258,7 @@ fn limit_resources(spec: &SandboxSpec) -> Step<()> {
         .try_for_each(|cpu| step("choose processors", chosen.set(cpu)))?;
     step("limit the processors", sched_setaffinity(myself, &chosen))?;
 
-    let relay = if proxy_address(spec)?.is_some() { u64::from(INNER_THREADS) } else { 0 };
+    let relay = if spec.proxy_address()?.is_some() { u64::from(INNER_THREADS) } else { 0 };
     // Backs up the wall clock for a program that never sleeps.
     let cpu_seconds = (limits.wall_clock_ms.div_ceil(1000) + 1).saturating_mul(wanted as u64);
     for (resource, value) in [
@@ -339,7 +339,7 @@ fn raise_loopback() -> Step<()> {
 /// make a loader or shell run other code.
 fn environment(spec: &SandboxSpec) -> Vec<(String, String)> {
     let mut variables = vec![("PATH".to_owned(), SAFE_PATH.to_owned())];
-    if let Ok(Some(address)) = proxy_address(spec) {
+    if let Ok(Some(address)) = spec.proxy_address() {
         // Inside, the proxy is always on the loopback interface.
         let url = format!("http://127.0.0.1:{}", address.port());
         variables.extend(PROXY_VARIABLES.iter().map(|name| (name.to_string(), url.clone())));

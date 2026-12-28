@@ -20,7 +20,7 @@ mod stage;
 pub use stage::{STAGE_ARGUMENT, stage_main};
 
 use agent_os_contracts::{
-    NetworkPolicy, SandboxBackend, SandboxError, SandboxExit, SandboxId, SandboxSpec, SandboxStatus,
+    SandboxBackend, SandboxError, SandboxExit, SandboxId, SandboxSpec, SandboxStatus,
 };
 use cgroup::Cgroup;
 use nix::errno::Errno;
@@ -137,7 +137,7 @@ impl EbpfSandbox {
                 "root in the sandbox could undo it; choose another user".into(),
             ));
         }
-        let proxy = proxy_address(spec)?;
+        let proxy = spec.proxy_address().map_err(SandboxError::Backend)?;
         let cgroup = Cgroup::create(id, &spec.limits, proxy.is_some())?;
         let programs = Programs::load(
             cgroup.path(),
@@ -304,16 +304,6 @@ impl SandboxBackend for EbpfSandbox {
 
 fn backend(what: &str) -> impl FnOnce(std::io::Error) -> SandboxError {
     move |e| SandboxError::Backend(format!("cannot {what}: {e}"))
-}
-
-fn proxy_address(spec: &SandboxSpec) -> Result<Option<SocketAddr>, SandboxError> {
-    match &spec.network {
-        NetworkPolicy::DenyAll => Ok(None),
-        NetworkPolicy::ProxyOnly { address } => match address.parse::<SocketAddr>() {
-            Ok(parsed) if parsed.port() != 0 => Ok(Some(parsed)),
-            _ => Err(SandboxError::Backend(format!("proxy address {address:?} is not IP:PORT"))),
-        },
-    }
 }
 
 fn describe(spec: &SandboxSpec, raw: Raw) -> Denial {
