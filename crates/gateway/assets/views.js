@@ -166,10 +166,19 @@ function goTo(index) {
   else $("known").replaceChildren(el("p", { class: "note" }, `The recording has everything the agents read. As ${me.role}, you may not see it.`));
 }
 
+// The server replays one thing at a time, so the page asks in turn.
+let replaying = Promise.resolve();
+function inTurn(ask) {
+  const answer = replaying.then(ask);
+  replaying = answer.catch(() => {});
+  return answer;
+}
+
 async function recall(event) {
   const isCurrent = () => $("happened").dataset.shown === `${event.session} ${event.sequence}`;
   try {
-    const moment = await call("/api/moment", { sequence: event.sequence });
+    // By its turn, somebody may have moved on.
+    const moment = await inTurn(() => isCurrent() && call("/api/moment", { sequence: event.sequence }));
     if (isCurrent()) $("known").replaceChildren(...known(moment));
   } catch (error) {
     if (isCurrent()) $("known").replaceChildren(el("p", { class: "note" }, `Not available: ${error.message}.`));
@@ -216,7 +225,7 @@ $("check-all").addEventListener("click", async () => {
   button.disabled = true;
   notice($("check-status"), "CONFIRM", "Making every decision again.");
   try {
-    const report = await call("/api/replay", {});
+    const report = await inTurn(() => call("/api/replay", {}));
     notice($("check-status"), "ALLOW", `${number.format(report.decisions)} decisions and ${number.format(report.events)} events came out the same, byte by byte${report.skipped ? `; ${number.format(report.skipped)} are older than the recording` : ""}.`);
   } catch (error) {
     notice($("check-status"), "BLOCK", `Not reproduced: ${error.message}`);
@@ -348,7 +357,7 @@ $("simulate").addEventListener("click", async () => {
   $("simulate").disabled = true;
   $("changes").replaceChildren(el("p", { class: "note" }, "Making every recorded decision again."));
   try {
-    const report = await call("/api/policy/simulate", { text: $("source").value });
+    const report = await inTurn(() => call("/api/policy/simulate", { text: $("source").value }));
     const many = report.changes.length;
     const share = el("i", {});
     share.style.transform = `scaleX(${report.decisions ? many / report.decisions : 0})`;

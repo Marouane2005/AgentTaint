@@ -227,6 +227,11 @@ try {
   await until(`$("chain").textContent.includes("Signed out")`, "signing out who was removed");
   session = operator;
 
+  // Asking for several replays at once is no error.
+  await run(`location.hash = "replay"`);
+  await until(READY.replay, "the replay");
+  await run(`Promise.all([0, 1, 2].map((sequence) => inTurn(() => call("/api/moment", { sequence }))))`);
+
   // Stopping a session takes two steps.
   await run(`location.hash = "agents"`);
   await until(READY.agents, "the agents");
