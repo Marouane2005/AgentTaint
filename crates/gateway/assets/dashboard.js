@@ -21,6 +21,8 @@ const REASONS = {
   "block-unknown-high-risk": "high risk, origin unknown",
   "block-untrusted-influence": "contains untrusted content",
   "blocked-destination": "destination is on the block list",
+  "agent-depth-limit": "the agent would be too far from the operator",
+  "agent-limit": "no more agents can be started in this session",
   "capability-exhausted": "the budget of its capability is used up",
   "capability-expired": "its capability has expired",
   "capability-invalid": "its capability is not genuine",
@@ -172,10 +174,10 @@ function describe(event) {
       inside: [facts({ Origin: payload.origin, Session: event.session, Size: `${number.format(payload.bytes)} bytes`, "SHA-256": payload.sha256, Id: payload.span_id, Event: event.sequence })],
     };
   }
-  const word = { approval_granted: "Approved", approval_denied: "Denied", approval_consumed: "Used", capability_revoked: "Revoked", log_recovered: "Recovered" }[kind];
-  const type = { approval_granted: "ALLOW", approval_denied: "BLOCK", capability_revoked: "BLOCK" }[kind] ?? "read";
+  const word = { approval_granted: "Approved", approval_denied: "Denied", approval_consumed: "Used", capability_revoked: "Revoked", agent_spawned: "Started", session_stopped: "Stopped", log_recovered: "Recovered" }[kind];
+  const type = { approval_granted: "ALLOW", approval_denied: "BLOCK", capability_revoked: "BLOCK", session_stopped: "BLOCK" }[kind] ?? "read";
   return {
-    type, word, name: { log_recovered: "log", capability_revoked: "capability" }[kind] ?? "approval", gist: event.decision_id ?? payload.capability ?? "",
+    type, word, name: { log_recovered: "log", capability_revoked: "capability", agent_spawned: "agent", session_stopped: "session" }[kind] ?? "approval", gist: event.decision_id ?? payload.agent ?? payload.capability ?? event.session_id,
     reason: payload.approver ? `by ${payload.approver}` : "",
     inside: [facts({ Session: event.session, Decision: event.decision_id, Log: event.log, Event: event.sequence })],
   };

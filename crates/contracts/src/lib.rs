@@ -24,8 +24,8 @@ pub use decision::{Evidence, PolicyDecision, PolicyInput, Verdict};
 pub use digest::{canonical_json, sha256_hex};
 pub use event::{AuditEvent, DecisionRecord, EventKind, GENESIS_HASH};
 pub use provenance::{
-    ArgumentSpan, EvidenceKind, ObservedInput, Provenance, ProvenanceReport, SourceKind, SpanId,
-    SpanRole, SubSpan, TaintLabel, Trust,
+    AgentMessage, ArgumentSpan, EvidenceKind, ObservedInput, Provenance, ProvenanceReport,
+    SourceKind, SpanId, SpanRole, SubSpan, TaintLabel, Trust,
 };
 pub use sandbox::{
     NetworkPolicy, ResourceLimits, SandboxBackend, SandboxError, SandboxExit, SandboxId,

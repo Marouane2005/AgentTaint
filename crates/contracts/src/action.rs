@@ -12,6 +12,8 @@ pub enum OperationKind {
     FileOpen,
     FileWrite,
     IpcSend,
+    /// Starting another agent. The target is its name.
+    AgentSpawn,
 }
 
 /// How damaging a wrongly released action is. Ordered: `Low < Medium < High`.

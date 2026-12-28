@@ -6,31 +6,27 @@
 //! or a file holds is registered before the agent sees it.
 
 use crate::mcp::summary;
-use crate::{Config, Gateway, McpFirewall, Outcome, WorkspaceConfig, explain};
+use crate::{Chain, Config, Gateway, McpFirewall, Outcome, WorkspaceConfig, explain};
 use agent_os_contracts::{
-    ActionRequest, ArgumentKind, ContractVersion, OperationKind, RiskTier, SandboxSpec, SourceKind,
-    Trust, TypedArgument,
+    ActionRequest, ArgumentKind, ContractVersion, OperationKind, PolicyDecision, RiskTier,
+    SandboxSpec, SourceKind, Trust, TypedArgument,
 };
+pub use agent_os_kernel_bus::{ask, bind};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs::{File, Permissions};
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
 
 /// Everything the agent reads stays in memory, so single answers are bounded.
 const MAX_CONTENT: u64 = 1 << 20;
-const MAX_REQUEST: u64 = 4 << 20;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 16;
 /// Exit code of `agenttaint-sandbox` when it did not run the program.
 const NOT_RUN: i32 = 125;
@@ -102,56 +98,33 @@ impl Gateway {
         root: &Path,
         request: &Request,
     ) -> Result<Outcome, String> {
-        let (operation, arguments, risk) = request.action(root)?;
-        let arguments: BTreeMap<_, _> = arguments
-            .into_iter()
-            .map(|(name, kind, value)| {
-                (name.to_owned(), TypedArgument { kind, value: json!(value) })
-            })
-            .collect();
-        let request = ActionRequest {
-            contract_version: ContractVersion::CURRENT,
-            agent_id: agent_id.to_owned(),
-            session_id: session_id.to_owned(),
-            operation,
-            target: "workspace".to_owned(),
-            arguments,
-            declared_lineage: BTreeMap::new(),
-            observed_inputs: Vec::new(),
-        };
+        let (request, risk) = action(agent_id, session_id, root, request)?;
         Ok(self.authorize(request, risk, None))
     }
 }
 
-/// Creates the socket, readable and writable for this user only.
-pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    if UnixStream::connect(path).is_ok() {
-        return Err(io::Error::new(ErrorKind::AddrInUse, "another gateway uses it"));
-    }
-    // A socket that nobody answers was left behind. Anything else is not ours.
-    if path.symlink_metadata().is_ok_and(|found| !found.file_type().is_socket()) {
-        return Err(io::Error::new(ErrorKind::AlreadyExists, "it exists and is no socket"));
-    }
-    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    // Made in a private folder first, so that at no time others can connect.
-    let private = tempfile::Builder::new()
-        .prefix(".agenttaint")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(folder)?;
-    let made = private.path().join("s");
-    let listener = UnixListener::bind(&made)?;
-    std::fs::set_permissions(&made, Permissions::from_mode(0o600))?;
-    std::fs::rename(&made, path)?;
-    Ok(listener)
-}
-
-/// Sends one request to the gateway behind `socket`.
-pub fn ask(socket: &Path, request: &Value) -> io::Result<Value> {
-    let mut stream = UnixStream::connect(socket)?;
-    writeln!(stream, "{request}")?;
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer)?;
-    serde_json::from_str(&answer).map_err(Into::into)
+fn action(
+    agent_id: &str,
+    session_id: &str,
+    root: &Path,
+    request: &Request,
+) -> Result<(ActionRequest, RiskTier), String> {
+    let (operation, arguments, risk) = request.action(root)?;
+    let arguments: BTreeMap<_, _> = arguments
+        .into_iter()
+        .map(|(name, kind, value)| (name.to_owned(), TypedArgument { kind, value: json!(value) }))
+        .collect();
+    let request = ActionRequest {
+        contract_version: ContractVersion::CURRENT,
+        agent_id: agent_id.to_owned(),
+        session_id: session_id.to_owned(),
+        operation,
+        target: "workspace".to_owned(),
+        arguments,
+        declared_lineage: BTreeMap::new(),
+        observed_inputs: Vec::new(),
+    };
+    Ok((request, risk))
 }
 
 pub struct Workspace {
@@ -176,45 +149,32 @@ impl Workspace {
     }
 
     pub fn serve(self, listener: &UnixListener) -> io::Result<()> {
-        let this = Arc::new(self);
-        let open = Arc::new(AtomicUsize::new(0));
-        for stream in listener.incoming() {
-            let stream = stream?;
-            if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                open.fetch_sub(1, Ordering::SeqCst);
-                answer(&stream, &json!({"error": "too many requests at once"}));
-                continue;
-            }
-            let (this, open) = (Arc::clone(&this), Arc::clone(&open));
-            thread::spawn(move || {
-                let reply = read_request(&stream).and_then(|request| this.handle(&request));
-                answer(&stream, &reply.unwrap_or_else(|error| json!({ "error": error })));
-                open.fetch_sub(1, Ordering::SeqCst);
-            });
-        }
-        Ok(())
+        agent_os_kernel_bus::serve(listener, MAX_CONNECTIONS, move |request| {
+            let request = serde_json::from_value(request);
+            self.handle(None, &request.map_err(|e| format!("malformed request: {e}"))?)
+        })
     }
 
     fn firewall(&self) -> Result<MutexGuard<'_, McpFirewall>, String> {
         self.firewall.lock().map_err(|_| "the firewall failed".to_owned())
     }
 
-    fn handle(&self, request: &Request) -> Result<Value, String> {
+    /// Carries out a request if it is allowed: under `chain`, or else under the
+    /// session's own capability.
+    pub(crate) fn handle(&self, chain: Option<Chain>, request: &Request) -> Result<Value, String> {
         let outcome = {
             let mut firewall = self.firewall()?;
             let (agent, session) =
                 (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
-            firewall.gateway().authorize_workspace(&agent, &session, &self.config.root, request)?
+            let (request, risk) = action(&agent, &session, &self.config.root, request)?;
+            match chain {
+                Some(chain) => firewall.gateway().authorize_under(chain, request, risk, None),
+                None => firewall.gateway().authorize(request, risk, None),
+            }
         };
         let permit = match outcome {
             Outcome::Released(permit) => permit,
-            refused => {
-                let mut told = summary(refused.decision());
-                if let Some(told) = told.as_object_mut() {
-                    told.insert("explanation".into(), explain(refused.decision()).into());
-                }
-                return Ok(json!({ "refused": told }));
-            }
+            refused => return Ok(refusal(refused.decision())),
         };
         // Carried out from the permit, not from what the agent wrote.
         let argument = |name: &str| {
@@ -320,20 +280,13 @@ impl Workspace {
     }
 }
 
-fn read_request(stream: &UnixStream) -> Result<Request, String> {
-    let mut line = String::new();
-    stream.set_read_timeout(Some(REQUEST_TIMEOUT)).map_err(|e| e.to_string())?;
-    BufReader::new(stream.take(MAX_REQUEST)).read_line(&mut line).map_err(|e| e.to_string())?;
-    match line.ends_with('\n') {
-        true => serde_json::from_str(&line).map_err(|e| format!("malformed request: {e}")),
-        false => Err("the request is incomplete or too large".to_owned()),
+/// What an agent is told about a refusal.
+pub(crate) fn refusal(decision: &PolicyDecision) -> Value {
+    let mut told = summary(decision);
+    if let Some(told) = told.as_object_mut() {
+        told.insert("explanation".into(), explain(decision).into());
     }
-}
-
-/// A client that went away does not need its answer.
-fn answer(mut stream: &UnixStream, reply: &Value) {
-    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-    let _ = stream.write_all(reply.to_string().as_bytes());
+    json!({ "refused": told })
 }
 
 /// What a program wrote, or `None` if that is too much. The pipe is closed then,

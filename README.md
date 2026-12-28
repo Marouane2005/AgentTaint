@@ -132,6 +132,34 @@ agenttaint-gateway proxy --config demo/agenttaint.json --session s1 --capability
 
 Every action then needs a capability that covers it, and no approval can replace one. A helper agent gets its own with `capability delegate --from lead.json`, never for more than the original, and presents it in `_meta` as `agenttaint/capability`. Its calls are logged under its own name and count against both budgets. `capability revoke` takes a capability back, with all that came from it. The [crate's README](crates/capabilities/README.md) lists what a resource can be.
 
+### Several agents
+
+Agents that work together share one session, and each shows its own capability:
+
+```sh
+# in demo/agenttaint.json, next to "capabilities":
+#   "agents": {"issuer_key": "issuer.key", "limits": {"max_agents": 32, "max_depth": 4}}
+
+agenttaint-gateway capability issue --key demo/issuer.key --agent lead --session s1 \
+  --operation agent_spawn --operation ipc_send --resource lead --resource "lead/*" --children 5 > lead.json
+agenttaint-gateway agents --config demo/agenttaint.json --session s1 --task "…" --listen /run/user/1000/agents.sock
+```
+
+Over the socket an agent starts others, sends and receives messages, and uses the workspace. The `Agent` class of the SDKs does all of it. For `agenttaint-sh`, name the file with the capability in `AGENTTAINT_CAPABILITY`.
+
+- **Starting an agent** gives it a capability taken from the starter's, never for more. It is called `lead/<name>`. Without `issuer_key`, only the operator can start agents.
+- **Messages** arrive with their origin: which untrusted content influenced them, if that is known. The text counts as untrusted either way, for every agent of the session.
+- **Limits** end agents that start agents. `limits` can set `max_agents` (32) in a session, `max_depth` (4), `max_concurrent` (8) requests at once, and `weights`, which give an agent more turns than others.
+- **Loops** wait for a person: exactly the same action more than `max_repeats` (10) times within `repeat_window_ms` (a minute) is held until it is approved.
+
+To end a session for good, whatever its agents are doing:
+
+```sh
+agenttaint-gateway stop --config demo/agenttaint.json --key demo/approver.key --approver dana s1
+```
+
+`proxy` and `serve-mcp` take `--agents SOCKET`, so that tool calls and agents share one session.
+
 ### Dashboard
 
 ```sh
@@ -164,6 +192,7 @@ URLs, paths, recipients and commands are logged in full because an approver has 
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
 | `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment` and `network`. |
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
+| `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `default_risk` | For tools not listed. `high` by default. |
 | `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 
@@ -180,8 +209,10 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |
 | [`capabilities`](crates/capabilities) | Issues, delegates, revokes and checks capability tokens and their budgets. |
+| [`scheduler`](crates/scheduler) | Bounds the number of agents, notices loops and shares out turns. |
+| [`kernel-bus`](crates/kernel-bus) | The Unix socket and the mailboxes between agents. |
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
-| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, dashboard, `agenttaint-gateway`. |
+| [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, `agenttaint-gateway`. |
 
 [`conformance/`](conformance) holds the language-neutral test cases. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
 
@@ -208,7 +239,6 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 
 - release packages and container images, for the programs and the SDKs
 - parser fuzzing in CI
-- scheduling and messages between agents
 
 ## License
 

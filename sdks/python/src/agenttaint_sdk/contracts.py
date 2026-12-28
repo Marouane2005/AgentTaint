@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, ClassVar, TypeVar, Union
 
-CONTRACT_VERSION = "1.2"
+CONTRACT_VERSION = "1.3"
 
 # Unsigned numbers as wide as in the Rust types.
 U8 = Annotated[int, 2**8]
@@ -174,6 +174,7 @@ class OperationKind(str, Enum):
     FILE_OPEN = "file_open"
     FILE_WRITE = "file_write"
     IPC_SEND = "ipc_send"
+    AGENT_SPAWN = "agent_spawn"
 
 
 class ArgumentKind(str, Enum):
@@ -246,6 +247,8 @@ class EventKind(str, Enum):
     APPROVAL_GRANTED = "approval_granted"
     APPROVAL_DENIED = "approval_denied"
     CAPABILITY_REVOKED = "capability_revoked"
+    AGENT_SPAWNED = "agent_spawned"
+    SESSION_STOPPED = "session_stopped"
     LOG_RECOVERED = "log_recovered"
 
 
@@ -283,6 +286,24 @@ class ObservedInput(Contract):
     trust: Trust
     origin: str
     content: str
+    contract_version: str = CONTRACT_VERSION
+
+
+@dataclass(frozen=True)
+class AgentMessage(Contract):
+    """What another agent sent. The text is untrusted either way; ``tainted``
+    says that untrusted content is known to have influenced it."""
+
+    _closed = True
+
+    session_id: str
+    sender: str
+    recipient: str
+    text: str
+    span_id: str
+    label: TaintLabel
+    tainted: bool
+    source_span_ids: frozenset[str]
     contract_version: str = CONTRACT_VERSION
 
 

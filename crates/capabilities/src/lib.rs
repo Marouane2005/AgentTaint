@@ -138,11 +138,13 @@ fn check_chain<'a>(
 }
 
 /// What an action acts on, in the form that scopes are written in: the tool
-/// name, the address, the file, or the folder a command runs in.
+/// name, the agent, the address, the file, or the folder a command runs in.
 pub fn resource(request: &ActionRequest) -> Option<String> {
     let argument = |name: &str| request.arguments.get(name)?.value.as_str();
     match request.operation {
-        OperationKind::McpTool | OperationKind::IpcSend => Some(request.target.clone()),
+        OperationKind::McpTool | OperationKind::IpcSend | OperationKind::AgentSpawn => {
+            Some(request.target.clone())
+        }
         OperationKind::HttpRequest => {
             let url = Url::parse(argument("url")?).ok()?;
             let path = url.path().to_ascii_lowercase();
@@ -177,15 +179,9 @@ impl CapabilityLedger {
         request: &ActionRequest,
         now_ms: u64,
     ) -> Result<(), CapabilityError> {
-        let claims = check_chain(chain, &self.issuer)?;
-        if claims.session_id != request.session_id || claims.subject_agent != request.agent_id {
+        let claims = self.authenticate(chain, &request.session_id, now_ms)?;
+        if claims.subject_agent != request.agent_id {
             return Err(CapabilityError::WrongHolder);
-        }
-        if chain.iter().any(|token| self.revoked.contains(&token.claims.revocation_id)) {
-            return Err(CapabilityError::Revoked);
-        }
-        if now_ms >= claims.expires_at_ms {
-            return Err(CapabilityError::Expired);
         }
         // An exact scope: what the action names must be covered as it stands.
         let granted = resource(request).filter(|r| !r.ends_with('*')).is_some_and(|resource| {
@@ -202,6 +198,32 @@ impl CapabilityLedger {
                 return Err(CapabilityError::Exhausted);
             }
         }
+        self.check_children(chain)
+    }
+
+    /// The claims of whoever presents `chain`, if it is in force in `session`.
+    /// Says nothing about what they may do.
+    pub fn authenticate<'a>(
+        &self,
+        chain: &'a [CapabilityToken],
+        session: &str,
+        now_ms: u64,
+    ) -> Result<&'a CapabilityClaims, CapabilityError> {
+        let claims = check_chain(chain, &self.issuer)?;
+        if claims.session_id != session {
+            return Err(CapabilityError::WrongHolder);
+        }
+        if chain.iter().any(|token| self.revoked.contains(&token.claims.revocation_id)) {
+            return Err(CapabilityError::Revoked);
+        }
+        if now_ms >= claims.expires_at_ms {
+            return Err(CapabilityError::Expired);
+        }
+        Ok(claims)
+    }
+
+    /// Checks that no link of `chain` has more children than it may.
+    pub fn check_children(&self, chain: &[CapabilityToken]) -> Result<(), CapabilityError> {
         for (parent, child) in chain.iter().zip(chain.iter().skip(1)) {
             let known = self.children.get(&parent.claims.revocation_id);
             let is_new = !known.is_some_and(|k| k.contains(&child.claims.revocation_id));
@@ -213,6 +235,11 @@ impl CapabilityLedger {
         Ok(())
     }
 
+    /// Counts `child` as delegated from `parent`, before it was ever used.
+    pub fn record_child(&mut self, parent: &str, child: &str) {
+        self.children.entry(parent.to_owned()).or_default().insert(child.to_owned());
+    }
+
     /// Counts one released action against every capability in `ids`, which are
     /// the ids of a chain.
     pub fn record(&mut self, ids: &[String]) {
@@ -220,7 +247,7 @@ impl CapabilityLedger {
             *self.calls.entry(id.clone()).or_default() += 1;
         }
         for (parent, child) in ids.iter().zip(ids.iter().skip(1)) {
-            self.children.entry(parent.clone()).or_default().insert(child.clone());
+            self.record_child(parent, child);
         }
     }
 

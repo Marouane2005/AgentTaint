@@ -4,7 +4,9 @@ import { once } from "node:events";
 import { connect } from "node:net";
 import { text as readAll } from "node:stream/consumers";
 import {
+  type AgentMessage,
   ContractError,
+  type OperationKind,
   type PolicyDecision,
   type SourceKind,
   type Trust,
@@ -367,9 +369,27 @@ export function workspace(
   socketPath: string,
   options: SessionOptions = {},
 ): Promise<Listener> {
+  return onSocket("workspace", config, socketPath, options);
+}
+
+/** Serves several agents that share a session, each as an `Agent`. */
+export function agents(
+  config: string,
+  socketPath: string,
+  options: Omit<SessionOptions, "capability"> = {},
+): Promise<Listener> {
+  return onSocket("agents", config, socketPath, options);
+}
+
+function onSocket(
+  command: string,
+  config: string,
+  socketPath: string,
+  options: SessionOptions,
+): Promise<Listener> {
   const session = sessionArguments(config, options);
   const ready = new RegExp(socketPath.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
-  return Listener.start(["workspace", ...session, `--listen=${socketPath}`], ready);
+  return Listener.start([command, ...session, `--listen=${socketPath}`], ready);
 }
 
 export interface Finished {
@@ -385,16 +405,16 @@ export interface Finished {
  * `GatewayError` if it cannot be done.
  */
 export class Workspace {
-  readonly #path: string;
+  protected readonly path: string;
 
   constructor(socketPath: string) {
-    this.#path = socketPath;
+    this.path = socketPath;
   }
 
   /** Runs a shell command in the sandbox. */
   async run(command: string, options: { workingDir?: string } = {}): Promise<Finished> {
     const request = { shell: { command, working_dir: options.workingDir ?? "" } };
-    const answer = await this.#ask(request, "exit");
+    const answer = await this.ask(request, "exit");
     return {
       exitCode: Number(answer["exit"]),
       stdout: String(answer["stdout"]),
@@ -404,22 +424,22 @@ export class Workspace {
 
   /** The text of a file. */
   async read(path: string): Promise<string> {
-    return String((await this.#ask({ read: { path } }, "content"))["content"]);
+    return String((await this.ask({ read: { path } }, "content"))["content"]);
   }
 
   /** Creates or replaces a file. */
   async write(path: string, content: string): Promise<void> {
-    await this.#ask({ write: { path, content } }, "written");
+    await this.ask({ write: { path, content } }, "written");
   }
 
-  async #ask(request: Json, expected: string): Promise<Json> {
-    const connection = connect(this.#path);
+  protected async ask(request: Json, expected: string): Promise<Json> {
+    const connection = connect(this.path);
     let received: string;
     try {
       connection.write(`${JSON.stringify(request)}\n`);
       received = await readAll(connection);
     } catch (error) {
-      throw new GatewayError(`the workspace does not answer: ${error}`);
+      throw new GatewayError(`the gateway does not answer: ${error}`);
     } finally {
       connection.destroy();
     }
@@ -428,5 +448,54 @@ export class Workspace {
     const decision = asObject(answer["refused"]);
     if (decision) throw withVerdict(String(decision["explanation"]), decision);
     throw new GatewayError(String(answer["error"] ?? received));
+  }
+}
+
+export interface Grant {
+  operations: readonly OperationKind[];
+  resources: readonly string[];
+  calls: number;
+  /** How many agents it may start itself. */
+  children?: number;
+  /** An hour if left out. */
+  minutes?: number;
+}
+
+/**
+ * One of several agents that share a session, told apart by capability. Its
+ * files and commands are those of the workspace, if there is one.
+ */
+export class Agent extends Workspace {
+  /** Who holds it can act as this agent. */
+  readonly capability: unknown;
+
+  constructor(socketPath: string, capability: unknown) {
+    super(socketPath);
+    this.capability = capability;
+  }
+
+  /**
+   * Starts an agent that may do part of what this one may. It is called
+   * `<this agent>/<name>`. Give its program the `capability`.
+   */
+  async spawn(name: string, grant: Grant): Promise<Agent> {
+    const { children = 0, minutes = 60, ...rest } = grant;
+    const spawn = { name, children, minutes, ...rest };
+    return new Agent(this.path, (await this.ask({ spawn }, "capability"))["capability"]);
+  }
+
+  /** Leaves a message for another agent, or for this one. */
+  async send(recipient: string, message: string): Promise<void> {
+    await this.ask({ send: { to: recipient, message } }, "sent");
+  }
+
+  /** The oldest unread message. Waits up to `waitMs`, at most 30 seconds. */
+  async receive(waitMs = 0): Promise<AgentMessage | undefined> {
+    const { message } = await this.ask({ receive: { wait_ms: waitMs } }, "message");
+    return message === null ? undefined : readContract("AgentMessage", message);
+  }
+
+  protected override ask(request: Json, expected: string): Promise<Json> {
+    return super.ask({ ...request, capability: this.capability }, expected);
   }
 }

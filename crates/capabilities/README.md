@@ -12,6 +12,7 @@ Usage and revocations are rebuilt from the audit log, so a restart gives back ne
 | `http_request` | Address in normal form, such as `https://api.example/v1/*`. Addresses with encoded slashes or dots in the path are never covered. |
 | `file_open`, `file_write` | Absolute path |
 | `shell_exec` | Absolute path of the working folder |
+| `ipc_send`, `agent_spawn` | Name of the other agent, such as `lead/helper` or `lead/*` |
 
 Write prefixes with their final `/`: `https://api.example*` also covers `https://api.example.evil.example`.
 

@@ -6,6 +6,7 @@ use agent_os_contracts::{
     CapabilityBudget, CapabilityClaims, ContractVersion, OperationKind, ResourceScope, SourceKind,
     Trust,
 };
+use agent_os_gateway::agents::Agents;
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::egress::Egress;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
@@ -84,6 +85,16 @@ enum Command {
         #[arg(long)]
         listen: PathBuf,
     },
+    /// Serve several agents that share a session. Over the socket they start
+    /// others, send each other messages and use the workspace, each with its
+    /// own capability.
+    Agents {
+        #[command(flatten)]
+        session: Session,
+        /// Unix socket to create.
+        #[arg(long)]
+        listen: PathBuf,
+    },
     /// Decide messages read from stdin, one JSON object per line, and print
     /// where each would go. Lines with "result" or "error" are server
     /// responses, {"http": {...}} is an HTTP request, {"redirect": {...}} an
@@ -116,6 +127,18 @@ enum Command {
         yes: bool,
         #[arg(long, conflicts_with = "yes")]
         deny: bool,
+    },
+    /// End a session for good. Whatever its agents still ask for is refused.
+    Stop {
+        #[arg(long)]
+        config: PathBuf,
+        session: String,
+        /// The approver's private key.
+        #[arg(long)]
+        key: PathBuf,
+        /// Recorded in the approver's log.
+        #[arg(long)]
+        approver: String,
     },
     /// Serve a local web page with live decisions, held actions to approve or
     /// deny, and where arguments came from. Prints the address to open.
@@ -211,11 +234,11 @@ struct Grant {
     /// The session it is for.
     #[arg(long)]
     session: String,
-    /// `mcp_tool`, `http_request`, `shell_exec`, `file_open` or `file_write`.
-    /// Can be repeated.
+    /// `mcp_tool`, `http_request`, `shell_exec`, `file_open`, `file_write`,
+    /// `ipc_send` or `agent_spawn`. Can be repeated.
     #[arg(long = "operation", required = true, value_parser = operation)]
     operations: Vec<OperationKind>,
-    /// Tool, address, file or folder; everything that starts with it if it ends
+    /// Tool, agent, address, file or folder; everything that starts with it if it ends
     /// in `*`. Can be repeated.
     #[arg(long = "resource", required = true)]
     resources: Vec<String>,
@@ -244,6 +267,9 @@ struct Beside {
     /// socket.
     #[arg(long)]
     workspace: Option<PathBuf>,
+    /// Also serve other agents of the session, through this Unix socket.
+    #[arg(long)]
+    agents: Option<PathBuf>,
 }
 
 impl Beside {
@@ -253,6 +279,9 @@ impl Beside {
         }
         if let Some(listen) = &self.workspace {
             std::thread::spawn(start_workspace(session, listen, firewall)?);
+        }
+        if let Some(listen) = &self.agents {
+            std::thread::spawn(start_agents(session, listen, firewall)?);
         }
         Ok(())
     }
@@ -293,6 +322,13 @@ fn main() -> ExitCode {
                 start_workspace(&session, &listen, &Arc::new(Mutex::new(firewall)))
             })
             .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
+        Command::Agents { session, listen } => session
+            .open()
+            .and_then(|firewall| start_agents(&session, &listen, &Arc::new(Mutex::new(firewall))))
+            .and_then(|serve| serve().map(|()| ExitCode::SUCCESS)),
+        Command::Stop { config, session, key, approver } => {
+            stop(&config, &session, &key, &approver)
+        }
         Command::Evaluate { session } => evaluate(&session),
         Command::Approve {
             config,
@@ -537,6 +573,20 @@ fn start_workspace(
     Ok(move || Ok(workspace.serve(&listener)?))
 }
 
+/// [`start_egress`] for the agents of the session.
+fn start_agents(
+    session: &Session,
+    listen: &Path,
+    firewall: &Arc<Mutex<McpFirewall>>,
+) -> Result<impl FnOnce() -> Result<(), Failure> + Send + use<>, Failure> {
+    let sandbox = std::env::current_exe()?.with_file_name("agenttaint-sandbox");
+    let config = Config::load(&session.config)?;
+    let agents = Agents::new(&config, Arc::clone(firewall), sandbox)?;
+    let listener = workspace::bind(listen).map_err(|e| format!("{}: {e}", listen.display()))?;
+    eprintln!("Agents on {}", listen.display());
+    Ok(move || Ok(agents.serve(&listener)?))
+}
+
 fn serve_mcp(
     session: &Session,
     listen: SocketAddr,
@@ -623,6 +673,14 @@ fn approver_for(
 ) -> Result<Approver, Failure> {
     let log_key = read_verifying_key(log_public_key)?;
     Ok(Approver::new(&Config::load(config)?, read_signing_key(key)?, log_key, name))
+}
+
+fn stop(config: &Path, session: &str, key: &Path, name: &str) -> Result<ExitCode, Failure> {
+    let key = read_signing_key(key)?;
+    let log_key = key.verifying_key();
+    // Only the approver's own log is used here.
+    Approver::new(&Config::load(config)?, key, log_key, name).stop(session)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn approve(

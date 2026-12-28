@@ -16,6 +16,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("audit-log", &["contracts"]),
     ("capabilities", &["contracts"]),
     ("graphql-inspect", &[]),
+    ("scheduler", &[]),
+    ("kernel-bus", &["contracts"]),
     (
         "gateway",
         &[
@@ -25,6 +27,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "audit-log",
             "capabilities",
             "graphql-inspect",
+            "scheduler",
+            "kernel-bus",
         ],
     ),
 ];

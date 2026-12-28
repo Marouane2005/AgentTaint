@@ -80,6 +80,21 @@ await files.write("notes.md", "All tests pass.");
 console.log((await files.run("cargo test")).stdout);
 ```
 
+## Several agents
+
+With `agents` in the configuration, agents of one session start others and send each other messages:
+
+```ts
+await agents("gateway/agenttaint.json", "/run/user/1000/agents.sock", { task, session: "s1" });
+
+const lead = new Agent("/run/user/1000/agents.sock", JSON.parse(readFileSync("lead.json", "utf8")));
+const helper = await lead.spawn("helper", { operations: ["ipc_send"], resources: ["lead"], calls: 20 });
+await helper.send("lead", "The build passes.");
+const message = await lead.receive(5000); // message.sender, message.text, message.tainted
+```
+
+Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well.
+
 ## Approvals
 
 A held call throws `Refused` with `isHeld` set. A person answers, and the agent repeats exactly the same call:
@@ -90,7 +105,7 @@ console.log(await approver.describe(refused.decisionId));
 await approver.approve(refused.decisionId); // or approver.deny(...)
 ```
 
-An approval works once, for one action, until it expires. Use `Approver` in the program the person uses, not in the agent: whoever can read the key can approve anything.
+`approver.stop(session)` ends a session for good. An approval works once, for one action, until it expires. Use `Approver` in the program the person uses, not in the agent: whoever can read the key can approve anything.
 
 ## Capabilities
 

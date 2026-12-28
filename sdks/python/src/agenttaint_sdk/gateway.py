@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .contracts import PolicyDecision, SourceKind, Trust, Verdict
+from .contracts import AgentMessage, PolicyDecision, SourceKind, Trust, Verdict
 from .programs import GATEWAY, find_program
 
 
@@ -375,6 +375,15 @@ def workspace(
     return Listener(["workspace", *arguments], re.escape(path))
 
 
+def agents(
+    config: Any, socket_path: Any, *, task: str | None = None, session: str | None = None
+) -> Listener:
+    """Serves several agents that share a session, each as an :class:`Agent`."""
+    path = os.fspath(socket_path)
+    arguments = [*_session_arguments(config, task, session, None), f"--listen={path}"]
+    return Listener(["agents", *arguments], re.escape(path))
+
+
 class Workspace:
     """Commands and files in the workspace of a gateway, from the agent's side.
 
@@ -408,13 +417,61 @@ class Workspace:
                 with connection.makefile("rb") as stream:
                     answer = json.loads(stream.read())
             except (OSError, ValueError) as error:
-                raise GatewayError(f"the workspace does not answer: {error}") from error
+                raise GatewayError(f"the gateway does not answer: {error}") from error
         if expected in answer:
             return dict(answer)
         if refused := answer.get("refused"):
             verdict = Verdict(refused["verdict"])
             raise Refused(refused["explanation"], verdict, refused["reason"], refused["id"])
         raise GatewayError(str(answer.get("error", answer)))
+
+
+class Agent(Workspace):
+    """One of several agents that share a session, told apart by capability.
+
+    Its files and commands are those of the workspace, if there is one.
+    """
+
+    def __init__(self, socket_path: Any, capability: list[Any]) -> None:
+        super().__init__(socket_path)
+        #: Who holds it can act as this agent.
+        self.capability = capability
+
+    def spawn(
+        self,
+        name: str,
+        *,
+        operations: list[str],
+        resources: list[str],
+        calls: int,
+        children: int = 0,
+        minutes: int = 60,
+    ) -> Agent:
+        """Starts an agent that may do part of what this one may.
+
+        It is called ``<this agent>/<name>``. Give its program the ``capability``.
+        """
+        new = {
+            "name": name,
+            "operations": operations,
+            "resources": resources,
+            "calls": calls,
+            "children": children,
+            "minutes": minutes,
+        }
+        return Agent(self._path, self._ask({"spawn": new}, "capability")["capability"])
+
+    def send(self, recipient: str, message: str) -> None:
+        """Leaves a message for another agent, or for this one."""
+        self._ask({"send": {"to": recipient, "message": message}}, "sent")
+
+    def receive(self, *, wait: float = 0) -> AgentMessage | None:
+        """The oldest unread message. Waits up to ``wait`` seconds, at most 30."""
+        message = self._ask({"receive": {"wait_ms": int(wait * 1000)}}, "message")["message"]
+        return None if message is None else AgentMessage.from_json(message)
+
+    def _ask(self, request: dict[str, Any], expected: str) -> dict[str, Any]:
+        return super()._ask({**request, "capability": self.capability}, expected)
 
 
 def read_log(path: Any) -> list[dict[str, Any]]:

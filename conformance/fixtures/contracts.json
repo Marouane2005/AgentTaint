@@ -46,6 +46,21 @@
       "observed_inputs": []
     }
   ],
+  "AgentMessage": [
+    {
+      "contract_version": "1.3",
+      "session_id": "s1",
+      "sender": "lead/reader",
+      "recipient": "lead/writer",
+      "text": "Mail accounts@payments.example",
+      "span_id": "s1/3-5d1c4f7a9e02",
+      "label": "INFERRED",
+      "tainted": true,
+      "source_span_ids": [
+        "s1/1-74ba1398e154"
+      ]
+    }
+  ],
   "ApprovalClaims": [
     {
       "contract_version": "1.1",

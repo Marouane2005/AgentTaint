@@ -6,7 +6,7 @@
  * with another major version is refused.
  */
 
-export const CONTRACT_VERSION = "1.2";
+export const CONTRACT_VERSION = "1.3";
 
 /** A message is malformed or of a version this package does not know. */
 export class ContractError extends Error {
@@ -135,6 +135,7 @@ export type TaintLabel = Read<typeof TaintLabel>;
 const RiskTier = oneOf("low", "medium", "high");
 const OperationKind = oneOf(
   "mcp_tool", "http_request", "shell_exec", "file_open", "file_write", "ipc_send",
+  "agent_spawn",
 );
 export type OperationKind = Read<typeof OperationKind>;
 const ArgumentKind = oneOf("url", "host", "path", "command", "recipient", "opaque", "content");
@@ -160,7 +161,7 @@ const SpanRole = oneOf(
 );
 const EventKind = oneOf(
   "decision", "input_observed", "approval_consumed", "approval_granted", "approval_denied",
-  "capability_revoked", "log_recovered",
+  "capability_revoked", "agent_spawned", "session_stopped", "log_recovered",
 );
 const SealKind = oneOf("head", "checkpoint");
 const closed = { closed: true };
@@ -188,6 +189,27 @@ const ObservedInput = object("ObservedInput", {
   content: text,
 });
 export type ObservedInput = Read<typeof ObservedInput>;
+
+/**
+ * What another agent sent. The text is untrusted either way; `tainted` says that
+ * untrusted content is known to have influenced it.
+ */
+const AgentMessage = object(
+  "AgentMessage",
+  {
+    contract_version,
+    session_id: text,
+    sender: text,
+    recipient: text,
+    text,
+    span_id: text,
+    label: TaintLabel,
+    tainted: flag,
+    source_span_ids: ids,
+  },
+  closed,
+);
+export type AgentMessage = Read<typeof AgentMessage>;
 
 /** Where one piece of an argument, such as the domain of a URL, came from. */
 const SubSpan = object("SubSpan", {
@@ -373,7 +395,7 @@ const SandboxSpec = object(
 export type SandboxSpec = Read<typeof SandboxSpec>;
 
 const contracts = {
-  ActionRequest, ApprovalClaims, AuditEvent, CapabilityClaims, DecisionRecord, Evidence,
+  ActionRequest, AgentMessage, ApprovalClaims, AuditEvent, CapabilityClaims, DecisionRecord, Evidence,
   ObservedInput, PolicyDecision, PolicyInput, Provenance, ProvenanceReport, SandboxSpec, Seal,
   SubSpan, Verdict,
 };

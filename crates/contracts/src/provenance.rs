@@ -74,6 +74,25 @@ pub struct ObservedInput {
     pub content: String,
 }
 
+/// A message from one agent to another, as the recipient gets it. The text is
+/// untrusted whatever the label says: that tells where it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentMessage {
+    pub contract_version: ContractVersion,
+    pub session_id: String,
+    pub sender: String,
+    pub recipient: String,
+    pub text: String,
+    /// The span the text is registered as.
+    pub span_id: SpanId,
+    pub label: TaintLabel,
+    /// Untrusted content influenced the text.
+    pub tainted: bool,
+    /// The untrusted spans it traces to.
+    pub source_span_ids: BTreeSet<SpanId>,
+}
+
 /// The structural part of an argument a sub-span covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

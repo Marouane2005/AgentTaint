@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 const APPROVAL: &str = "agent-os/approval/v1\n";
 /// Part of the signed text, so a denial cannot be passed off as an approval.
 const DENIAL: &str = "agent-os/denial/v1\n";
+const STOP: &str = "agent-os/stop/v1\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ApprovalError {
@@ -33,6 +34,12 @@ pub fn sign_denial(claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Res
     sign(DENIAL, claims, key)
 }
 
+/// Text that ends a session for good.
+pub fn sign_stop(session_id: &str, key: &SigningKey) -> String {
+    let signature = key.sign(format!("{STOP}{session_id}").as_bytes());
+    URL_SAFE_NO_PAD.encode(signature.to_bytes())
+}
+
 fn sign(domain: &str, claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
     let body = URL_SAFE_NO_PAD.encode(serde_json::to_string(claims)?);
     let signature = key.sign(format!("{domain}{body}").as_bytes());
@@ -49,11 +56,18 @@ pub struct ApprovalLedger {
     spent: HashSet<String>,
     /// Action digest and session.
     denied: HashSet<(String, String)>,
+    stopped: HashSet<String>,
 }
 
 impl ApprovalLedger {
     pub fn new(approver: VerifyingKey) -> Self {
-        Self { approver, held: HashMap::new(), spent: HashSet::new(), denied: HashSet::new() }
+        Self {
+            approver,
+            held: HashMap::new(),
+            spent: HashSet::new(),
+            denied: HashSet::new(),
+            stopped: HashSet::new(),
+        }
     }
 
     /// Replays one verified audit record.
@@ -70,8 +84,12 @@ impl ApprovalLedger {
                     self.record_denial(&claims);
                 }
             }
+            EventKind::SessionStopped => {
+                self.stopped.insert(record.event.session_id.clone());
+            }
             EventKind::ApprovalGranted
             | EventKind::InputObserved
+            | EventKind::AgentSpawned
             | EventKind::CapabilityRevoked
             | EventKind::LogRecovered => {}
         }
@@ -138,6 +156,23 @@ impl ApprovalLedger {
 
     pub fn is_denied(&self, action_digest: &str, session_id: &str) -> bool {
         self.denied.contains(&(action_digest.to_owned(), session_id.to_owned()))
+    }
+
+    /// Ends a session if the approver signed `text`. Nothing continues it.
+    pub fn stop(&mut self, text: &str, session_id: &str) -> bool {
+        let bytes = URL_SAFE_NO_PAD.decode(text.trim()).ok();
+        let signature = bytes.and_then(|bytes| Signature::from_slice(&bytes).ok());
+        let statement = format!("{STOP}{session_id}");
+        let valid = signature
+            .is_some_and(|s| self.approver.verify_strict(statement.as_bytes(), &s).is_ok());
+        if valid {
+            self.stopped.insert(session_id.to_owned());
+        }
+        valid
+    }
+
+    pub fn is_stopped(&self, session_id: &str) -> bool {
+        self.stopped.contains(session_id)
     }
 
     fn record_denial(&mut self, claims: &ApprovalClaims) {

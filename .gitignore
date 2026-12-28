@@ -17,4 +17,5 @@ node_modules/
 *.token
 *.denied
 *.revoked
+*.stopped
 .env

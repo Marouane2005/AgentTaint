@@ -1,7 +1,7 @@
 /** What both test files need. `npm test` builds the programs first. */
 
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -66,6 +66,25 @@ export class Setup {
     };
     this.change({ workspace: { root: "workspace", limits } });
     return this.path("workspace");
+  }
+
+  /** Returns the capability of the agent the operator starts. */
+  addAgents(): Any {
+    const gateway = findProgram("agenttaint-gateway");
+    execFileSync(gateway, ["capability", "init", this.folder], { stdio: "pipe" });
+    mkdirSync(this.path("revoked"));
+    this.change({
+      capabilities: { issuer_public_key: "issuer.pub", revocations_dir: "revoked" },
+      agents: { issuer_key: "issuer.key" },
+    });
+    const operations = ["ipc_send", "agent_spawn", "file_open", "file_write"];
+    const resources = ["lead", "lead/*", `${realpathSync(this.folder)}/workspace/*`];
+    const grant = [
+      ...operations.map((o) => `--operation=${o}`),
+      ...resources.map((r) => `--resource=${r}`),
+      ...["--agent=lead", "--session=s1", "--children=1", `--key=${this.path("issuer.key")}`],
+    ];
+    return JSON.parse(execFileSync(gateway, ["capability", "issue", ...grant], { encoding: "utf8" }));
   }
 
   lastDecision(): Any {

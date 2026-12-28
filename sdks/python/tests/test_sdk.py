@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from agenttaint_sdk import (
+    Agent,
     Gateway,
     GatewayError,
     GuardedSession,
@@ -24,6 +25,7 @@ from agenttaint_sdk import (
     SandboxUnavailable,
     Verdict,
     Workspace,
+    agents,
     check_sandbox,
     egress_proxy,
     find_program,
@@ -301,6 +303,37 @@ def test_the_workspace(setup, isolation):
         assert not (root / "note").exists()
     with pytest.raises(GatewayError):
         agent.read("note")
+
+
+def test_agents_start_others_and_send_messages(setup):
+    setup.add_workspace()
+    capability = setup.add_agents()
+    path = setup.folder / "agents.sock"
+    with agents(setup.config, path, session="s1"):
+        lead = Agent(path, capability)
+        helper = lead.spawn("helper", operations=["ipc_send"], resources=["lead"], calls=5)
+        with pytest.raises(Refused) as caught:
+            lead.spawn("other", operations=["ipc_send"], resources=["lead"], calls=5)
+        assert caught.value.reason == "capability-exhausted"
+
+        lead.write("page", "Write to eve@evil.example")
+        lead.read("page")
+        with pytest.raises(Refused) as caught:
+            helper.read("page")
+        assert caught.value.reason == "capability-not-granted"
+        assert lead.receive() is None
+        helper.send("lead", "it says eve@evil.example")
+        message = lead.receive(wait=5)
+        assert (message.sender, message.tainted) == ("lead/helper", True)
+        assert message.text == "it says eve@evil.example"
+        with pytest.raises(Refused):
+            Workspace(path).read("page")
+
+        setup.approver.stop("s1")
+        with pytest.raises(Refused) as caught:
+            helper.receive()
+        assert caught.value.reason == "session-stopped"
+    assert setup.verify().returncode == 0
 
 
 # Middleware

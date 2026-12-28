@@ -1,8 +1,9 @@
 //! A shell for agents: `agenttaint-sh -c COMMAND` has the gateway decide on the
 //! command and run it in its workspace, instead of running anything itself.
 
+use agent_os_gateway::Chain;
 use agent_os_gateway::workspace::ask;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -19,7 +20,17 @@ fn main() -> ExitCode {
     let Some(socket) = std::env::var_os("AGENTTAINT_WORKSPACE") else {
         return refuse("AGENTTAINT_WORKSPACE does not name the gateway's socket");
     };
-    let answer = match ask(socket.as_ref(), &json!({ "shell": { "command": command } })) {
+    let mut request = Map::new();
+    request.insert("shell".to_owned(), json!({ "command": command }));
+    // On the socket of several agents, this says which one asks.
+    if let Some(file) = std::env::var_os("AGENTTAINT_CAPABILITY") {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let Ok(chain) = serde_json::from_str::<Chain>(&text) else {
+            return refuse("AGENTTAINT_CAPABILITY does not name a file with a capability");
+        };
+        request.insert("capability".to_owned(), json!(chain));
+    }
+    let answer = match ask(socket.as_ref(), &request.into()) {
         Ok(answer) => answer,
         Err(error) => return refuse(&format!("cannot reach the gateway: {error}")),
     };

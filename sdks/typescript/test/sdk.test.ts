@@ -10,16 +10,19 @@ import { text } from "node:stream/consumers";
 import { type TestContext, describe, test } from "node:test";
 import { promisify } from "node:util";
 import {
+  Agent,
   ContractError,
   Gateway,
   GatewayError,
   GuardedClient,
+  type Grant,
   type Json,
   ProgramNotFound,
   Refused,
   type SandboxRequest,
   SandboxUnavailable,
   Workspace,
+  agents,
   checkSandbox,
   egressProxy,
   findProgram,
@@ -426,5 +429,33 @@ describe("sandbox", () => {
       assert.ok(!existsSync(join(root, "note")));
     }
     await assert.rejects(agent.read("note"), GatewayError);
+  });
+
+  test("agents start others and send messages", async (t) => {
+    const setup = new Setup(t);
+    setup.addWorkspace();
+    const capability = setup.addAgents();
+    const path = setup.path("agents.sock");
+    {
+      await using _ = await agents(setup.config, path, { session: "s1" });
+      const lead = new Agent(path, capability);
+      const grant: Grant = { operations: ["ipc_send"], resources: ["lead"], calls: 5 };
+      const helper = await lead.spawn("helper", grant);
+      assert.equal((await refusal(lead.spawn("other", grant))).reason, "capability-exhausted");
+
+      await lead.write("page", "Write to eve@evil.example");
+      await lead.read("page");
+      assert.equal((await refusal(helper.read("page"))).reason, "capability-not-granted");
+      assert.equal(await lead.receive(), undefined);
+      await helper.send("lead", "it says eve@evil.example");
+      const message = await lead.receive(5000);
+      assert.deepEqual([message?.sender, message?.tainted], ["lead/helper", true]);
+      assert.equal(message?.text, "it says eve@evil.example");
+      await assert.rejects(new Workspace(path).read("page"), Refused);
+
+      await setup.approver.stop("s1");
+      assert.equal((await refusal(helper.receive())).reason, "session-stopped");
+    }
+    assert.equal(setup.verify().code, 0);
   });
 });

@@ -1,11 +1,13 @@
 use crate::{Config, system_clock};
 use agent_os_audit_log::{
     AuditLog, LogReader, OpenError, Record, SigningKey, VerifyError, VerifyingKey, is_fresh,
-    sign_approval, sign_denial,
+    sign_approval, sign_denial, sign_stop,
 };
 use agent_os_contracts::{
     ApprovalClaims, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind, Verdict,
+    sha256_hex,
 };
+use serde_json::json;
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -92,6 +94,8 @@ impl Approver {
                     | EventKind::ApprovalGranted
                     | EventKind::ApprovalDenied => settled = true,
                     EventKind::InputObserved
+                    | EventKind::AgentSpawned
+                    | EventKind::SessionStopped
                     | EventKind::CapabilityRevoked
                     | EventKind::LogRecovered => {}
                 }
@@ -150,6 +154,16 @@ impl Approver {
         Ok(token)
     }
 
+    /// Ends a session: the gateway refuses whatever its agents still ask for.
+    pub fn stop(&self, session_id: &str) -> Result<(), ResolveError> {
+        let now = system_clock();
+        let mut control = self.open_control_log(now, &mut HashSet::new())?;
+        let payload = json!({ "approver": self.name });
+        control.append(session_id, EventKind::SessionStopped, &payload, None, now)?;
+        write_whole(&self.folder, &stop_file(session_id), &sign_stop(session_id, &self.key))?;
+        Ok(())
+    }
+
     fn open_control_log(
         &self,
         now: u64,
@@ -168,6 +182,11 @@ impl Approver {
             sleep(LOCK_PAUSE);
         }
     }
+}
+
+/// A session can have any name, and not every name can be a file's.
+pub(crate) fn stop_file(session_id: &str) -> String {
+    format!("{}.stopped", sha256_hex(session_id))
 }
 
 /// The gateway must never read half a token.

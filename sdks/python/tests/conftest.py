@@ -30,11 +30,10 @@ class Setup:
     """A directory as ``agenttaint-gateway init`` creates it."""
 
     def __init__(self, folder: Path) -> None:
-        from agenttaint_sdk import Approver, find_program
+        from agenttaint_sdk import Approver
 
         self.folder = folder / "gateway"
-        gateway = find_program("agenttaint-gateway")
-        subprocess.run([gateway, "init", self.folder], check=True, capture_output=True)
+        subprocess.run([find_gateway(), "init", self.folder], check=True, capture_output=True)
         self.config = self.folder / "agenttaint.json"
         self.log = self.folder / "audit.log"
         self.approver = Approver(
@@ -58,14 +57,36 @@ class Setup:
         self.change(workspace={"root": "workspace", "limits": limits, **settings})
         return root
 
+    def add_agents(self) -> list:
+        """Returns the capability of the agent the operator starts."""
+        gateway = find_gateway()
+        subprocess.run([gateway, "capability", "init", self.folder], check=True)
+        (self.folder / "revoked").mkdir()
+        self.change(
+            capabilities={"issuer_public_key": "issuer.pub", "revocations_dir": "revoked"},
+            agents={"issuer_key": "issuer.key"},
+        )
+        grant = ["--key", self.folder / "issuer.key", "--agent", "lead", "--session", "s1"]
+        for operation in ("ipc_send", "agent_spawn", "file_open", "file_write"):
+            grant += ["--operation", operation]
+        for resource in ("lead", "lead/*", f"{self.folder.resolve()}/workspace/*"):
+            grant += ["--resource", resource]
+        issue = [gateway, "capability", "issue", *grant, "--children", "1"]
+        done = subprocess.run(issue, check=True, capture_output=True)
+        return json.loads(done.stdout)
+
     def verify(self) -> subprocess.CompletedProcess[str]:
         return verify(self.log, self.folder / "log.pub")
 
 
-def verify(log: Path, key: Path) -> subprocess.CompletedProcess[str]:
+def find_gateway() -> str:
     from agenttaint_sdk import find_program
 
-    command = [find_program("agenttaint-gateway"), "verify", "--public-key", key, log]
+    return find_program("agenttaint-gateway")
+
+
+def verify(log: Path, key: Path) -> subprocess.CompletedProcess[str]:
+    command = [find_gateway(), "verify", "--public-key", key, log]
     return subprocess.run(command, capture_output=True, text=True, check=False)
 
 

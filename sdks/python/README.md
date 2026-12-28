@@ -84,6 +84,22 @@ files.write("notes.md", "All tests pass.")
 print(files.run("cargo test").stdout)
 ```
 
+## Several agents
+
+With `agents` in the configuration, agents of one session start others and send each other messages:
+
+```python
+with agents("gateway/agenttaint.json", "/run/user/1000/agents.sock", task=task, session="s1"):
+    ...
+
+lead = Agent("/run/user/1000/agents.sock", json.loads(Path("lead.json").read_text()))
+helper = lead.spawn("helper", operations=["ipc_send"], resources=["lead"], calls=20)
+helper.send("lead", "The build passes.")
+message = lead.receive(wait=5)  # message.sender, message.text, message.tainted
+```
+
+Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well.
+
 ## Approvals
 
 A held call raises `Refused` with `is_held` set. A person answers, and the agent repeats exactly the same call:
@@ -94,7 +110,7 @@ print(approver.describe(refused.decision_id))
 approver.approve(refused.decision_id)  # or approver.deny(...)
 ```
 
-An approval works once, for one action, until it expires. Use `Approver` in the program the person uses, not in the agent: whoever can read the key can approve anything.
+`approver.stop(session)` ends a session for good. An approval works once, for one action, until it expires. Use `Approver` in the program the person uses, not in the agent: whoever can read the key can approve anything.
 
 ## Capabilities
 

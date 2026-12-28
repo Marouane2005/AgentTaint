@@ -1,6 +1,6 @@
 # Threat model
 
-Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. Multi-agent scheduling and the control plane are later phases; their invariants are listed with their current state.
+Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is a later phase; its invariants are listed with their current state.
 
 ## Assets
 
@@ -20,7 +20,7 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | **Prompt injection through content** | Text in pages, emails, documents and tool results | Everything a tool returns is untrusted unless configured otherwise. The agent may believe the text, but a destination or command taken from it is blocked or held. |
 | **Malicious MCP server** | Tool descriptions, results, notifications, requests to the client | All of it is registered as untrusted before the agent sees it. Malformed and unsolicited responses are dropped. |
 | **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is limited only if it runs in the sandbox. |
-| **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Agents in one session are told apart by their capabilities, if configured; what one of them read taints the actions of all. |
+| **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Agents in one session are told apart by their capabilities, if configured; what one of them read taints the actions of all. Messages between them are untrusted and keep their origin. An agent it starts gets part of its own rights. |
 | **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
 | **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs its access token, and a CSRF token for every change. |
 
@@ -68,10 +68,10 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors | `audit-log`: `invariant_07_*` (6); `audit_tamper.json` |
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
-| 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*`; `contracts`: `attenuation_refuses_every_kind_of_escalation` |
-| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. `sandbox-ebpf` repeats the file and network rules in the kernel, for a program that got out. | `sandbox-process`: `invariant_11_*` (6); `sandbox-ebpf`: `invariant_11_*` (2, need root); `gateway`: `invariant_11_*` |
+| 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*` (also for agents that agents start); `contracts`: `attenuation_refuses_every_kind_of_escalation` |
+| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. Agents that share a session reach only what their own capability covers. `sandbox-ebpf` repeats the file and network rules in the kernel, for a program that got out. | `sandbox-process`: `invariant_11_*` (6); `sandbox-ebpf`: `invariant_11_*` (2, need root); `gateway`: `invariant_11_*` |
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. | `policy-engine` and `gateway`: `invariant_12_*` |
-| 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities` and `gateway`: `invariant_13_*` |
+| 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. A session has a limit on agents and on how deep they are nested, and a repeated action is held. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities`, `scheduler` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
 | 15 | **Control-plane accountability** | Approvals and denials are signed and written to the approver's own signed log before they take effect. Configuration changes are not logged, but each decision records the digest of its policy. | `gateway`: `invariant_15_*` |
 | 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
@@ -100,6 +100,13 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - The egress proxy resolves names itself and connects only to the address it checked. Its refusal of an internal address is logged as an observation, because the decision on the name came first. A caller that uses the HTTP check as a library has to check the address on its own.
 - Other programs of the same machine can use the MCP and egress listeners. They get no more than the agent would, but they share its session.
 - After a restart, a session that has already read something cannot continue: its calls are blocked. Start a new session.
+
+**Several agents**
+
+- With `issuer_key` configured, the gateway can issue capabilities. Whoever takes it over can as well.
+- A loop is exactly the same action again. One that changes a little each time ends only at the budget.
+- Stopping a session refuses everything new. A command that already runs goes on until it ends or reaches its time limit.
+- Unread messages are lost when the gateway stops. The log shows that they were sent.
 
 **Sandbox**
 

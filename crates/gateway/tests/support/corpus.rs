@@ -48,6 +48,7 @@ pub fn encode_again(contract: &str, value: Value) -> Result<Value, String> {
     }
     match contract {
         "ActionRequest" => again::<ActionRequest>(value),
+        "AgentMessage" => again::<AgentMessage>(value),
         "ApprovalClaims" => again::<ApprovalClaims>(value),
         "AuditEvent" => again::<AuditEvent>(value),
         "CapabilityClaims" => again::<CapabilityClaims>(value),

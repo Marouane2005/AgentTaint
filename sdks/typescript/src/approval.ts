@@ -10,35 +10,41 @@ import { GATEWAY, findProgram } from "./programs.ts";
  */
 export class Approver {
   readonly #arguments: string[];
+  readonly #logKey: string;
 
   /** `name` is recorded with every answer. */
   constructor(options: { config: string; key: string; logPublicKey: string; name: string }) {
     this.#arguments = [
       `--config=${options.config}`,
       `--key=${options.key}`,
-      `--log-public-key=${options.logPublicKey}`,
       `--approver=${options.name}`,
     ];
+    this.#logKey = `--log-public-key=${options.logPublicKey}`;
   }
 
   /** The action and why it is held, to show before asking. */
   async describe(decisionId: string): Promise<string> {
     // 1 means: shown, and waiting for an answer.
-    return this.#run(decisionId, [], 1);
+    return this.#run("approve", decisionId, [this.#logKey], 1);
   }
 
   /** Lets the exact action through once, if it is repeated in time. */
   async approve(decisionId: string, options: { minutes?: number } = {}): Promise<void> {
-    await this.#run(decisionId, ["--yes", `--minutes=${options.minutes ?? 10}`], 0);
+    await this.#run("approve", decisionId, [this.#logKey, "--yes", `--minutes=${options.minutes ?? 10}`], 0);
   }
 
   /** Refuses the action for the rest of its session. */
   async deny(decisionId: string): Promise<void> {
-    await this.#run(decisionId, ["--deny"], 0);
+    await this.#run("approve", decisionId, [this.#logKey, "--deny"], 0);
   }
 
-  #run(decisionId: string, answer: string[], expected: number): Promise<string> {
-    const args = ["approve", ...this.#arguments, ...answer, "--", decisionId];
+  /** Ends a session for good. Whatever its agents still ask for is refused. */
+  async stop(session: string): Promise<void> {
+    await this.#run("stop", session, [], 0);
+  }
+
+  #run(command: string, subject: string, more: string[], expected: number): Promise<string> {
+    const args = [command, ...this.#arguments, ...more, "--", subject];
     return new Promise((resolve, reject) => {
       const child = execFile(findProgram(GATEWAY), args, (error, _, said) => {
         if (child.exitCode === expected) resolve(said.trim());

@@ -229,7 +229,7 @@ fn invariant_02_every_fault_fails_closed() {
 #[test]
 fn invariant_16_every_contract_keeps_its_form() {
     let samples: BTreeMap<String, Vec<Value>> = fixture("contracts.json");
-    assert_eq!(samples.len(), 11);
+    assert_eq!(samples.len(), 12);
     for (contract, samples) in samples {
         for sample in samples {
             assert_eq!(encode_again(&contract, sample.clone()).unwrap(), sample, "{contract}");

@@ -27,35 +27,37 @@ class Approver:
 
     def describe(self, decision_id: str) -> str:
         """The action and why it is held, to show before asking."""
-        done = self._run(decision_id)
         # 1 means: shown, and waiting for an answer.
-        if done.returncode != 1:
-            raise GatewayError(done.stderr.strip())
-        return done.stderr.strip()
+        return self._approve(decision_id, expected=1)
 
     def approve(self, decision_id: str, *, minutes: int = 10) -> None:
         """Lets the exact action through once, if it is repeated in time."""
-        self._answer(decision_id, "--yes", f"--minutes={minutes}")
+        self._approve(decision_id, "--yes", f"--minutes={minutes}")
 
     def deny(self, decision_id: str) -> None:
         """Refuses the action for the rest of its session."""
-        self._answer(decision_id, "--deny")
+        self._approve(decision_id, "--deny")
 
-    def _answer(self, decision_id: str, *arguments: str) -> None:
-        done = self._run(decision_id, *arguments)
-        if done.returncode != 0:
-            raise GatewayError(done.stderr.strip())
+    def stop(self, session: str) -> None:
+        """Ends a session for good. Whatever its agents still ask for is refused."""
+        self._run("stop", session)
 
-    def _run(self, decision_id: str, *arguments: str) -> subprocess.CompletedProcess[str]:
-        command = [
+    def _approve(self, decision_id: str, *arguments: str, expected: int = 0) -> str:
+        log_key = f"--log-public-key={os.fspath(self.log_public_key)}"
+        return self._run("approve", decision_id, log_key, *arguments, expected=expected)
+
+    def _run(self, command: str, subject: str, *arguments: str, expected: int = 0) -> str:
+        program = [
             find_program(GATEWAY),
-            "approve",
+            command,
             f"--config={os.fspath(self.config)}",
             f"--key={os.fspath(self.key)}",
-            f"--log-public-key={os.fspath(self.log_public_key)}",
             f"--approver={self.name}",
             *arguments,
             "--",
-            decision_id,
+            subject,
         ]
-        return subprocess.run(command, capture_output=True, text=True, check=False)
+        done = subprocess.run(program, capture_output=True, text=True, check=False)
+        if done.returncode != expected:
+            raise GatewayError(done.stderr.strip())
+        return done.stderr.strip()

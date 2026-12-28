@@ -8,6 +8,7 @@ from .approval import Approver
 from .contracts import (
     CONTRACT_VERSION,
     ActionRequest,
+    AgentMessage,
     ApprovalClaims,
     AuditEvent,
     ContractError,
@@ -26,12 +27,14 @@ from .contracts import (
     Verdict,
 )
 from .gateway import (
+    Agent,
     Gateway,
     GatewayError,
     Listener,
     Permitted,
     Refused,
     Workspace,
+    agents,
     egress_proxy,
     mcp_http,
     proxy_command,
@@ -44,6 +47,8 @@ from .sandbox import SandboxUnavailable, check_sandbox, run_sandboxed, sandbox_c
 __all__ = [
     "CONTRACT_VERSION",
     "ActionRequest",
+    "Agent",
+    "AgentMessage",
     "ApprovalClaims",
     "Approver",
     "AuditEvent",
@@ -70,6 +75,7 @@ __all__ = [
     "TypedArgument",
     "Verdict",
     "Workspace",
+    "agents",
     "check_sandbox",
     "egress_proxy",
     "find_program",

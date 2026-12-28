@@ -3,6 +3,7 @@ use agent_os_audit_log::{
 };
 use agent_os_contracts::{ArgumentKind, NetworkPolicy, ResourceLimits, RiskTier, Trust};
 use agent_os_policy_engine::PolicyConfig;
+use agent_os_scheduler::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -20,6 +21,8 @@ pub enum ConfigError {
     Version(u32),
     #[error("{0} is inside the workspace, where commands could change it")]
     Exposed(PathBuf),
+    #[error("agents can only be told apart by their capabilities, and none are configured")]
+    AgentsWithoutCapabilities,
     #[error(transparent)]
     Key(#[from] KeyError),
 }
@@ -74,6 +77,19 @@ impl CapabilityConfig {
     }
 }
 
+/// Lets several agents share a session: they start others, send each other
+/// messages and are kept within bounds. Needs capabilities.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentsConfig {
+    /// The issuer's private key. With it, agents can start others on their own;
+    /// without it, only the operator can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_key: Option<PathBuf>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
 /// Gateway configuration, read from JSON. Unknown keys are errors, and
 /// relative paths are relative to the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +126,8 @@ pub struct Config {
     pub workspace: Option<WorkspaceConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<CapabilityConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<AgentsConfig>,
     #[serde(default = "max_session_bytes")]
     pub max_session_bytes: usize,
     #[serde(default = "decision_timeout_ms")]
@@ -159,6 +177,7 @@ impl Config {
             egress_allow_internal: Vec::new(),
             workspace: None,
             capabilities: None,
+            agents: None,
             max_session_bytes: max_session_bytes(),
             decision_timeout_ms: decision_timeout_ms(),
         }
@@ -191,6 +210,12 @@ impl Config {
                     .map_err(|source| ConfigError::Io { path: file.clone(), source })?;
             }
         }
+        if let Some(agents) = &mut config.agents {
+            if config.capabilities.is_none() {
+                return Err(ConfigError::AgentsWithoutCapabilities);
+            }
+            agents.issuer_key = agents.issuer_key.take().map(|file| base.join(file));
+        }
         if let Some(workspace) = &mut config.workspace {
             let real = |path: &Path| {
                 std::fs::canonicalize(path)
@@ -208,7 +233,9 @@ impl Config {
                 &config.approver_public_key,
                 &config.approvals_dir,
             ];
-            for file in own.into_iter().chain(of_capabilities.map(PathBuf::as_path)) {
+            let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
+            let more = of_capabilities.chain(issuer_key).map(PathBuf::as_path);
+            for file in own.into_iter().chain(more) {
                 let folder = file.parent().filter(|p| !p.as_os_str().is_empty());
                 let folder = real(folder.unwrap_or(Path::new(".")))?;
                 if folder.join(file.file_name().unwrap_or_default()).starts_with(&workspace.root) {

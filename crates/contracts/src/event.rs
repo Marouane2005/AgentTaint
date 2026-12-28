@@ -17,6 +17,10 @@ pub enum EventKind {
     ApprovalDenied,
     /// The issuer took a capability back, and with it all that came from it.
     CapabilityRevoked,
+    /// An agent started another one, which got the capability named here.
+    AgentSpawned,
+    /// The approver ended a session for good.
+    SessionStopped,
     /// Bytes past the signed head were discarded after an interrupted append.
     LogRecovered,
 }
