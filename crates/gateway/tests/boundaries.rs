@@ -18,6 +18,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("policy-backend-wasm", &["contracts", "policy-dsl"]),
     ("audit-log", &["contracts"]),
     ("compliance-export", &["contracts", "audit-log"]),
+    ("log-collector", &["contracts", "audit-log"]),
     ("capabilities", &["contracts"]),
     ("graphql-inspect", &[]),
     ("replay-db", &[]),

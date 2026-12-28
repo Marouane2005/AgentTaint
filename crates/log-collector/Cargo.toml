@@ -1,0 +1,28 @@
+[package]
+name = "agent-os-log-collector"
+description = "Keeps verified copies of the logs of many gateways on another machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "agenttaint-collector"
+path = "src/main.rs"
+
+[dependencies]
+agent-os-audit-log.workspace = true
+clap.workspace = true
+fs4.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+agent-os-contracts.workspace = true
+tempfile.workspace = true

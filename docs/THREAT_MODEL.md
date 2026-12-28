@@ -66,7 +66,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
 | 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
 | 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks, and so does a failed recording. | `gateway`: `invariant_06_*` (3) |
-| 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors. An exported bundle is signed as a whole, and everything in it that is not a log is derived again to verify it. | `audit-log`: `invariant_07_*` (6); `compliance-export`: `invariant_07_*`; `audit_tamper.json` |
+| 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors. The collector keeps copies on another machine that only take a log which continues them. An exported bundle is signed as a whole, and everything in it that is not a log is derived again to verify it. | `audit-log`: `invariant_07_*` (6); `compliance-export` and `log-collector`: `invariant_07_*`; `audit_tamper.json` |
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
 | 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*` (also for agents that agents start); `contracts`: `attenuation_refuses_every_kind_of_escalation` |
@@ -121,7 +121,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 
 - Whoever can read the log signing key can rewrite the log. Run the gateway as a different user from the agent.
 - Whoever obtains a capability can use it in its session. It is not bound to a key of the agent.
-- Restoring an older copy of all three log files is only detected with an anchor kept elsewhere.
+- Restoring an older copy of all three log files is only detected with the collector or an anchor kept elsewhere.
 - The log contains destinations, commands and short excerpts in clear text.
 - A recording for replays contains everything the agent read and wrote. It is not signed. A replay notices a changed request, but not a changed answer that no decision depended on.
 

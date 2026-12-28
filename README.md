@@ -217,9 +217,17 @@ Replays and simulations need `recording`. Everything done on the page is recorde
 agenttaint-verify demo/audit.log --public-key demo/log.pub
 ```
 
-This works offline and needs only the log files and the public key. To detect a rollback of all the log files, keep copies of lines from `audit.log.checkpoints` on another machine and pass each one with `--anchor`.
+This works offline and needs only the log files and the public key. To detect a rollback of all the log files, collect them on another machine as described below, or keep copies of lines from `audit.log.checkpoints` there and pass each one with `--anchor`.
 
 URLs, paths, recipients and commands are logged in full because an approver has to see them. Other text and secrets are logged as digests, except for the short excerpts that serve as evidence. Treat the log as confidential.
+
+### Collect the logs of many gateways
+
+```sh
+agenttaint-collector collect collector.json --every 60
+```
+
+Runs on another machine and keeps a verified copy of each log, fetched over `ssh`. A copy only takes a log that continues it, so a rollback or a rewritten history is noticed even if it was signed with the right key. The [collector's README](crates/log-collector/README.md) has the configuration.
 
 ### Export for an audit or a SIEM
 
@@ -277,6 +285,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`policy-backend-wasm`](crates/policy-backend-wasm) | The same policies as WebAssembly, for programs without the gateway: `agenttaint-policy-wasm`. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
 | [`compliance-export`](crates/compliance-export) | Signed bundles of the logs for auditors and SIEMs, `agenttaint-verify-bundle`. |
+| [`log-collector`](crates/log-collector) | Verified copies of the logs of many gateways: `agenttaint-collector`. |
 | [`replay-db`](crates/replay-db) | Stores what each decision was based on, for a replay. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |

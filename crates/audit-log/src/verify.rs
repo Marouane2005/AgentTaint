@@ -259,6 +259,7 @@ pub fn verify_log(
 /// Follows a log that may still be written to. Everything it hands out was
 /// verified first. Changes to records it already read are only found by a new
 /// reader.
+#[derive(Clone)]
 pub struct LogReader {
     log: PathBuf,
     key: VerifyingKey,
@@ -273,6 +274,11 @@ impl LogReader {
     /// Whether no record was handed out yet.
     pub fn is_unread(&self) -> bool {
         self.position.size == 0
+    }
+
+    /// Bytes of the log up to the signed head, as far as it was read.
+    pub fn sealed_bytes(&self) -> u64 {
+        self.position.bytes
     }
 
     /// Verifies and visits the records added since the last call.
