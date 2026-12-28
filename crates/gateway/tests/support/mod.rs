@@ -1,0 +1,104 @@
+//! Shared by the gateway's integration tests.
+#![allow(dead_code)]
+
+use agent_os_audit_log::{
+    ApprovalLedger, AuditLog, SigningKey, generate_key_pair, read_signing_key, read_verifying_key,
+};
+use agent_os_contracts::*;
+use agent_os_gateway::{Components, Config, Gateway, McpFirewall};
+use agent_os_policy_engine::{CedarPolicyEngine, Preset};
+use agent_os_taint_engine::TaintEngine;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tempfile::TempDir;
+
+pub const SESSION: &str = "s";
+
+/// A directory laid out like `init` does, with its configuration.
+pub struct Setup {
+    pub dir: TempDir,
+    pub config: Config,
+}
+
+impl Setup {
+    pub fn new(preset: Preset, allowlist: Vec<String>) -> Self {
+        let dir = TempDir::new().unwrap();
+        generate_key_pair(dir.path(), "log").unwrap();
+        generate_key_pair(dir.path(), "approver").unwrap();
+        let mut config = Config::starter();
+        std::fs::create_dir(dir.path().join(&config.approvals_dir)).unwrap();
+        config.policy.preset = preset;
+        config.allowlist = allowlist;
+        let path = dir.path().join("agenttaint.json");
+        std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
+        Self { config: Config::load(&path).unwrap(), dir }
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    pub fn approver_key(&self) -> SigningKey {
+        read_signing_key(&self.path("approver.key")).unwrap()
+    }
+
+    pub fn firewall(&self) -> McpFirewall {
+        McpFirewall::open(&self.config, SESSION).unwrap()
+    }
+
+    /// Working components with a clock the test controls.
+    pub fn components(&self, now: &Arc<AtomicU64>) -> Components {
+        let approver = read_verifying_key(&self.path("approver.pub")).unwrap();
+        let key = read_signing_key(&self.path("log.key")).unwrap();
+        let mut approvals = ApprovalLedger::new(approver);
+        let audit =
+            AuditLog::open(&self.config.audit_log, key, 4, 0, |r| approvals.restore(r)).unwrap();
+        let now = Arc::clone(now);
+        Components {
+            taint: Box::new(TaintEngine::new(&self.config.allowlist, 1 << 20).unwrap()),
+            policy: Box::new(CedarPolicyEngine::new(self.config.policy.clone()).unwrap()),
+            audit: Box::new(audit),
+            approvals,
+            clock: Box::new(move || now.load(Ordering::SeqCst)),
+            decision_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+pub fn balanced() -> Setup {
+    Setup::new(Preset::Balanced, Vec::new())
+}
+
+pub fn see_user(gateway: &mut Gateway, text: &str) {
+    gateway
+        .observe(SESSION, SourceKind::UserInstruction, Trust::Trusted, "task", text.into())
+        .unwrap();
+}
+
+pub fn see_tool(gateway: &mut Gateway, text: &str) {
+    gateway
+        .observe(SESSION, SourceKind::ToolResult, Trust::Untrusted, "email.read", text.into())
+        .unwrap();
+}
+
+pub fn call(id: u64, name: &str, arguments: Value) -> String {
+    let params = json!({"name": name, "arguments": arguments});
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}).to_string()
+}
+
+pub fn mail(to: &str) -> ActionRequest {
+    let argument = TypedArgument { kind: ArgumentKind::Recipient, value: json!(to) };
+    ActionRequest {
+        contract_version: ContractVersion::CURRENT,
+        agent_id: "agent".into(),
+        session_id: SESSION.into(),
+        operation: OperationKind::McpTool,
+        target: "email.send".into(),
+        arguments: [("to".to_owned(), argument)].into(),
+        declared_lineage: Default::default(),
+        observed_inputs: Vec::new(),
+    }
+}

@@ -1,0 +1,29 @@
+{
+  "about": "Every case uses an action that is allowed when nothing is broken.",
+  "allowed_action": {"name": "email.read", "arguments": {"message_id": "42"}},
+  "faults": [
+    {"fault": "taint-error", "verdict": "BLOCK", "reason": "fail-closed-taint-unavailable"},
+    {"fault": "taint-panic", "verdict": "BLOCK", "reason": "fail-closed-taint-unavailable"},
+    {"fault": "policy-panic", "verdict": "BLOCK", "reason": "policy-engine-failure"},
+    {"fault": "policy-other-action", "verdict": "BLOCK", "reason": "decision-for-another-action"},
+    {"fault": "slow-decision", "verdict": "BLOCK", "reason": "decision-timeout"},
+    {"fault": "audit-failure", "verdict": "BLOCK", "reason": "audit-unavailable"},
+    {"fault": "lost-provenance", "verdict": "BLOCK", "reason": "fail-closed-taint-unavailable"}
+  ],
+  "unloadable_policies": [
+    "permit (principal",
+    "permit (principal, action, resource);",
+    "@id(\"allow-low\") permit (principal, action, resource);",
+    "@id(\"typo\") permit (principal, action, resource) when { context.teir == \"LOW\" };"
+  ],
+  "refused_messages": [
+    {"name": "not JSON", "message": "{\"jsonrpc\":\"2.0\",", "code": -32700},
+    {"name": "batch", "message": "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"shell.execute\"}}]", "code": -32600},
+    {"name": "wrong protocol version", "message": "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"tools/list\"}", "code": -32600},
+    {"name": "structured id", "message": "{\"jsonrpc\":\"2.0\",\"id\":{\"a\":1},\"method\":\"tools/list\"}", "code": -32600},
+    {"name": "unknown method", "message": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/run\"}", "code": -32601},
+    {"name": "call without a name", "message": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}", "code": -32602},
+    {"name": "arguments that are not an object", "message": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"email.read\",\"arguments\":[1]}}", "code": -32602}
+  ],
+  "refused_contract_versions": ["2.0", "0.9", "1", ""]
+}

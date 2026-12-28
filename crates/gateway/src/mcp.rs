@@ -1,0 +1,336 @@
+use crate::{Config, Gateway, Outcome, Permit, StartError, ToolConfig, explain};
+use agent_os_contracts::{
+    ActionRequest, ContractVersion, OperationKind, PolicyDecision, RiskTier, SourceKind, SpanId,
+    ToolCall, Trust, TypedArgument,
+};
+use agent_os_taint_engine::classify_argument;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+const META_APPROVAL: &str = "agenttaint/approval";
+const META_LINEAGE: &str = "agenttaint/lineage";
+const META_SPAN: &str = "agenttaint/span";
+const META_DECISION: &str = "agenttaint/decision";
+
+/// Client methods that do not act on the outside world. `tools/call` and
+/// `resources/read` go through the decision path; anything else is refused.
+const PASS_THROUGH: &[&str] = &[
+    "completion/complete",
+    "initialize",
+    "logging/setLevel",
+    "ping",
+    "prompts/get",
+    "prompts/list",
+    "resources/list",
+    "resources/templates/list",
+    "tools/list",
+];
+
+/// What to do with a message. Forwarded text is always re-serialised from
+/// what was checked, so the other side cannot read the original differently.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Pass this text on to the other side.
+    Forward(String),
+    /// Send this text back to whoever sent the message.
+    Reply(String),
+    Drop,
+}
+
+/// A request on its way to the server.
+struct InFlight {
+    method: String,
+    /// Tool name for calls, method otherwise.
+    origin: String,
+}
+
+/// Mediates one MCP session. The transport hands it every message, one JSON
+/// text at a time, and does what the returned [`Route`] says.
+pub struct McpFirewall {
+    gateway: Gateway,
+    agent_id: String,
+    session_id: String,
+    tools: BTreeMap<String, ToolConfig>,
+    default_risk: RiskTier,
+    approvals_dir: PathBuf,
+    in_flight: HashMap<String, InFlight>,
+}
+
+impl McpFirewall {
+    pub fn open(config: &Config, session_id: &str) -> Result<Self, StartError> {
+        Ok(Self::new(Gateway::open(config)?, config, session_id))
+    }
+
+    pub fn new(gateway: Gateway, config: &Config, session_id: &str) -> Self {
+        Self {
+            gateway,
+            agent_id: config.agent_id.clone(),
+            session_id: session_id.to_owned(),
+            tools: config.tools.clone(),
+            default_risk: config.default_risk,
+            approvals_dir: config.approvals_dir.clone(),
+            in_flight: HashMap::new(),
+        }
+    }
+
+    pub fn gateway(&mut self) -> &mut Gateway {
+        &mut self.gateway
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Handles a message from the agent's side.
+    pub fn from_client(&mut self, text: &str) -> Route {
+        let Ok(message) = serde_json::from_str::<Value>(text) else {
+            return Route::Reply(error(&Value::Null, -32700, "message is not valid JSON"));
+        };
+        let id = message.get("id").cloned();
+        let reply_to = id.clone().unwrap_or_default();
+        // Batches are not part of current MCP and would hide calls in arrays.
+        if !message.is_object() || message.get("jsonrpc") != Some(&json!("2.0")) {
+            return Route::Reply(error(&reply_to, -32600, "not a JSON-RPC 2.0 message"));
+        }
+        let Some(method) = message.get("method") else {
+            // The agent's answer to a request the server made.
+            return Route::Forward(message.to_string());
+        };
+        let method = method.as_str().unwrap_or_default().to_owned();
+        if id.is_none() {
+            // A call without an id could not be answered or traced.
+            return match method.starts_with("notifications/") {
+                true => Route::Forward(message.to_string()),
+                false => Route::Drop,
+            };
+        }
+        if !(reply_to.is_string() || reply_to.is_number())
+            || self.in_flight.contains_key(&reply_to.to_string())
+        {
+            return Route::Reply(error(&reply_to, -32600, "request id is invalid or in use"));
+        }
+        let params = message.get("params").cloned().unwrap_or_default();
+        let (origin, forward) = match method.as_str() {
+            "tools/call" => match serde_json::from_value::<ToolCall>(params.clone()) {
+                Ok(call) => {
+                    let origin = call.name.clone();
+                    match self.decide(call, params.get("_meta")) {
+                        Ok(permit) => (origin, call_message(&reply_to, &permit, &params)),
+                        Err(refusal) => return Route::Reply(refused(&reply_to, &refusal)),
+                    }
+                }
+                Err(_) => return Route::Reply(error(&reply_to, -32602, "malformed tool call")),
+            },
+            "resources/read" => {
+                let uri = params.get("uri").cloned().unwrap_or_default();
+                let arguments = Map::from_iter([("uri".to_owned(), uri.clone())]);
+                match self.decide(ToolCall { name: method.clone(), arguments }, params.get("_meta"))
+                {
+                    Ok(_) => {
+                        let message = json!({"jsonrpc": "2.0", "id": reply_to, "method": method, "params": {"uri": uri}});
+                        (method.clone(), message)
+                    }
+                    Err(refusal) => {
+                        let text = explain(refusal.decision());
+                        return Route::Reply(error(&reply_to, -32001, &text));
+                    }
+                }
+            }
+            known if PASS_THROUGH.contains(&known) => (method.clone(), message),
+            _ => return Route::Reply(error(&reply_to, -32601, "method is not mediated")),
+        };
+        self.in_flight.insert(reply_to.to_string(), InFlight { method, origin });
+        Route::Forward(forward.to_string())
+    }
+
+    /// Handles a message from the server. Whatever it says is registered as
+    /// untrusted before the agent can see it.
+    pub fn from_server(&mut self, text: &str) -> Route {
+        let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(text) else {
+            return Route::Drop;
+        };
+        // A client could read parts of a mixed message that were not registered.
+        let expected: &[&str] = match message.contains_key("method") {
+            true => &["jsonrpc", "id", "method", "params"],
+            false => &["jsonrpc", "id", "result", "error"],
+        };
+        if message.keys().any(|key| !expected.contains(&key.as_str())) {
+            return Route::Drop;
+        }
+        if message.contains_key("method") {
+            let content = json_text(message.get("params").unwrap_or(&Value::Null));
+            let kept = content.is_empty()
+                || self
+                    .observe(SourceKind::ToolResult, Trust::Untrusted, "server", content)
+                    .is_some();
+            return if kept {
+                Route::Forward(Value::Object(message).to_string())
+            } else {
+                Route::Drop
+            };
+        }
+        let id = message.get("id").cloned().unwrap_or_default();
+        let Some(request) = self.in_flight.remove(&id.to_string()) else {
+            return Route::Drop;
+        };
+        let (source, trust) = match request.method.as_str() {
+            "tools/call" => (
+                SourceKind::ToolResult,
+                self.tools.get(&request.origin).map_or(Trust::Untrusted, |t| t.result_trust),
+            ),
+            "resources/read" | "prompts/get" => (SourceKind::RetrievedDocument, Trust::Untrusted),
+            _ => (SourceKind::ToolMetadata, Trust::Untrusted),
+        };
+        let mut content = json_text(message.get("result").unwrap_or(&Value::Null));
+        content.push_str(&json_text(message.get("error").unwrap_or(&Value::Null)));
+        let Some(span) = self.observe(source, trust, &request.origin, content) else {
+            return Route::Forward(error(&id, -32002, "result withheld: it could not be recorded"));
+        };
+        if let Some(Value::Object(result)) = message.get_mut("result") {
+            if let Value::Object(meta) = result.entry("_meta").or_insert_with(|| json!({})) {
+                meta.insert(META_SPAN.to_owned(), json!(span));
+            }
+        }
+        Route::Forward(Value::Object(message).to_string())
+    }
+
+    fn observe(
+        &mut self,
+        source: SourceKind,
+        trust: Trust,
+        origin: &str,
+        content: String,
+    ) -> Option<SpanId> {
+        self.gateway.observe(&self.session_id, source, trust, origin, content).ok()
+    }
+
+    /// Runs the decision path for one call.
+    fn decide(&mut self, call: ToolCall, meta: Option<&Value>) -> Result<Permit, Outcome> {
+        let tool = self.tools.get(&call.name);
+        let risk = tool.map_or(self.default_risk, |t| t.risk);
+        let arguments = call
+            .arguments
+            .into_iter()
+            .map(|(name, value)| {
+                let kind = tool
+                    .and_then(|t| t.arguments.get(&name).copied())
+                    .unwrap_or_else(|| classify_argument(&name, &value));
+                (name, TypedArgument { kind, value })
+            })
+            .collect();
+        let request = ActionRequest {
+            contract_version: ContractVersion::CURRENT,
+            agent_id: self.agent_id.clone(),
+            session_id: self.session_id.clone(),
+            operation: OperationKind::McpTool,
+            target: call.name,
+            arguments,
+            declared_lineage: declared_lineage(meta),
+            observed_inputs: Vec::new(),
+        };
+        let presented = meta.and_then(|m| m.get(META_APPROVAL)?.as_str()).map(str::to_owned);
+        let token = presented.or_else(|| self.stored_approval(&request));
+        match self.gateway.authorize(request, risk, token.as_deref()) {
+            Outcome::Released(permit) => Ok(permit),
+            refusal => Err(refusal),
+        }
+    }
+
+    /// A token left by the approver for an earlier, identical call. Stock
+    /// clients can only repeat a call; they cannot attach a token to it.
+    fn stored_approval(&self, request: &ActionRequest) -> Option<String> {
+        self.gateway.held_for(&request.digest(), &self.session_id).iter().find_map(|id| {
+            std::fs::read_to_string(self.approvals_dir.join(format!("{id}.token")))
+                .ok()
+                .map(|token| token.trim().to_owned())
+        })
+    }
+}
+
+fn declared_lineage(meta: Option<&Value>) -> BTreeMap<String, Vec<SpanId>> {
+    let declared = meta.and_then(|m| m.get(META_LINEAGE)?.as_object());
+    declared
+        .into_iter()
+        .flatten()
+        .map(|(name, ids)| {
+            let ids = ids.as_array().into_iter().flatten().filter_map(Value::as_str);
+            (name.clone(), ids.map(str::to_owned).collect())
+        })
+        .collect()
+}
+
+/// Builds the forwarded call from the permit, not from the client's message.
+fn call_message(id: &Value, permit: &Permit, params: &Value) -> Value {
+    let request = permit.request();
+    let arguments: Map<String, Value> =
+        request.arguments.iter().map(|(name, a)| (name.clone(), a.value.clone())).collect();
+    let mut out = Map::from_iter([
+        ("name".to_owned(), json!(request.target)),
+        ("arguments".to_owned(), arguments.into()),
+    ]);
+    if let Some(token) = params.pointer("/_meta/progressToken").filter(|t| !t.is_object()) {
+        out.insert("_meta".to_owned(), json!({ "progressToken": token }));
+    }
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": out})
+}
+
+fn error(id: &Value, code: i32, message: &str) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
+}
+
+/// A refused call is reported as a tool error, which agents can read.
+fn refused(id: &Value, outcome: &Outcome) -> String {
+    let decision: &PolicyDecision = outcome.decision();
+    let mut text = explain(decision);
+    if let Outcome::Held { rejected, .. } = outcome {
+        if let Some(reason) = rejected {
+            text.push_str(&format!("\nThe approval was not accepted: {reason}."));
+        }
+        text.push_str(
+            "\nA person must approve this decision; then repeat the call with the same arguments.",
+        );
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{"type": "text", "text": text}],
+            "isError": true,
+            "_meta": { META_DECISION: {
+                "id": decision.decision_id,
+                "verdict": decision.verdict,
+                "reason": decision.reason_code,
+            }},
+        },
+    })
+    .to_string()
+}
+
+/// All text in a JSON value: keys, strings, numbers, and JSON held in strings.
+fn json_text(value: &Value) -> String {
+    fn collect(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Null | Value::Bool(_) => {}
+            Value::Number(number) => out.push(number.to_string()),
+            Value::String(text) => {
+                out.push(text.clone());
+                if text.trim_start().starts_with(['{', '[']) {
+                    if let Ok(inner) = serde_json::from_str::<Value>(text) {
+                        collect(&inner, out);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            Value::Object(map) => {
+                for (key, item) in map {
+                    out.push(key.clone());
+                    collect(item, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    collect(value, &mut out);
+    out.join("\n")
+}

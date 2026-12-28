@@ -1,0 +1,40 @@
+use crate::{ActionRequest, ApprovalClaims, ContractVersion, PolicyDecision};
+use serde::{Deserialize, Serialize};
+
+/// Previous-hash link of the first event.
+pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Decision,
+    InputObserved,
+    ApprovalConsumed,
+    /// Bytes past the signed head were discarded after an interrupted append.
+    LogRecovered,
+}
+
+/// Envelope of one audit record. The payload is stored next to it and bound by
+/// `payload_hash`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditEvent {
+    pub contract_version: ContractVersion,
+    pub sequence: u64,
+    pub session_id: String,
+    pub kind: EventKind,
+    pub payload_hash: String,
+    pub previous_hash: String,
+    pub timestamp_ms: u64,
+    pub decision_id: Option<String>,
+}
+
+/// Payload of an [`EventKind::Decision`] event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecisionRecord {
+    pub decision: PolicyDecision,
+    /// The action, with free-text arguments replaced by their digests.
+    pub action: ActionRequest,
+    /// The approval this decision used up, if any.
+    pub approval: Option<ApprovalClaims>,
+}

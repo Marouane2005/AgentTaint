@@ -1,0 +1,329 @@
+//! AgentTaint Gateway: decides whether an AI agent's tool calls and HTTP
+//! requests may go ahead, based on where their arguments came from.
+//!
+//! [`Gateway`] is the decision path. [`McpFirewall`] and
+//! [`Gateway::authorize_http`] normalise protocol traffic into it and enforce
+//! its answer. An action can only be carried out with a [`Permit`], and a
+//! `Permit` only exists once the decision behind it is durably recorded.
+
+mod config;
+mod http;
+mod mcp;
+
+pub use config::{Config, ConfigError, ToolConfig};
+pub use http::{HttpRequest, InvalidHttpRequest};
+pub use mcp::{McpFirewall, Route};
+
+use agent_os_audit_log::{ApprovalError, ApprovalLedger, AuditLog, OpenError, SigningKey};
+use agent_os_contracts::{
+    ActionRequest, ArgumentKind, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind,
+    ObservedInput, PolicyDecision, PolicyEngine, PolicyInput, RiskTier, SourceKind, SpanId,
+    TaintAnalyzer, TaintError, Trust, Verdict, canonical_json, sha256_hex,
+};
+use agent_os_policy_engine::{CedarPolicyEngine, PolicyLoadError};
+use agent_os_taint_engine::{InvalidAllowlistEntry, TaintEngine};
+use serde_json::json;
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Policy(#[from] PolicyLoadError),
+    #[error(transparent)]
+    Allowlist(#[from] InvalidAllowlistEntry),
+    #[error(transparent)]
+    Audit(#[from] OpenError),
+}
+
+/// Content could not be registered or recorded, so the agent must not see it.
+#[derive(Debug, thiserror::Error)]
+pub enum ObserveError {
+    #[error(transparent)]
+    Taint(#[from] TaintError),
+    #[error(transparent)]
+    Audit(#[from] AuditError),
+}
+
+/// Proof that one exact action was allowed and that the decision is on disk.
+/// Only [`Gateway::authorize`] creates it.
+#[derive(Debug)]
+pub struct Permit {
+    request: ActionRequest,
+    decision: PolicyDecision,
+}
+
+impl Permit {
+    /// The action to carry out. Execute this, not the original message.
+    pub fn request(&self) -> &ActionRequest {
+        &self.request
+    }
+
+    pub fn decision(&self) -> &PolicyDecision {
+        &self.decision
+    }
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Released(Permit),
+    /// Waiting for a human. `rejected` says why a presented approval did not
+    /// count.
+    Held {
+        decision: PolicyDecision,
+        rejected: Option<ApprovalError>,
+    },
+    Blocked(PolicyDecision),
+}
+
+impl Outcome {
+    pub fn decision(&self) -> &PolicyDecision {
+        match self {
+            Self::Released(permit) => &permit.decision,
+            Self::Held { decision, .. } | Self::Blocked(decision) => decision,
+        }
+    }
+}
+
+/// The components a gateway is composed of.
+pub struct Components {
+    pub taint: Box<dyn TaintAnalyzer>,
+    pub policy: Box<dyn PolicyEngine>,
+    pub audit: Box<dyn AuditSink>,
+    pub approvals: ApprovalLedger,
+    /// Milliseconds since the Unix epoch.
+    pub clock: Box<dyn Fn() -> u64 + Send>,
+    /// A decision that takes longer is replaced by a block.
+    pub decision_timeout: Duration,
+}
+
+pub struct Gateway {
+    parts: Components,
+    /// Every input recorded per session. The taint engine must account for
+    /// all of them, which it cannot after a restart.
+    observed: HashMap<String, Vec<SpanId>>,
+}
+
+pub fn system_clock() -> u64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl Gateway {
+    pub fn new(parts: Components) -> Self {
+        Self { parts, observed: HashMap::new() }
+    }
+
+    /// Builds a gateway from configuration. Fails if the policy does not load
+    /// or the existing audit log does not verify.
+    pub fn open(config: &Config) -> Result<Self, StartError> {
+        let policy = CedarPolicyEngine::new(config.policy.clone())?;
+        let taint = TaintEngine::new(&config.allowlist, config.max_session_bytes)?;
+        let mut approvals = ApprovalLedger::new(config.approver_key()?);
+        let mut observed: HashMap<String, Vec<SpanId>> = HashMap::new();
+        let key: SigningKey = config.log_key()?;
+        let now = system_clock();
+        let audit =
+            AuditLog::open(&config.audit_log, key, config.checkpoint_every, now, |record| {
+                approvals.restore(record);
+                if record.event.kind == EventKind::InputObserved {
+                    let payload: Option<serde_json::Value> =
+                        serde_json::from_str(record.payload.get()).ok();
+                    let id = payload.as_ref().and_then(|p| p.get("span_id")?.as_str());
+                    observed
+                        .entry(record.event.session_id.clone())
+                        .or_default()
+                        .push(id.unwrap_or("unreadable").to_owned());
+                }
+            })?;
+        let mut gateway = Self::new(Components {
+            taint: Box::new(taint),
+            policy: Box::new(policy),
+            audit: Box::new(audit),
+            approvals,
+            clock: Box::new(system_clock),
+            decision_timeout: Duration::from_millis(config.decision_timeout_ms),
+        });
+        gateway.observed = observed;
+        Ok(gateway)
+    }
+
+    /// Registers content on its way to the agent. If this fails the content
+    /// must be withheld: later actions could not be traced back to it.
+    pub fn observe(
+        &mut self,
+        session_id: &str,
+        source: SourceKind,
+        trust: Trust,
+        origin: &str,
+        content: String,
+    ) -> Result<SpanId, ObserveError> {
+        let input = ObservedInput {
+            contract_version: ContractVersion::CURRENT,
+            session_id: session_id.to_owned(),
+            source,
+            trust,
+            origin: origin.to_owned(),
+            content,
+        };
+        let id = self.parts.taint.observe(&input)?;
+        self.observed.entry(session_id.to_owned()).or_default().push(id.clone());
+        let payload = json!({
+            "span_id": id,
+            "source": source,
+            "trust": trust,
+            "origin": origin,
+            "bytes": input.content.len(),
+            "sha256": sha256_hex(&input.content),
+        });
+        let now = (self.parts.clock)();
+        self.parts.audit.append(session_id, EventKind::InputObserved, &payload, None, now)?;
+        Ok(id)
+    }
+
+    /// Decides one action. The decision is on disk before this returns, and an
+    /// action whose decision could not be recorded is not released.
+    pub fn authorize(
+        &mut self,
+        mut request: ActionRequest,
+        risk: RiskTier,
+        approval: Option<&str>,
+    ) -> Outcome {
+        let started = Instant::now();
+        let session = request.session_id.clone();
+        request.observed_inputs = self.observed.get(&session).cloned().unwrap_or_default();
+        let digest = request.digest();
+        let policy_digest = self.parts.policy.policy_digest().to_owned();
+
+        let mut rejected = None;
+        let mut spent = None;
+        if let Some(token) = approval {
+            let now = (self.parts.clock)();
+            match self.parts.approvals.redeem(token, &digest, &session, now) {
+                Err(error) => rejected = Some(error),
+                Ok(claims) => {
+                    // Recorded before use, so no restart can make it valid again.
+                    let recorded = serde_json::to_value(&claims)
+                        .map_err(|e| AuditError(e.to_string()))
+                        .and_then(|payload| {
+                            self.parts.audit.append(
+                                &session,
+                                EventKind::ApprovalConsumed,
+                                &payload,
+                                Some(&claims.decision_id),
+                                now,
+                            )
+                        });
+                    if recorded.is_err() {
+                        return Outcome::Blocked(PolicyDecision::fail_closed(
+                            &request,
+                            self.parts.audit.next_sequence(),
+                            &policy_digest,
+                            "audit-unavailable",
+                        ));
+                    }
+                    spent = Some(claims);
+                }
+            }
+        }
+
+        // Sequence numbers are never reused, so they tell repeated actions apart.
+        let nonce = self.parts.audit.next_sequence();
+        let fail =
+            |reason: &str| PolicyDecision::fail_closed(&request, nonce, &policy_digest, reason);
+        let analysis = catch_unwind(AssertUnwindSafe(|| self.parts.taint.analyze(&request)));
+        let input = PolicyInput {
+            contract_version: ContractVersion::CURRENT,
+            request: request.clone(),
+            risk,
+            provenance: analysis.ok().and_then(Result::ok),
+            approval_validated: spent.is_some(),
+            nonce,
+        };
+        let evaluated = catch_unwind(AssertUnwindSafe(|| self.parts.policy.evaluate(&input)));
+        let mut decision = match evaluated {
+            Ok(decision) if decision.action_digest == digest => decision,
+            Ok(_) => fail("decision-for-another-action"),
+            Err(_) => fail("policy-engine-failure"),
+        };
+        if started.elapsed() > self.parts.decision_timeout {
+            decision = fail("decision-timeout");
+        }
+
+        let record = DecisionRecord { decision, action: redact(request.clone()), approval: spent };
+        let recorded = serde_json::to_value(&record)
+            .map_err(|e| AuditError(e.to_string()))
+            .and_then(|payload| {
+                self.parts.audit.append(
+                    &session,
+                    EventKind::Decision,
+                    &payload,
+                    Some(&record.decision.decision_id),
+                    (self.parts.clock)(),
+                )
+            });
+        if recorded.is_err() {
+            return Outcome::Blocked(fail("audit-unavailable"));
+        }
+        let decision = record.decision;
+        match decision.verdict {
+            Verdict::Allow => Outcome::Released(Permit { request, decision }),
+            Verdict::Confirm => {
+                self.parts.approvals.hold(&decision, &session);
+                Outcome::Held { decision, rejected }
+            }
+            Verdict::Block => Outcome::Blocked(decision),
+        }
+    }
+
+    fn held_for(&self, digest: &str, session: &str) -> Vec<String> {
+        self.parts.approvals.held_for(digest, session).map(str::to_owned).collect()
+    }
+}
+
+/// The action as stored in the log. Text and secrets are kept as digests; the
+/// evidence shows the parts that mattered. Observed inputs have their own
+/// events.
+fn redact(mut action: ActionRequest) -> ActionRequest {
+    for argument in action.arguments.values_mut() {
+        if matches!(argument.kind, ArgumentKind::Content | ArgumentKind::Opaque) {
+            let text = canonical_json(&argument.value);
+            argument.value = json!({ "sha256": sha256_hex(&text), "bytes": text.len() });
+        }
+    }
+    action.observed_inputs.clear();
+    action
+}
+
+/// A decision in words, for the agent's error message and the approver.
+pub fn explain(decision: &PolicyDecision) -> String {
+    let verdict = match decision.verdict {
+        Verdict::Allow => "allowed",
+        Verdict::Confirm => "held for approval",
+        Verdict::Block => "blocked",
+    };
+    let mut text = format!("Action {verdict} ({}).", decision.reason_code);
+    for item in decision.evidence.iter().take(8) {
+        let origin = match (item.tainted, item.source_span_ids.first()) {
+            (true, Some(source)) => format!("came from untrusted content {source}"),
+            (true, None) => "came from untrusted content".to_owned(),
+            (false, _) => "has no known origin".to_owned(),
+        };
+        let role = serde_json::to_value(item.role).unwrap_or_default();
+        // Writing to a String cannot fail.
+        let _ = write!(
+            text,
+            "\n- {}{}: {} {:?} {origin}",
+            item.argument,
+            item.pointer,
+            role.as_str().unwrap_or("part").replace('_', " "),
+            item.excerpt,
+        );
+    }
+    let _ = write!(text, "\nDecision {}", decision.decision_id);
+    text
+}

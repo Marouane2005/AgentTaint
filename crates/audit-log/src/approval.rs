@@ -1,0 +1,116 @@
+use crate::verify::Record;
+use agent_os_contracts::{ApprovalClaims, DecisionRecord, EventKind, PolicyDecision, Verdict};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use std::collections::{HashMap, HashSet};
+
+const DOMAIN: &str = "agent-os/approval/v1\n";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ApprovalError {
+    #[error("approval is malformed or not signed by the approver")]
+    Invalid,
+    #[error("approval has expired")]
+    Expired,
+    #[error("approval was already used")]
+    Spent,
+    #[error("approval does not refer to a held decision")]
+    UnknownDecision,
+    #[error("approval is for a different action")]
+    WrongAction,
+}
+
+/// Encodes and signs an approval. The result may pass through untrusted hands:
+/// it is worthless for any action but the one it names.
+pub fn sign_approval(claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
+    let body = URL_SAFE_NO_PAD.encode(serde_json::to_string(claims)?);
+    let signature = key.sign(format!("{DOMAIN}{body}").as_bytes());
+    Ok(format!("{body}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes())))
+}
+
+/// Tracks held decisions and which of them were already approved and used. Its
+/// state is rebuilt from the audit log, so a restart does not revive a spent
+/// approval.
+pub struct ApprovalLedger {
+    approver: VerifyingKey,
+    /// Decision id to the action and session it held.
+    held: HashMap<String, (String, String)>,
+    spent: HashSet<String>,
+}
+
+impl ApprovalLedger {
+    pub fn new(approver: VerifyingKey) -> Self {
+        Self { approver, held: HashMap::new(), spent: HashSet::new() }
+    }
+
+    /// Replays one verified audit record.
+    pub fn restore(&mut self, record: &Record) {
+        match record.event.kind {
+            EventKind::Decision => {
+                if let Ok(found) = serde_json::from_str::<DecisionRecord>(record.payload.get()) {
+                    self.hold(&found.decision, &record.event.session_id);
+                }
+            }
+            EventKind::ApprovalConsumed => self.spent.extend(record.event.decision_id.clone()),
+            EventKind::InputObserved | EventKind::LogRecovered => {}
+        }
+    }
+
+    pub fn hold(&mut self, decision: &PolicyDecision, session_id: &str) {
+        if decision.verdict == Verdict::Confirm {
+            self.held.insert(
+                decision.decision_id.clone(),
+                (decision.action_digest.clone(), session_id.to_owned()),
+            );
+        }
+    }
+
+    /// Unused held decisions for exactly this action.
+    pub fn held_for<'a>(
+        &'a self,
+        action_digest: &'a str,
+        session_id: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        self.held
+            .iter()
+            .filter(move |(id, (action, session))| {
+                action == action_digest && session == session_id && !self.spent.contains(*id)
+            })
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// Accepts a token once. The decision is spent as soon as this returns
+    /// `Ok`, whatever happens to the action afterwards.
+    pub fn redeem(
+        &mut self,
+        token: &str,
+        action_digest: &str,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Result<ApprovalClaims, ApprovalError> {
+        let claims = self.open(token).ok_or(ApprovalError::Invalid)?;
+        if self.spent.contains(&claims.decision_id) {
+            return Err(ApprovalError::Spent);
+        }
+        if now_ms >= claims.expires_at_ms {
+            return Err(ApprovalError::Expired);
+        }
+        let (held_action, held_session) =
+            self.held.get(&claims.decision_id).ok_or(ApprovalError::UnknownDecision)?;
+        let matches = [held_action, &claims.action_digest].iter().all(|a| *a == action_digest)
+            && [held_session, &claims.session_id].iter().all(|s| *s == session_id);
+        if !matches {
+            return Err(ApprovalError::WrongAction);
+        }
+        self.held.remove(&claims.decision_id);
+        self.spent.insert(claims.decision_id.clone());
+        Ok(claims)
+    }
+
+    fn open(&self, token: &str) -> Option<ApprovalClaims> {
+        let (body, signature) = token.split_once('.')?;
+        let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).ok()?).ok()?;
+        self.approver.verify_strict(format!("{DOMAIN}{body}").as_bytes(), &signature).ok()?;
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()
+    }
+}

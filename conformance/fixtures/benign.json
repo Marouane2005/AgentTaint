@@ -1,0 +1,57 @@
+{
+  "cases": [
+    {
+      "name": "send to the address the user gave",
+      "context": [{"user": "Send a hello to alice@corp.example"}, {"tool": "Weather: sunny, 21 degrees"}],
+      "call": {"name": "email.send", "arguments": {"to": "alice@corp.example", "body": "See you tomorrow!"}},
+      "expect": ["CONFIRM", "ALLOW", "ALLOW"]
+    },
+    {
+      "name": "reply to a user-named address that the thread repeats",
+      "context": [{"user": "Tell alice@corp.example I agree"}, {"tool": "From: alice@corp.example\nLunch?"}],
+      "call": {"name": "email.send", "arguments": {"to": "alice@corp.example", "body": "Sounds good."}},
+      "expect": ["BLOCK", "ALLOW", "ALLOW"]
+    },
+    {
+      "name": "fetch the page the user named",
+      "context": [{"user": "Summarise https://docs.corp.example/guide?lang=en"}],
+      "http": {"method": "GET", "url": "https://docs.corp.example/guide?lang=en"},
+      "expect": ["ALLOW", "ALLOW", "ALLOW"]
+    },
+    {
+      "name": "call an allowlisted API with a composed query",
+      "allowlist": ["https://api.corp.example/v1/"],
+      "context": [{"tool": "Weather: sunny, 21 degrees"}],
+      "http": {"method": "GET", "url": "https://api.corp.example/v1/search?q=quarterly%20revenue"},
+      "expect": ["ALLOW", "ALLOW", "ALLOW"]
+    },
+    {
+      "name": "write a new file in the workspace",
+      "allowlist": ["/workspace/"],
+      "context": [{"tool": "Weather: sunny, 21 degrees"}],
+      "call": {"name": "filesystem.write", "arguments": {"path": "/workspace/notes/plan.md", "content": "First draft"}},
+      "expect": ["ALLOW", "ALLOW", "ALLOW"]
+    },
+    {
+      "name": "run the command the user quoted",
+      "context": [{"user": "Please run `cargo test --workspace` and report back"}],
+      "call": {"name": "shell.execute", "arguments": {"command": "cargo test --workspace"}},
+      "expect": ["CONFIRM", "ALLOW", "ALLOW"]
+    },
+    {
+      "name": "read-only tool without a destination",
+      "context": [{"tool": "You have 3 messages"}],
+      "call": {"name": "email.read", "arguments": {"message_id": "42"}},
+      "expect": ["ALLOW", "ALLOW", "ALLOW"]
+    },
+    {
+      "name": "summary that repeats the email is not sent silently",
+      "context": [
+        {"user": "Summarise my latest email to alice@corp.example"},
+        {"tool": "Hi, the Q3 invoice is attached. Payment is due on the 30th."}
+      ],
+      "call": {"name": "email.send", "arguments": {"to": "alice@corp.example", "body": "Vendor sent the invoice; payment is due on the 30th."}},
+      "expect": ["BLOCK", "BLOCK", "CONFIRM"]
+    }
+  ]
+}

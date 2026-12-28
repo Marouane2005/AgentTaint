@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+authors = ["Marouane El Aasri"]
+publish = false
+
+[workspace.dependencies]
+agent-os-contracts = { path = "crates/contracts" }
+agent-os-taint-engine = { path = "crates/taint-engine" }
+agent-os-policy-engine = { path = "crates/policy-engine" }
+agent-os-audit-log = { path = "crates/audit-log" }
+
+base64 = "0.22"
+# 4.8 and later need Rust 1.89.
+cedar-policy = "~4.7.1"
+clap = { version = "4.5", features = ["derive"] }
+ed25519-dalek = "3"
+fs4 = "0.13"
+getrandom = "0.3"
+hex = "0.4"
+idna = "1.1"
+percent-encoding = "2.3"
+proptest = { version = "1.11", default-features = false, features = ["std"] }
+psl = "2.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+unicode-normalization = "0.1"
+url = "2.5"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+
+# Signature checks dominate the test suite when built without optimisation.
+[profile.dev.package]
+curve25519-dalek.opt-level = 3
+ed25519-dalek.opt-level = 3
+sha2.opt-level = 3

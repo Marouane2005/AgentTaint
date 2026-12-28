@@ -1,0 +1,28 @@
+entity Agent;
+entity Operation;
+
+// Facts about one action. `trusted` below means: KNOWN and untainted, or, when
+// cfg_allow_trusted_authority is on, contained exactly in a trusted source.
+type Facts = {
+  tier: String,                        // LOW, MEDIUM or HIGH
+  taint_available: Bool,               // every argument was analysed
+  denylisted: Bool,
+  blocked_destination: Bool,
+  internal_destination: Bool,          // private or loopback host, not trusted
+  approval_validated: Bool,            // unspent approval for this exact action
+  critical_tainted: Bool,              // a critical sub-span is tainted, not trusted
+  critical_unverified: Bool,           // a critical sub-span is not trusted
+  influenced: Bool,                    // any sub-span is tainted, not trusted
+  authority_trusted: Bool,             // there are destinations and all are trusted
+  session_untrusted_seen: Bool,
+  cfg_allow_trusted_authority: Bool,
+  cfg_confirm_high_influence: Bool,
+  cfg_confirm_medium_influence: Bool,
+  cfg_block_unknown: Bool,
+};
+
+action "execute", "execute_with_confirmation" appliesTo {
+  principal: [Agent],
+  resource: [Operation],
+  context: Facts,
+};

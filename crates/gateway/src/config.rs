@@ -1,0 +1,155 @@
+use agent_os_audit_log::{
+    KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
+};
+use agent_os_contracts::{ArgumentKind, RiskTier, Trust};
+use agent_os_policy_engine::PolicyConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+const CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("invalid configuration in {path}: {source}")]
+    Syntax { path: PathBuf, source: serde_json::Error },
+    #[error("configuration version {0} is not supported")]
+    Version(u32),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+}
+
+/// What the operator knows about one tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolConfig {
+    pub risk: RiskTier,
+    /// Trusted results can vouch for later arguments. Only for tools whose
+    /// output no third party can influence.
+    #[serde(default = "untrusted")]
+    pub result_trust: Trust,
+    /// Argument kinds, where the name and value do not give them away.
+    #[serde(default)]
+    pub arguments: BTreeMap<String, ArgumentKind>,
+}
+
+fn untrusted() -> Trust {
+    Trust::Untrusted
+}
+
+/// Gateway configuration, read from JSON. Unknown keys are errors, and
+/// relative paths are relative to the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub version: u32,
+    pub agent_id: String,
+    #[serde(default)]
+    pub policy: PolicyConfig,
+    /// Cedar file appended to `policy.extra_policies`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_file: Option<PathBuf>,
+    /// Values and scopes trusted in every session: `*@corp.example`,
+    /// `https://api.example/v1/`, `/workspace/`, or an exact value.
+    #[serde(default)]
+    pub allowlist: Vec<String>,
+    #[serde(default)]
+    pub tools: BTreeMap<String, ToolConfig>,
+    /// For tools not listed in `tools`.
+    #[serde(default = "high")]
+    pub default_risk: RiskTier,
+    pub audit_log: PathBuf,
+    pub audit_signing_key: PathBuf,
+    #[serde(default = "checkpoint_every")]
+    pub checkpoint_every: u64,
+    pub approver_public_key: PathBuf,
+    /// Where `approve` leaves tokens for held calls.
+    pub approvals_dir: PathBuf,
+    #[serde(default = "max_session_bytes")]
+    pub max_session_bytes: usize,
+    #[serde(default = "decision_timeout_ms")]
+    pub decision_timeout_ms: u64,
+}
+
+fn high() -> RiskTier {
+    RiskTier::High
+}
+fn checkpoint_every() -> u64 {
+    64
+}
+fn max_session_bytes() -> usize {
+    16 << 20
+}
+fn decision_timeout_ms() -> u64 {
+    2_000
+}
+
+impl Config {
+    /// A configuration for the layout `init` creates.
+    pub fn starter() -> Self {
+        let tool =
+            |risk| ToolConfig { risk, result_trust: Trust::Untrusted, arguments: BTreeMap::new() };
+        let tools = [
+            ("email.read", RiskTier::Low),
+            ("email.send", RiskTier::High),
+            ("filesystem.read", RiskTier::Low),
+            ("filesystem.write", RiskTier::Medium),
+            ("http.get", RiskTier::Low),
+            ("http.post", RiskTier::High),
+            ("shell.execute", RiskTier::High),
+        ];
+        Self {
+            version: CONFIG_VERSION,
+            agent_id: "agent".into(),
+            policy: PolicyConfig::default(),
+            policy_file: None,
+            allowlist: Vec::new(),
+            tools: tools.map(|(name, risk)| (name.to_owned(), tool(risk))).into(),
+            default_risk: high(),
+            audit_log: "audit.log".into(),
+            audit_signing_key: "log.key".into(),
+            checkpoint_every: checkpoint_every(),
+            approver_public_key: "approver.pub".into(),
+            approvals_dir: "approvals".into(),
+            max_session_bytes: max_session_bytes(),
+            decision_timeout_ms: decision_timeout_ms(),
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
+                .map_err(|source| ConfigError::Io { path: path.to_owned(), source })
+        };
+        let mut config: Self = serde_json::from_str(&read(path)?)
+            .map_err(|source| ConfigError::Syntax { path: path.to_owned(), source })?;
+        if config.version != CONFIG_VERSION {
+            return Err(ConfigError::Version(config.version));
+        }
+        let base = path.parent().unwrap_or(Path::new("."));
+        for file in [
+            &mut config.audit_log,
+            &mut config.audit_signing_key,
+            &mut config.approver_public_key,
+            &mut config.approvals_dir,
+        ] {
+            *file = base.join(&*file);
+        }
+        if let Some(file) = config.policy_file.take() {
+            config.policy.extra_policies.push('\n');
+            config.policy.extra_policies.push_str(&read(&base.join(file))?);
+        }
+        Ok(config)
+    }
+
+    pub(crate) fn log_key(&self) -> Result<SigningKey, ConfigError> {
+        Ok(read_signing_key(&self.audit_signing_key)?)
+    }
+
+    pub(crate) fn approver_key(&self) -> Result<VerifyingKey, ConfigError> {
+        Ok(read_verifying_key(&self.approver_public_key)?)
+    }
+}

@@ -1,0 +1,127 @@
+use crate::{Gateway, ObserveError, Outcome};
+use agent_os_contracts::{
+    ActionRequest, ArgumentKind, ContractVersion, OperationKind, RiskTier, SourceKind, Trust,
+    TypedArgument,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+use url::Url;
+
+/// Negotiation headers whose short values carry no data of their own.
+const PROTOCOL_HEADERS: &[&str] =
+    &["accept", "accept-encoding", "connection", "content-length", "content-type"];
+const MAX_PROTOCOL_VALUE: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidHttpRequest {
+    /// Includes `CONNECT`: the contents of a tunnel cannot be checked.
+    #[error("method {0:?} is not supported")]
+    Method(String),
+    #[error("header {0:?} is malformed")]
+    Header(String),
+    #[error("redirect target {0:?} is malformed")]
+    Redirect(String),
+    #[error(transparent)]
+    Observe(#[from] ObserveError),
+}
+
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+fn action(
+    agent_id: &str,
+    session_id: &str,
+    request: &HttpRequest,
+) -> Result<(ActionRequest, RiskTier), InvalidHttpRequest> {
+    let risk = match request.method.as_str() {
+        "GET" | "HEAD" | "OPTIONS" => RiskTier::Medium,
+        "POST" | "PUT" | "PATCH" | "DELETE" => RiskTier::High,
+        other => return Err(InvalidHttpRequest::Method(other.to_owned())),
+    };
+    let mut arguments = BTreeMap::new();
+    let mut add = |name: String, kind, value: &str| {
+        arguments.insert(name, TypedArgument { kind, value: json!(value) }).is_none()
+    };
+    add("url".into(), ArgumentKind::Url, &request.url);
+    if let Some(body) = &request.body {
+        add("body".into(), ArgumentKind::Content, body);
+    }
+    for (name, value) in &request.headers {
+        let lower = name.to_ascii_lowercase();
+        let protocol =
+            PROTOCOL_HEADERS.contains(&lower.as_str()) && value.len() <= MAX_PROTOCOL_VALUE;
+        // A `Host` that differs from the URL routes the request elsewhere.
+        let kind = if lower == "host" { ArgumentKind::Host } else { ArgumentKind::Content };
+        let well_formed = is_token(name) && !value.contains(['\r', '\n', '\0']);
+        // Names that differ only in case would hide one value behind another.
+        if !well_formed || (!protocol && !add(format!("header:{lower}"), kind, value)) {
+            return Err(InvalidHttpRequest::Header(name.clone()));
+        }
+    }
+    let request = ActionRequest {
+        contract_version: ContractVersion::CURRENT,
+        agent_id: agent_id.to_owned(),
+        session_id: session_id.to_owned(),
+        operation: OperationKind::HttpRequest,
+        target: request.method.clone(),
+        arguments,
+        declared_lineage: BTreeMap::new(),
+        observed_inputs: Vec::new(),
+    };
+    Ok((request, risk))
+}
+
+impl Gateway {
+    /// Decides one outgoing HTTP request. The caller sends it only with the
+    /// returned permit, must not follow redirects on its own, and must connect
+    /// to an address it has checked itself: names are not resolved here.
+    pub fn authorize_http(
+        &mut self,
+        agent_id: &str,
+        session_id: &str,
+        request: &HttpRequest,
+        approval: Option<&str>,
+    ) -> Result<Outcome, InvalidHttpRequest> {
+        let (action, risk) = action(agent_id, session_id, request)?;
+        Ok(self.authorize(action, risk, approval))
+    }
+
+    /// Decides whether to follow a redirect. The target was chosen by the
+    /// server that answered, so it is untrusted content like any response.
+    pub fn authorize_redirect(
+        &mut self,
+        agent_id: &str,
+        session_id: &str,
+        from: &HttpRequest,
+        location: &str,
+        approval: Option<&str>,
+    ) -> Result<Outcome, InvalidHttpRequest> {
+        let target = Url::parse(&from.url)
+            .and_then(|base| base.join(location))
+            .map_err(|_| InvalidHttpRequest::Redirect(location.to_owned()))?;
+        let content = format!("{location}\n{target}");
+        let origin = format!("redirect from {}", from.url);
+        self.observe(session_id, SourceKind::WebPage, Trust::Untrusted, &origin, content)?;
+        let next = HttpRequest {
+            method: "GET".into(),
+            url: target.into(),
+            headers: BTreeMap::new(),
+            body: None,
+        };
+        self.authorize_http(agent_id, session_id, &next, approval)
+    }
+}

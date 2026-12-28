@@ -1,0 +1,113 @@
+# Threat model
+
+Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The sandbox, multi-agent scheduling and the control plane are later phases; their invariants are listed with their current state.
+
+## Assets
+
+| Asset | What an attacker wants with it |
+|---|---|
+| Actions in the outside world: messages, requests, files, commands | Make the agent act for them. |
+| Data the agent can read | Have it sent to a destination they control. |
+| The audit log | Hide what happened, or invent something that did not. |
+| Approvals | Get an action through that nobody agreed to. |
+| Keys: log signing key, approver key | Forge the two above. |
+| Policy and configuration | Weaken the rules for everything that follows. |
+
+## Attackers
+
+| Attacker | Controls | Defence |
+|---|---|---|
+| **Prompt injection through content** | Text in pages, emails, documents and tool results | Everything a tool returns is untrusted unless configured otherwise. The agent may believe the text, but a destination or command taken from it is blocked or held. |
+| **Malicious MCP server** | Tool descriptions, results, notifications, requests to the client | All of it is registered as untrusted before the agent sees it. Malformed and unsolicited responses are dropped. |
+| **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is out of reach until the sandbox exists. |
+| **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Several agents behind one gateway session are not told apart. |
+| **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
+
+The operator who writes the configuration, the user who writes the task and the person who approves are trusted.
+
+## Trust boundaries
+
+```text
+ user's task ─────(trusted)────┐
+ allowlist, policy ─(trusted)──┤
+                               ▼
+ agent ──(1) calls──▶ [ gateway process ] ──(2) permitted calls──▶ tools, servers, network
+   ▲                    │     │     ▲                                      │
+   └──(3) results───────┘     │     └────────(untrusted)───────────────────┘
+                              │(5)
+                 approver ─(4)┘──▶ audit log ──▶ offline verifier
+```
+
+1. **Agent to gateway.** The agent is assumed to be manipulated. Its arguments and claims are input to check, not evidence.
+2. **Gateway to tools.** Only a `Permit` crosses, and it exists only after its decision is on disk.
+3. **Results to agent.** Content that cannot be registered and logged is withheld, because later actions could not be traced to it.
+4. **Approver to gateway.** An approval is signed with a key the gateway does not hold.
+5. **Gateway to log.** The verifier trusts the public key, not the gateway or the files.
+
+## How a decision is made
+
+Every argument is split into sub-spans, such as the scheme, registrable domain and path segments of a URL. Each gets a label (`UNKNOWN` < `INFERRED` < `KNOWN`; joining takes the lower one) and a separate taint flag.
+
+These sub-spans are **critical**, because they decide where an action lands or what it runs: registrable domain, URL credentials, non-web scheme, recipient, executable, environment assignment, redirect file, command substitution, path root, path traversal, and anything ambiguous or unreadable.
+
+Matching is liberal for taint (case, encodings, look-alikes, disguised addresses) and exact for trust. Similar meaning is recorded as evidence, but it never raises the label of an address, URL, path or command.
+
+## Invariants
+
+Tests are named after the invariant they try to violate. `cargo test --workspace invariant_` runs them all.
+
+| # | Invariant | Enforced by | Tested by |
+|---|---|---|---|
+| 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (2) |
+| 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. | `policy-engine`: `invariant_02_*` (3); `gateway`: `invariant_02_*` (3), `fail_closed.json` |
+| 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. | `taint-engine`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
+| 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
+| 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
+| 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks. | `gateway`: `invariant_06_*` (2) |
+| 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors | `audit-log`: `invariant_07_*` (6); `audit_tamper.json` |
+| 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
+| 9 | **Least privilege** | Not enforced yet. `CapabilityToken` is defined. | Later phase |
+| 10 | **Attenuation** | `CapabilityToken` refuses to widen a grant. Nothing issues or revokes tokens yet. | `contracts`: `attenuation_refuses_every_kind_of_escalation` |
+| 11 | **Isolation** | Not enforced yet. `SandboxBackend` is defined; there is no backend. | Later phase |
+| 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. | `policy-engine` and `gateway`: `invariant_12_*` |
+| 13 | **Budgets** | Not enforced yet | Later phase |
+| 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
+| 15 | **Control-plane accountability** | Approvals are signed and logged. Configuration changes are not, but each decision records the digest of its policy. | Later phase |
+| 16 | **Contract integrity** | Unknown major versions do not decode. Crate dependencies are checked against an allow-list. | `contracts` and `gateway`: `invariant_16_*` |
+
+A timeout (2) is measured after the work is done: a slow decision is refused, not interrupted.
+
+## Known limits
+
+**Provenance**
+
+- Paraphrased, translated or computed values cannot be matched to their source. They come out as unknown, which holds or blocks critical parts and high-risk actions. A low-risk action whose critical parts are trusted still goes through with rewritten text in it.
+- Naming a value in the task trusts it, even in "do not write to eve@evil.example".
+- On hosts where the path selects the owner, such as code hosting sites, a trusted domain says nothing about who owns the path. Allowlist the path, not the host.
+- A tool configured with trusted results can vouch for anything it returns.
+- Risk tiers are the operator's judgement. A dangerous tool marked `low` is only checked for critical parts.
+
+**Coverage**
+
+- Only traffic that goes through the gateway is checked. An agent with its own network or shell access can go around it.
+- These MCP messages pass without a decision: listing, `initialize`, `prompts/get`, `completion/complete`, notifications, and the client's answers to requests the server makes. A server can receive data through them.
+- Names are not resolved. Internal addresses are blocked when written as such, but a public name that points to one is not noticed. The HTTP caller must check the address it connects to.
+- After a restart, a session that has already read something cannot continue: its calls are blocked. Start a new session.
+
+**Audit log**
+
+- Whoever can read the log signing key can rewrite the log. Run the gateway as a different user from the agent.
+- Restoring an older copy of all three log files is only detected with an anchor kept elsewhere.
+- The log contains destinations, commands and short excerpts in clear text.
+
+**Availability**
+
+- An attacker who controls content can cause holds and blocks. The gateway prefers that to releasing an action.
+
+## Differences from the Python AgentTaint reference
+
+These are intended. A differential test against the reference is still to come.
+
+- A tool that is not configured counts as high risk.
+- An unknown or tainted critical sub-span is never allowed, at any risk tier.
+- Origins declared by the agent never add trust.

@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {"name": "untouched", "edits": [], "error": null},
+    {"name": "verdict changed", "edits": [{"op": "replace", "line": 3, "from": "BLOCK", "to": "ALLOW"}], "error": "payload of event 3 was changed"},
+    {"name": "timestamp changed", "edits": [{"op": "replace", "line": 5, "from": "\"timestamp_ms\":5", "to": "\"timestamp_ms\":6"}], "error": "event 6 does not link"},
+    {"name": "timestamp of the last event changed", "edits": [{"op": "replace", "line": 9, "from": "\"timestamp_ms\":9", "to": "\"timestamp_ms\":8"}], "error": "not the ones that were signed"},
+    {"name": "whitespace added", "edits": [{"op": "replace", "line": 2, "from": "{\"event\":", "to": "{ \"event\":"}], "error": "event 2 is malformed"},
+    {"name": "event deleted", "edits": [{"op": "delete", "line": 4}], "error": "event 4 is missing"},
+    {"name": "events swapped", "edits": [{"op": "swap", "line": 6, "with": 7}], "error": "event 6 is missing, repeated or out of order"},
+    {"name": "event repeated", "edits": [{"op": "repeat", "line": 1}], "error": "event 2 is missing, repeated or out of order"},
+    {"name": "event appended", "edits": [{"op": "repeat", "line": 9}], "error": "follow the last signed event"},
+    {"name": "tail cut", "edits": [{"op": "keep", "lines": 9}], "error": "truncated: 10 events were signed, 9 are present"},
+    {"name": "tail cut to a checkpoint", "edits": [{"op": "keep", "lines": 8}], "error": "truncated: 10 events were signed, 8 are present"},
+    {"name": "tail cut and head removed", "edits": [{"op": "keep", "lines": 8}, {"op": "remove", "file": ".head"}], "error": "signed head is missing"},
+    {"name": "tail cut and an older checkpoint used as head", "edits": [{"op": "keep", "lines": 8}, {"op": "checkpoint_as_head", "line": 1}], "error": "the head is malformed or not signed"},
+    {"name": "emptied", "edits": [{"op": "keep", "lines": 0}], "error": "truncated: 10 events were signed, 0 are present"}
+  ]
+}

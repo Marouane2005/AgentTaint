@@ -1,0 +1,26 @@
+[package]
+name = "agent-os-taint-engine"
+description = "Provenance registry, reconstruction and partial-argument taint analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agent-os-contracts.workspace = true
+base64.workspace = true
+hex.workspace = true
+idna.workspace = true
+percent-encoding.workspace = true
+psl.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

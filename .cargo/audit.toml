@@ -1,0 +1,5 @@
+[advisories]
+# RUSTSEC-2026-0009 (time): only named in Cargo.lock, as an optional dependency
+# of serde_with that nothing enables; `cargo tree -i time -e all` is empty. The
+# fixed release needs Rust 1.88. Remove when rust-version is raised.
+ignore = ["RUSTSEC-2026-0009"]

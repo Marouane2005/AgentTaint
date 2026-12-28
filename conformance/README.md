@@ -1,0 +1,21 @@
+# Conformance corpus
+
+Language-neutral cases that every engine and SDK must agree on. `cargo test -p agent-os-gateway --test conformance` runs all of them against the Rust gateway.
+
+| File | Checks |
+|---|---|
+| `fixtures/taint_propagation.json` | The label and taint of individual sub-spans. |
+| `fixtures/partial_argument.json` | Attacks that control one part of an argument. |
+| `fixtures/benign.json` | Ordinary work that must stay possible. |
+| `fixtures/fail_closed.json` | Broken components and unreadable input. |
+| `fixtures/audit_tamper.json` | Edits to a stored audit log. |
+
+## Decision cases
+
+`context` is what the session saw first: `user` text is trusted, `tool` text is not. The action is one of `call` (an MCP tool call), `http`, or `redirect`. `expect` lists the verdict for the `strict`, `balanced` and `permissive` presets, in that order. `because` names sub-span roles that must appear in the evidence.
+
+Tools use the risk tiers of the starter configuration. A tool that is not in it counts as high risk.
+
+## Audit cases
+
+The harness writes a log of ten events with a checkpoint every four, applies `edits` to its files and verifies it. Lines count from 0. `error` is part of the expected message, or `null` for an intact log.

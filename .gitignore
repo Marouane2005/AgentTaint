@@ -1,0 +1,12 @@
+/target/
+/consult/
+*.log
+*.log.head
+*.log.checkpoints
+*.log.discarded-*
+
+# Local keys and approvals
+*.key
+*.pem
+*.token
+.env

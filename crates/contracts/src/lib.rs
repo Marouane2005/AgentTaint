@@ -1,0 +1,35 @@
+//! Versioned contracts shared by every Agent OS crate.
+//!
+//! Implementation crates depend on this crate and never on each other. Every
+//! message that crosses a boundary carries a [`ContractVersion`]; decoding one
+//! with an unknown major version fails, so a receiver fails closed.
+
+mod action;
+mod approval;
+mod capability;
+mod decision;
+mod digest;
+mod event;
+mod provenance;
+mod sandbox;
+mod traits;
+mod version;
+
+pub use action::{ActionRequest, ArgumentKind, OperationKind, RiskTier, ToolCall, TypedArgument};
+pub use approval::ApprovalClaims;
+pub use capability::{
+    AttenuationError, CapabilityBudget, CapabilityClaims, CapabilityToken, ResourceScope,
+};
+pub use decision::{Evidence, PolicyDecision, PolicyInput, Verdict};
+pub use digest::{canonical_json, sha256_hex};
+pub use event::{AuditEvent, DecisionRecord, EventKind, GENESIS_HASH};
+pub use provenance::{
+    ArgumentSpan, EvidenceKind, ObservedInput, Provenance, ProvenanceReport, SourceKind, SpanId,
+    SpanRole, SubSpan, TaintLabel, Trust,
+};
+pub use sandbox::{
+    NetworkPolicy, ResourceLimits, SandboxBackend, SandboxError, SandboxExit, SandboxId,
+    SandboxSpec, SandboxStatus,
+};
+pub use traits::{AuditError, AuditSink, PolicyEngine, SemanticScorer, TaintAnalyzer, TaintError};
+pub use version::{ContractVersion, VersionError};
