@@ -9,6 +9,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The runners have no BPF LSM: there, this checks that the kernel layer
+  # refuses to run.
+  AGENTTAINT_TEST_ROOT: 1
 
 jobs:
   check:
@@ -31,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        crate: [contracts, taint-engine, policy-engine, audit-log, sandbox-process, capabilities, graphql-inspect, gateway]
+        crate: [contracts, taint-engine, policy-engine, audit-log, sandbox-process, sandbox-ebpf, capabilities, graphql-inspect, gateway]
     steps:
       - uses: actions/checkout@v4
       # Ubuntu denies this by default. Without it, the sandbox tests can only

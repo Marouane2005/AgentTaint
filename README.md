@@ -104,6 +104,8 @@ agenttaint-sandbox run --spec spec.json     # runs the command in the spec, or r
 
 The spec lists the files, the network and the resources a program gets; everything else is out of reach. With `"network": {"proxy_only": {"address": "127.0.0.1:8809"}}`, the egress proxy is its only connection. The [sandbox README](crates/sandbox-process/README.md) has an example and the details. Linux only.
 
+`agenttaint-sandbox-ebpf` takes the same spec and adds a second layer inside the kernel, which also holds for a program that escaped the first. It limits all processes together, and reports every refused file and connection with the agent's name. It needs root and a kernel with BPF LSM; see [its README](crates/sandbox-ebpf/README.md).
+
 ### Approve a held call
 
 ```sh
@@ -176,6 +178,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
+| [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |
 | [`capabilities`](crates/capabilities) | Issues, delegates, revokes and checks capability tokens and their budgets. |
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
 | [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, dashboard, `agenttaint-gateway`. |
@@ -184,7 +187,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 
 ## Develop
 
-Rust 1.85 or later.
+Rust 1.85 or later. On x86-64 Linux also `clang`, for the kernel programs.
 
 ```sh
 cargo build --workspace
@@ -193,6 +196,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo deny check
 PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
+AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs
 cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
 (cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance
 ```

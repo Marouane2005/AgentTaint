@@ -50,7 +50,7 @@ When the program ends, runs out of time, or its launcher dies, everything it sta
 ## Rules for a spec
 
 - Paths are absolute, exist, and do not contain symbolic links. `/`, `/proc`, `/sys` and `/dev` cannot be granted.
-- `cpu_millis_per_second` is a multiple of 1000. The program is pinned to that many processors; fractions would need a cgroup and are refused.
+- `cpu_millis_per_second` is a multiple of 1000. The program is pinned to that many processors; fractions are refused. [`sandbox-ebpf`](../sandbox-ebpf) can enforce them.
 - `memory_bytes` counts reserved address space, not used memory. Programs that reserve a lot, such as Node.js, need a high value.
 
 ## How it works
@@ -61,7 +61,7 @@ The crate contains no `unsafe` code. System calls go through `rustix`, `nix`, `l
 
 ## Known limits
 
-- The memory limit holds per process. Together, the processes can use up to `max_processes` times as much.
+- The memory limit holds per process. Together, the processes can use up to `max_processes` times as much, except under `sandbox-ebpf`.
 - If the launcher is killed with `SIGKILL` in the short moment before stage 2 has asked to die with it, the program keeps running, still inside the sandbox, until it ends.
 - Some hosts turn off user namespaces for unprivileged users, and so do many containers. There the answer is `Unenforceable`. On Ubuntu 24.04 the setting is `kernel.apparmor_restrict_unprivileged_userns`.
 

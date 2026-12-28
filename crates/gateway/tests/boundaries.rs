@@ -10,6 +10,7 @@ use std::process::Command;
 const ALLOWED: &[(&str, &[&str])] = &[
     ("contracts", &[]),
     ("sandbox-process", &["contracts"]),
+    ("sandbox-ebpf", &["contracts"]),
     ("taint-engine", &["contracts"]),
     ("policy-engine", &["contracts"]),
     ("audit-log", &["contracts"]),

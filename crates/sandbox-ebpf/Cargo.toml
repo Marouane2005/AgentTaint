@@ -1,0 +1,28 @@
+[package]
+name = "agent-os-sandbox-ebpf"
+description = "Second enforcement layer for the process sandbox: BPF LSM, cgroup hooks and cgroup limits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "agenttaint-sandbox-ebpf"
+path = "src/main.rs"
+
+[dependencies]
+agent-os-contracts.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = "0.13.1"
+libc.workspace = true
+nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
+tempfile.workspace = true

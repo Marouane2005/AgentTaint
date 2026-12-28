@@ -69,7 +69,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
 | 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*`; `contracts`: `attenuation_refuses_every_kind_of_escalation` |
-| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. | `sandbox-process`: `invariant_11_*` (6); `gateway`: `invariant_11_*` |
+| 11 | **Isolation** | Namespaces, a minimal root, Landlock, a system call list and limits, all set up before the program starts. A spec the host cannot enforce is refused. Workspace files are opened below one folder, without following links. `sandbox-ebpf` repeats the file and network rules in the kernel, for a program that got out. | `sandbox-process`: `invariant_11_*` (6); `sandbox-ebpf`: `invariant_11_*` (2, need root); `gateway`: `invariant_11_*` |
 | 12 | **Determinism** | Policy evaluation has no clock, randomness or I/O. The decision id covers its inputs. | `policy-engine` and `gateway`: `invariant_12_*` |
 | 13 | **Budgets** | A released action counts against every capability in its chain, and the number of helpers is limited. Counts are rebuilt from the log. Tokens, cost and network volume are not counted. | `capabilities` and `gateway`: `invariant_13_*` |
 | 14 | **Explainability** | Every refusal records rules, sub-spans and sources. | `policy-engine` and `gateway`: `invariant_14_*` |
@@ -100,6 +100,11 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - The egress proxy resolves names itself and connects only to the address it checked. Its refusal of an internal address is logged as an observation, because the decision on the name came first. A caller that uses the HTTP check as a library has to check the address on its own.
 - Other programs of the same machine can use the MCP and egress listeners. They get no more than the agent would, but they share its session.
 - After a restart, a session that has already read something cannot continue: its calls are blocked. Start a new session.
+
+**Sandbox**
+
+- Sandboxed programs share the host's kernel. A hole in it can defeat both layers.
+- The gateway runs workspace commands in the process sandbox only. The kernel layer needs root and is started on its own; its denials go to its own file, not to the audit log.
 
 **Audit log**
 
