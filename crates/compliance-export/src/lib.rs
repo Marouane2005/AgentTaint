@@ -6,7 +6,7 @@
 
 mod siem;
 
-use agent_os_audit_log::{LogReader, SigningKey, VerifyError, VerifyingKey, verify_log};
+use agent_os_audit_log::{LogReader, SigningKey, Stored, VerifyError, VerifyingKey, verify_log};
 use agent_os_contracts::{ContractVersion, DecisionRecord, EventKind};
 use ed25519_dalek::{Signature, Signer};
 use serde::{Deserialize, Serialize};
@@ -26,9 +26,6 @@ const ECS: &str = "events.ndjson";
 const INSTRUCTIONS: &str = "VERIFY.md";
 /// The gateway's log, and the approver's.
 const LOGS: [&str; 2] = ["audit.log", "control.log"];
-/// In the order they are copied: the reverse of the order they are written, so
-/// that a log in use never looks shorter than its seals.
-const PARTS: [&str; 3] = [".checkpoints", ".head", ""];
 
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
@@ -153,20 +150,24 @@ fn read_logs(
 
 /// Copies a log that may be in use, up to its last signed event.
 fn copy_log(from: &Path, to: &Path, key: &VerifyingKey) -> Result<(), VerifyError> {
-    for part in PARTS {
-        let [from, to] = [from, to].map(|log| {
-            let mut name = log.as_os_str().to_owned();
-            name.push(part);
-            PathBuf::from(name)
-        });
-        let copy = || io::copy(&mut File::open(&from)?, &mut File::create_new(&to)?);
-        match copy() {
+    let part = |log: &Path, suffix: &str| {
+        let mut name = log.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let copy = || {
+        // In the reverse of the order they are written, so that a log in use
+        // never looks shorter than its seals.
+        match File::open(part(from, ".checkpoints")) {
             // A short log has no checkpoints yet.
-            Err(e) if e.kind() == io::ErrorKind::NotFound && part == ".checkpoints" => {}
-            Err(source) => return Err(VerifyError::Io { path: from, source }),
-            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            file => _ = io::copy(&mut file?, &mut File::create_new(part(to, ".checkpoints"))?)?,
         }
-    }
+        let stored = Stored::open(from)?;
+        File::create_new(part(to, ".head"))?.write_all(stored.head.as_bytes())?;
+        io::copy(&mut stored.read_from(0)?, &mut File::create_new(to)?)
+    };
+    copy().map_err(|source| VerifyError::Io { path: from.to_owned(), source })?;
     match verify_log(to, key, &[]) {
         Err(VerifyError::UnsealedTail(bytes)) => {
             let cut = || {

@@ -28,8 +28,8 @@ pub(crate) enum Call {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Write {
     Done,
-    /// It failed, but the event was already there. Only a checkpoint is
-    /// missing.
+    /// It failed, but only after the event was on disk. It is there when the
+    /// log is opened again.
     Unsealed,
     Failed,
 }

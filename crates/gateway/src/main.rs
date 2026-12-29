@@ -159,7 +159,8 @@ enum Command {
     /// Make every recorded decision again and compare it with the log, byte by
     /// byte. Exits with 1 at the first difference.
     Replay {
-        /// The audit log; its .head and .checkpoints files must be next to it.
+        /// The audit log; its .head and .checkpoints files must be next to it,
+        /// and its .journal if there is one.
         log: PathBuf,
         /// The file named by `recording` in the configuration.
         #[arg(long)]

@@ -1,3 +1,4 @@
+use crate::journal::{Entry, SUFFIX, Stored};
 use crate::merkle::Merkle;
 use crate::seal::{Seal, SealKind, SignedSeal};
 use agent_os_contracts::{
@@ -6,8 +7,7 @@ use agent_os_contracts::{
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 /// One line of the log. The payload is kept as raw text so its hash covers the
@@ -93,7 +93,7 @@ pub(crate) fn sibling(log: &Path, suffix: &str) -> PathBuf {
 /// signed head.
 pub fn is_fresh(log: &Path) -> bool {
     std::fs::metadata(log).map_or(true, |file| file.len() == 0)
-        && [".head", ".checkpoints"].iter().all(|suffix| !sibling(log, suffix).exists())
+        && [".head", ".checkpoints", SUFFIX].iter().all(|suffix| !sibling(log, suffix).exists())
 }
 
 pub(crate) fn event_hash(event: &AuditEvent) -> serde_json::Result<String> {
@@ -122,6 +122,8 @@ pub(crate) struct Scan {
     /// The end of the events the head covers.
     pub position: Position,
     pub tail_bytes: u64,
+    /// Set if some of the events are only there.
+    pub journal: Option<Entry>,
 }
 
 impl Scan {
@@ -146,8 +148,10 @@ fn read_optional(path: &Path) -> Result<Option<String>, VerifyError> {
 
 /// Checks every event from `start` to the signed head and hands it to `visit`.
 /// Bytes after them are only counted: they may be an append in progress.
+/// `stored` is looked up after the checkpoints were read.
 pub(crate) fn scan(
     log: &Path,
+    stored: impl FnOnce(&Path) -> io::Result<Stored>,
     key: &VerifyingKey,
     anchors: &[SignedSeal],
     start: Position,
@@ -156,9 +160,9 @@ pub(crate) fn scan(
     // Read in the reverse of the order they are written, so that a log being
     // appended to never looks shorter than its seals.
     let mut seals: Vec<SignedSeal> = Vec::new();
-    let stored = read_optional(&sibling(log, ".checkpoints"))?.unwrap_or_default();
+    let lines = read_optional(&sibling(log, ".checkpoints"))?.unwrap_or_default();
     // A line without its newline is a checkpoint that was never finished.
-    for line in stored.split_inclusive('\n').filter(|line| line.ends_with('\n')) {
+    for line in lines.split_inclusive('\n').filter(|line| line.ends_with('\n')) {
         seals.push(
             SignedSeal::parse(line.trim_end_matches('\n'))
                 .ok_or(VerifyError::BadSeal("a checkpoint"))?,
@@ -172,8 +176,11 @@ pub(crate) fn scan(
             seal.open(SealKind::Checkpoint, key).ok_or(VerifyError::BadSeal("a checkpoint"))?;
         expected.push(seal);
     }
-    let head = read_optional(&sibling(log, ".head"))?.ok_or(VerifyError::MissingHead)?;
-    let head = SignedSeal::parse(&head).ok_or(VerifyError::BadSeal("the head"))?;
+    let stored = stored(log).map_err(|source| match source.kind() {
+        io::ErrorKind::NotFound => VerifyError::MissingHead,
+        _ => VerifyError::Io { path: sibling(log, ".head"), source },
+    })?;
+    let head = SignedSeal::parse(&stored.head).ok_or(VerifyError::BadSeal("the head"))?;
     let head = head.open(SealKind::Head, key).ok_or(VerifyError::BadSeal("the head"))?;
     if let Some(later) = expected.iter().find(|c| c.size > head.size) {
         return Err(VerifyError::Truncated { sealed: later.size, found: head.size });
@@ -188,11 +195,9 @@ pub(crate) fn scan(
     let mut expected = expected.into_iter().peekable();
 
     let io = |source| VerifyError::Io { path: log.to_owned(), source };
-    let mut file = File::open(log).map_err(io)?;
-    let total_bytes = file.metadata().map_err(io)?.len();
+    let total_bytes = std::fs::metadata(log).map_err(io)?.len();
     let Position { size, mut previous, mut merkle, mut bytes } = start;
-    file.seek(SeekFrom::Start(bytes)).map_err(io)?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(stored.read_from(bytes).map_err(io)?);
     let mut line = String::new();
     for sequence in size..=head.size {
         while let Some(seal) = expected.next_if(|seal| seal.size == sequence) {
@@ -239,6 +244,7 @@ pub(crate) fn scan(
         checkpoints,
         tail_bytes: total_bytes.saturating_sub(bytes),
         position: Position { size: head.size, previous, merkle, bytes },
+        journal: stored.journal,
     })
 }
 
@@ -249,7 +255,7 @@ pub fn verify_log(
     key: &VerifyingKey,
     anchors: &[SignedSeal],
 ) -> Result<VerifyReport, VerifyError> {
-    let scan = scan(log, key, anchors, Position::default(), |_| {})?;
+    let scan = scan(log, Stored::open, key, anchors, Position::default(), |_| {})?;
     if scan.tail_bytes > 0 {
         return Err(VerifyError::UnsealedTail(scan.tail_bytes));
     }
@@ -283,7 +289,7 @@ impl LogReader {
 
     /// Verifies and visits the records added since the last call.
     pub fn read_new(&mut self, visit: impl FnMut(&Record)) -> Result<VerifyReport, VerifyError> {
-        let scan = scan(&self.log, &self.key, &[], self.position.clone(), visit)?;
+        let scan = scan(&self.log, Stored::open, &self.key, &[], self.position.clone(), visit)?;
         let report = scan.report(0);
         self.position = scan.position;
         Ok(report)

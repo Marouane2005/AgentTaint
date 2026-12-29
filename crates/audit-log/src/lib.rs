@@ -1,13 +1,17 @@
 //! Tamper-evident audit log.
 //!
-//! Three files make up a log:
+//! Three files make up a log that is not in use:
 //! - `<log>`: one JSON record per line, each event linked to the previous one.
 //! - `<log>.head`: the signed length and hashes of the log, replaced after
 //!   every append. It is what makes cutting off the tail detectable.
 //! - `<log>.checkpoints`: signed Merkle roots at regular intervals. A copy kept
 //!   elsewhere also detects a rollback of all three files.
+//!
+//! While it is written to, `<log>.journal` has the latest appends as well. They
+//! are on disk there before they are in the others.
 
 mod approval;
+mod journal;
 mod keys;
 mod merkle;
 mod seal;
@@ -19,6 +23,7 @@ pub use approval::{
     sign_stop,
 };
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
+pub use journal::Stored;
 pub use keys::{KeyError, generate_key_pair, read_signing_key, read_verifying_key};
 pub use seal::{Seal, SealKind, SignedSeal};
 pub use store::{AuditLog, OpenError};

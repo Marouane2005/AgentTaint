@@ -8,12 +8,12 @@
 //! How the bytes travel is up to a command, usually `ssh`.
 #![cfg(unix)]
 
-use agent_os_audit_log::{LogReader, VerifyError, VerifyingKey};
+use agent_os_audit_log::{LogReader, Stored, VerifyError, VerifyingKey};
 use agent_os_contracts::{CollectionAlarm, CollectionStatus, ContractVersion};
 use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
 use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -67,11 +67,10 @@ pub fn send(log: &Path, input: impl BufRead, mut output: impl Write) -> io::Resu
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
         read => read?,
     };
-    let head = std::fs::read_to_string(sibling(log, ".head"))?;
-    writeln!(output, "{}", serde_json::to_string(&Seals { head, checkpoints })?)?;
-    let mut file = File::open(log)?;
-    file.seek(SeekFrom::Start(held))?;
-    io::copy(&mut file, &mut output)?;
+    let stored = Stored::open(log)?;
+    let seals = Seals { head: stored.head.clone(), checkpoints };
+    writeln!(output, "{}", serde_json::to_string(&seals)?)?;
+    io::copy(&mut stored.read_from(held)?, &mut output)?;
     output.flush()
 }
 

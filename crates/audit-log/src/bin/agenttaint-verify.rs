@@ -9,7 +9,8 @@ use std::{error::Error, path::PathBuf, process::ExitCode};
 /// could not run.
 #[derive(Parser)]
 struct Args {
-    /// The log; its .head and .checkpoints files must be next to it.
+    /// The log; its .head and .checkpoints files must be next to it, and its
+    /// .journal if there is one.
     log: PathBuf,
     /// Public key of the log (log.pub).
     #[arg(long)]

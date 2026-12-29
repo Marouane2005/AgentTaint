@@ -212,6 +212,220 @@ fn a_failed_write_stops_the_log() {
     assert!(append().unwrap_err().to_string().contains("reopen"));
 }
 
+/// The entries in the journal of `log`.
+fn journal(log: &Path) -> Vec<serde_json::Value> {
+    let bytes = fs::read(log.with_extension("journal")).unwrap();
+    let mut entries = Vec::new();
+    let mut at = 0;
+    while let Some(length) = bytes.iter().skip(at).position(|b| *b == b'\n') {
+        let line = String::from_utf8(bytes[at..at + length].to_vec()).unwrap();
+        // What follows may be the rest of an older one.
+        let Some((_, entry)) = line.split_once(' ').filter(|(hash, e)| sha256_hex(e) == *hash)
+        else {
+            break;
+        };
+        entries.push(serde_json::from_str(entry).unwrap());
+        at += (length + 1).next_multiple_of(4096);
+    }
+    entries
+}
+
+fn write_journal(log: &Path, entries: &[serde_json::Value]) {
+    let mut bytes = Vec::new();
+    for entry in entries {
+        let entry = entry.to_string();
+        bytes.extend(format!("{} {entry}\n", sha256_hex(&entry)).bytes());
+        bytes.resize(bytes.len().next_multiple_of(4096), 0);
+    }
+    fs::write(log.with_extension("journal"), bytes).unwrap();
+}
+
+/// A log of ten events as it was before the last seven, as it is after them,
+/// and a journal with these from before the machine was started again.
+fn interrupted() -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<serde_json::Value>) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("log");
+    let read = || FILES.iter().map(|f| fs::read(dir.path().join(f)).unwrap_or_default()).collect();
+    write_events(&mut open(&path).unwrap(), 3);
+    let before = read();
+    let mut log = open(&path).unwrap();
+    write_events(&mut log, 7);
+    let after = read();
+    let mut entries = journal(&path);
+    entries.iter_mut().for_each(|entry| entry["boot"] = json!("earlier"));
+    assert_eq!(entries.len(), 7);
+    (before, after, entries)
+}
+
+#[test]
+fn nothing_is_lost_whatever_of_the_files_reached_the_disk() {
+    let (before, after, entries) = interrupted();
+    let public = key(1).verifying_key();
+    let heads = [before[1].as_slice(), &after[1], b"", b"{\"seal\""];
+    for cut in (before[0].len()..=after[0].len()).step_by(211).chain([after[0].len()]) {
+        for (head, checkpoints) in
+            heads.iter().flat_map(|head| [(head, &before[2]), (head, &after[2])])
+        {
+            let files = [after[0][..cut].to_vec(), head.to_vec(), checkpoints.clone()];
+            let (dir, path) = install(&files);
+            write_journal(&path, &entries);
+            // Readers find everything before anybody repairs it.
+            assert_eq!(verify_log(&path, &public, &[]).unwrap().events, 10, "{cut}");
+            let mut reader = LogReader::new(&path, public);
+            assert_eq!(reader.read_new(|_| {}).unwrap().events, 10);
+            let mut seen = 0;
+            let log = AuditLog::open(&path, key(1), 4, 0, |_| seen += 1).unwrap();
+            assert_eq!((seen, log.next_sequence()), (10, 10));
+            drop(log);
+            for (name, bytes) in FILES.iter().zip(&after) {
+                assert_eq!(&fs::read(dir.path().join(name)).unwrap(), bytes, "{name} {cut}");
+            }
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3, "files were left behind");
+        }
+    }
+}
+
+#[test]
+fn an_append_that_was_cut_off_in_the_journal_never_happened() {
+    let (before, _, entries) = interrupted();
+    let (_dir, path) = install(&before.try_into().unwrap());
+    write_journal(&path, &entries);
+    let file = path.with_extension("journal");
+    let whole = fs::read(&file).unwrap();
+    let last = 6 * 4096;
+    let end = whole.iter().rposition(|b| *b == b'\n').unwrap();
+    for at in (last..=end).step_by(97).chain([end]) {
+        let mut torn = whole.clone();
+        torn[at..].fill(0);
+        fs::write(&file, torn).unwrap();
+        let report = verify_log(&path, &key(1).verifying_key(), &[]).unwrap();
+        assert_eq!((report.events, report.checkpoints), (9, 0), "cut at {at}");
+    }
+    assert_eq!(open(&path).unwrap().next_sequence(), 9);
+    assert_eq!(verify_log(&path, &key(1).verifying_key(), &[]).unwrap().checkpoints, 2);
+}
+
+#[test]
+fn invariant_07_the_journal_hides_no_tampering() {
+    let (before, after, mut entries) = interrupted();
+    let public = key(1).verifying_key();
+    let files = |log: &[u8], head: &[u8]| [log.to_vec(), head.to_vec(), after[2].clone()];
+
+    // What replaced the end of the log is kept.
+    let garbage = [&before[0][..], b"{\"something\":\"else\"}\n"].concat();
+    let (dir, path) = install(&files(&garbage, &after[1]));
+    write_journal(&path, &entries);
+    assert_eq!(open(&path).unwrap().next_sequence(), 11);
+    let discarded = fs::read(dir.path().join("log.discarded-10-0")).unwrap();
+    assert_eq!(discarded, garbage[before[0].len()..]);
+    assert_eq!(verify_log(&path, &public, &[]).unwrap().events, 11);
+
+    // Without a restart, nothing can be missing by accident.
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let mut current = entries.clone();
+    current.iter_mut().for_each(|entry| entry["boot"] = json!(boot.trim()));
+    let (_dir, path) = install(&files(&before[0], &after[1]));
+    write_journal(&path, &current);
+    assert!(matches!(verify_log(&path, &public, &[]), Err(VerifyError::Truncated { .. })));
+
+    // The journal speaks only for the events it has.
+    let mut changed = after[0].clone();
+    let at = changed.iter().position(|b| *b == b'0').unwrap();
+    changed[at] = b'1';
+    for log in [&changed[..], &before[0][..before[0].len() - 1]] {
+        let (_dir, path) = install(&files(log, &after[1]));
+        write_journal(&path, &entries);
+        assert!(verify_log(&path, &public, &[]).is_err());
+        assert!(matches!(open(&path), Err(OpenError::Tampered(_))));
+        assert_eq!(fs::read(&path).unwrap(), log, "evidence is left alone");
+    }
+
+    // An old one does not take anything back.
+    let (dir, path) = install(&files(&after[0], &after[1]));
+    write_journal(&path, &entries[..4]);
+    assert_eq!(verify_log(&path, &public, &[]).unwrap().events, 10);
+    assert_eq!(open(&path).unwrap().next_sequence(), 10);
+    assert_eq!(fs::read(dir.path().join("log")).unwrap(), after[0]);
+
+    // One written by somebody else proves nothing.
+    let lines = entries[6]["lines"].as_str().unwrap().replace("\"n\":6", "\"n\":7");
+    entries[6]["lines"] = json!(lines);
+    let (_dir, path) = install(&files(&before[0], &before[1]));
+    fs::remove_file(path.with_extension("checkpoints")).unwrap();
+    write_journal(&path, &entries);
+    assert!(verify_log(&path, &public, &[]).is_err());
+    assert!(matches!(open(&path), Err(OpenError::Tampered(VerifyError::PayloadMismatch(9)))));
+    assert_eq!(fs::read(&path).unwrap(), before[0]);
+}
+
+#[test]
+fn a_journal_that_ran_full_still_has_what_is_not_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("log");
+    let mut log = open(&path).unwrap();
+    // More entries than fit, then one that does not fit at all.
+    write_events(&mut log, 300);
+    let long = json!({ "text": "x".repeat(3 << 20) });
+    let check = |count: usize, events: u64| {
+        let mut entries = journal(&path);
+        // Older ones may follow, which the log is past.
+        let start = usize::try_from(entries[0]["start"].as_u64().unwrap()).unwrap();
+        entries.truncate(count);
+        entries.iter_mut().for_each(|entry| entry["boot"] = json!("earlier"));
+        let files = FILES.map(|name| fs::read(dir.path().join(name)).unwrap());
+        let (_dir, copy) = install(&[files[0][..start].to_vec(), vec![], files[2].clone()]);
+        write_journal(&copy, &entries);
+        let report = verify_log(&copy, &key(1).verifying_key(), &[]).unwrap();
+        assert_eq!(report.events, events);
+        assert_eq!(open(&copy).unwrap().next_sequence(), events);
+        assert_eq!(fs::read(&copy).unwrap(), files[0]);
+    };
+    check(300 - 256, 300);
+    log.append("s", EventKind::InputObserved, &long, None, 0).unwrap();
+    check(1, 301);
+    write_events(&mut log, 2);
+    check(2, 303);
+}
+
+#[test]
+fn appends_from_many_threads_are_all_there() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("log");
+    let log = open(&path).unwrap();
+    let mut events: Vec<AuditEvent> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|thread| {
+                let mut log = &log;
+                let public = key(1).verifying_key();
+                let path = &path;
+                scope.spawn(move || {
+                    let append = |n: u64| {
+                        let payload = json!({ "thread": thread, "n": n });
+                        let event =
+                            log.append("s", EventKind::Decision, &payload, None, n).unwrap();
+                        // It can be read as soon as the append returns.
+                        let events = LogReader::new(path, public).read_new(|_| {}).unwrap().events;
+                        assert!(events > event.sequence);
+                        event
+                    };
+                    (0..25).map(append).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    });
+    let anchor = log.checkpoint(0).unwrap();
+    drop(log);
+    events.sort_by_key(|event| event.sequence);
+    let mut stored = Vec::new();
+    LogReader::new(&path, key(1).verifying_key())
+        .read_new(|record| stored.push(record.event.clone()))
+        .unwrap();
+    assert_eq!((stored.len(), &stored), (200, &events));
+    let report = verify_log(&path, &key(1).verifying_key(), &[anchor]).unwrap();
+    assert_eq!((report.events, report.checkpoints, report.anchors), (200, 51, 1));
+}
+
 fn claims(decision: &str, action: &str) -> ApprovalClaims {
     ApprovalClaims {
         contract_version: ContractVersion::CURRENT,
