@@ -1,6 +1,8 @@
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
-use agent_os_audit_log::{AuditLog, SigningKey, VerifyError};
+use agent_os_audit_log::{
+    Anchor, AuditLog, Outside, SigningKey, VerifyError, Witness, verify_anchored,
+};
 use agent_os_compliance_export::{BundleError, Manifest, create, verify};
 use agent_os_contracts::{AuditSink, EventKind};
 use ed25519_dalek::Signer;
@@ -249,4 +251,40 @@ fn siem_files_have_every_event() {
         (&events[3]["user"]["name"], &events[3]["event"]["dataset"]),
         (&json!("sam"), &json!("agenttaint.control"))
     );
+}
+
+#[test]
+fn invariant_07_a_bundle_has_the_receipts_and_hides_no_missing_checkpoint() {
+    let office = Office::new();
+    let witness = office.path("witness");
+    fs::write(&witness, "").unwrap();
+    let anchors = || -> Vec<Box<dyn Anchor>> { vec![Box::new(Witness::new(witness.clone()))] };
+    let open = || {
+        let (path, key) = (office.path("audit.log"), office.log.clone());
+        AuditLog::open_anchored(&path, key, 2, 0, anchors(), |_| {}).unwrap()
+    };
+    let mut log = open();
+    log.append("s", EventKind::InputObserved, &json!({}), None, 0).unwrap();
+    drop(log);
+    office.export().unwrap();
+    office.check().unwrap();
+    let outside = Outside {
+        witness: Some(fs::read_to_string(&witness).unwrap()),
+        authority: None,
+        max_delay_ms: 0,
+    };
+    let copy = office.path("bundle/audit.log");
+    let report = verify_anchored(&copy, &office.log.verifying_key(), &[], &outside).unwrap();
+    assert_eq!((report.anchors[0].checkpoints, report.anchors[0].events), (2, 4));
+
+    fs::remove_dir_all(office.path("bundle")).unwrap();
+    let path = office.path("audit.log.checkpoints");
+    let text = fs::read_to_string(&path).unwrap();
+    let (_, rest) = text.split_once('\n').unwrap();
+    let (_, last) = rest.split_once('\n').unwrap();
+    // The checkpoint over 3 events was the first that got an anchor.
+    fs::write(&path, last).unwrap();
+    let error = office.export().unwrap_err();
+    let missing = VerifyError::MissingCheckpoint(3).to_string();
+    assert!(error.to_string().contains(&missing), "{error}");
 }

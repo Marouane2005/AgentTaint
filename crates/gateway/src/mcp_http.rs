@@ -116,7 +116,7 @@ impl Upstream {
         for name in FORWARDED {
             headers.extend(client.get(name).map(|value| (*name, value)));
         }
-        self.send(socket, method, &headers, body)
+        self.send(socket, method, &headers, body.map(str::as_bytes))
     }
 
     /// Sends one request over `socket` and reads the head of the answer.
@@ -126,7 +126,7 @@ impl Upstream {
         socket: TcpStream,
         method: &str,
         headers: &[(&str, &str)],
-        body: Option<&str>,
+        body: Option<&[u8]>,
     ) -> Result<Answer, wire::WireError> {
         let mut stream: Box<dyn Duplex> = match &self.tls {
             None => Box::new(socket),
@@ -144,7 +144,7 @@ impl Upstream {
         }
         let target = &self.url[url::Position::BeforePath..url::Position::AfterQuery];
         write_head(&mut stream, &format!("{method} {target} HTTP/1.1"), headers)?;
-        stream.write_all(body.unwrap_or_default().as_bytes())?;
+        stream.write_all(body.unwrap_or_default())?;
         stream.flush()?;
         read_response(BufReader::new(stream), method)
     }

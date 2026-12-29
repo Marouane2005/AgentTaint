@@ -216,7 +216,7 @@ fn fetch(url: Url, form: Option<(&str, Option<&str>)>) -> Result<Value, Reason> 
     let method = if form.is_some() { "POST" } else { "GET" };
     let socket = upstream.connect().map_err(|_| "provider-unreachable")?;
     socket.set_read_timeout(Some(TIMEOUT)).map_err(|_| "provider-unreachable")?;
-    let answer = upstream.send(socket, method, &headers, form.map(|(body, _)| body));
+    let answer = upstream.send(socket, method, &headers, form.map(|(body, _)| body.as_bytes()));
     let mut answer = answer.map_err(|_| "provider-unreachable")?;
     match answer.status {
         200 => {}

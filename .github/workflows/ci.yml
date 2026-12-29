@@ -103,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [argument, audit_log, contracts, graphql, http, lsp, machine, mcp, policy, recording, sandbox_spec, tokens, workspace]
+        target: [argument, audit_log, contracts, graphql, http, lsp, machine, mcp, policy, receipt, recording, sandbox_spec, tokens, workspace]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal

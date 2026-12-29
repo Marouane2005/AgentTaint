@@ -15,7 +15,7 @@ use agent_os_gateway::mcp_http::{McpHttp, bind};
 use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
-    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, apply, explain,
+    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, anchor, apply, explain,
     system_clock,
 };
 use clap::{Args, Parser, Subcommand};
@@ -225,8 +225,15 @@ enum Command {
         #[command(subcommand)]
         action: CapabilityAction,
     },
+    /// Anchor everything in the audit log now, with `anchoring` in the
+    /// configuration. For the end of a session: a gateway that runs anchors on
+    /// its own, and one that starts anchors what the last one left.
+    Anchor {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Check an audit log. `agenttaint-verify` does the same without the rest
-    /// of the gateway.
+    /// of the gateway, and also checks its anchors.
     Verify {
         log: PathBuf,
         #[arg(long)]
@@ -480,6 +487,7 @@ fn main() -> ExitCode {
                 .and_then(|approver| export(&approver, &folder))
         }
         Command::Capability { action } => capability(action),
+        Command::Anchor { config } => anchor_log(&config),
         Command::Verify { log, public_key } => verify(&log, &public_key),
     };
     result.unwrap_or_else(|error| {
@@ -907,6 +915,11 @@ fn apply_for_fleet(
     let mut request = String::new();
     io::stdin().lock().take(MAX_REQUEST_BYTES).read_line(&mut request)?;
     respond(&apply(&Config::load(config)?, approver, valid_for, &request)?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn anchor_log(config: &Path) -> Result<ExitCode, Failure> {
+    println!("OK: {} events anchored", anchor(&Config::load(config)?)?);
     Ok(ExitCode::SUCCESS)
 }
 

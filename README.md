@@ -246,9 +246,41 @@ People appear under a name such as `dana-3c728298ecf3`. Its end belongs to the a
 agenttaint-verify demo/audit.log --public-key demo/log.pub
 ```
 
-This works offline and needs only the log files and the public key. To detect a rollback of all the log files, collect them on another machine as described below, or keep copies of lines from `audit.log.checkpoints` there and pass each one with `--anchor`.
+This works offline and needs only the log files and the public key. To detect a rollback of all the log files, [anchor the log](#anchor-the-log), collect it on another machine as described below, or keep copies of lines from `audit.log.checkpoints` there and pass each one with `--anchor`.
 
 URLs, paths, recipients and commands are logged in full because an approver has to see them. Other text and secrets are logged as digests, except for the short excerpts that serve as evidence. Treat the log as confidential.
+
+### Anchor the log
+
+Somebody with the log key can sign a new history. Give the checkpoints to somebody else, and they cannot do so unnoticed. In `agenttaint.json`, with one of the two or both:
+
+```json
+"anchoring": {
+  "witness": "/mnt/witness/berlin.txt",
+  "timestamp_authority": {"url": "http://timestamp.example/tsa", "certificates": "tsa-root.pem"}
+}
+```
+
+- **`witness`** is a file that a separate party creates and controls, one for each log. The gateway only needs to read it and append to it; make sure that it can do nothing else, for example with `chattr +a` as root or on a server of the other party. It gets every checkpoint, and so shows any history that was cut or rewritten. A witness that the gateway's operator can change proves nothing.
+- **`timestamp_authority`** is a service that speaks RFC 3161. It gets only a digest. Its signature shows when a checkpoint existed, but not whether there was another one: use it together with a witness or the [collector](#collect-the-logs-of-many-gateways) to notice a rollback.
+
+Every 64 events (`checkpoint_every`) and at every start, the gateway waits until the checkpoint has arrived and keeps a receipt in `audit.log.anchors`. **While it cannot, it refuses everything**, with the reason `audit-unavailable` and the cause on standard error. Nor does it start with events that it cannot anchor. It goes on by itself when the anchor is back. A log that is behind its witness stops it for good, because then something was put back.
+
+Events since the last checkpoint are not anchored yet. At the end of a session, this does it:
+
+```sh
+agenttaint-gateway anchor --config demo/agenttaint.json
+```
+
+To verify, get the witness's file from the party that has it and the root certificate from the authority:
+
+```sh
+agenttaint-verify demo/audit.log --public-key demo/log.pub --witness berlin.txt --timestamp-ca tsa-root.pem
+```
+
+This also prints how many events are anchored. It fails if a checkpoint is missing, disagrees or was stamped more than 10 minutes late (`--max-delay`). After an outage of the authority, one stamp can honestly be later than that. If anchoring was off for a while, the checkpoints from then have no anchor, and that is reported too.
+
+The approver's `control.log` is not anchored; collect it.
 
 ### Collect the logs of many gateways
 
