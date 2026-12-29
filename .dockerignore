@@ -1,0 +1,9 @@
+# Only what the build needs. Keys, logs and recordings must not get into a layer.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!crates
+!scripts/third-party-licenses.sh
+**/*.key
+**/*.log

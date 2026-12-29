@@ -27,6 +27,8 @@ default-groups = ["dev"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/agenttaint_sdk"]
 
+[tool.hatch.build.targets.wheel.hooks.custom]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

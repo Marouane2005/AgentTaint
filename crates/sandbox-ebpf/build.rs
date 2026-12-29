@@ -15,7 +15,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let clang = var("CLANG").unwrap_or_else(|_| "clang".into());
     // `-g` adds the type information that fits the programs to other kernels.
     let status = Command::new(&clang)
-        .args(["-target", "bpf", "-O2", "-g", "-Wall", "-Wextra", "-Werror", "-c", SOURCE, "-o"])
+        .args(["-target", "bpf", "-O2", "-g", "-Wall", "-Wextra", "-Werror", "-c", SOURCE])
+        // The folder of the checkout would end up in the program.
+        .args(["-ffile-compilation-dir=.", "-o"])
         .arg(format!("{}/sandbox.bpf.o", var("OUT_DIR")?))
         .status()
         .map_err(|e| format!("this crate needs clang with the bpf target; {clang}: {e}"))?;

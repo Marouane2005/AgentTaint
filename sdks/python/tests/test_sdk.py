@@ -564,3 +564,16 @@ def test_the_command_runs_the_programs(tmp_path):
     missing = {**os.environ, "AGENTTAINT_BIN": str(tmp_path)}
     failed = subprocess.run([*base, "verify"], env=missing, capture_output=True, text=True)
     assert failed.returncode == 1 and "agenttaint-gateway is not in" in failed.stderr
+
+
+def test_programs_in_the_package_come_before_the_path(tmp_path, monkeypatch):
+    for folder in ("bundled", "path", "chosen"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "agenttaint-gateway").touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "path"))
+    monkeypatch.delenv("AGENTTAINT_BIN")
+    assert find_program("agenttaint-gateway") == str(tmp_path / "path/agenttaint-gateway")
+    monkeypatch.setattr("agenttaint_sdk.programs.BUNDLED", tmp_path / "bundled")
+    assert find_program("agenttaint-gateway") == str(tmp_path / "bundled/agenttaint-gateway")
+    monkeypatch.setenv("AGENTTAINT_BIN", str(tmp_path / "chosen"))
+    assert find_program("agenttaint-gateway") == str(tmp_path / "chosen/agenttaint-gateway")

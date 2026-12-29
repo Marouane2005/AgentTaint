@@ -1,0 +1,52 @@
+# The gateway in front of an MCP server, and its dashboard. README.md,
+# "Containers", has the steps.
+name: agenttaint
+
+x-service: &service
+  image: agenttaint:0.1.0
+  build: .
+  # Whoever owns ./agenttaint. The keys and the log are readable only for them.
+  user: "${AGENTTAINT_UID:-1000}:${AGENTTAINT_GID:-1000}"
+  # Both listen on loopback only and refuse any other address, so a published
+  # port would not reach them.
+  network_mode: host
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  # Creates the keys and the configuration, once.
+  init:
+    <<: *service
+    profiles: [setup]
+    network_mode: none
+    volumes: ["./agenttaint/gateway:/data"]
+    command: [init, /data]
+
+  gateway:
+    <<: *service
+    restart: unless-stopped
+    volumes: ["./agenttaint/gateway:/data"]
+    command:
+      - serve-mcp
+      - --config=/data/agenttaint.json
+      - --task=${AGENTTAINT_TASK:-}
+      - --listen=127.0.0.1:8808
+      - --upstream=${AGENTTAINT_UPSTREAM:-http://127.0.0.1:8080/mcp}
+
+  dashboard:
+    <<: *service
+    restart: unless-stopped
+    volumes:
+      - ./agenttaint/gateway:/data
+      # Only here: whoever has this key can approve.
+      - ./agenttaint/approver/approver.key:/approver.key:ro
+    command:
+      - dashboard
+      - --config=/data/agenttaint.json
+      - --key=/approver.key
+      - --log-public-key=/data/log.pub
+      - --approver=${AGENTTAINT_APPROVER:-operator}
+      - --listen=127.0.0.1:8810
