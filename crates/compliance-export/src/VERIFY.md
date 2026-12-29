@@ -17,6 +17,7 @@ This needs no network and exits with 0 only if
 | `audit.log` | Every decision of the gateway, one JSON record per line. Signed with the log key. |
 | `control.log` | What people approved, denied, stopped and changed. Signed with the approver's key. |
 | `*.head`, `*.checkpoints` | The signed end of each log, and signed Merkle roots over its events. |
+| `audit.log.anchors` | If the log is anchored: receipts of the witness and the timestamp authority for its checkpoints. |
 | `events.cef` | Both logs in Common Event Format. |
 | `events.ndjson` | Both logs in Elastic Common Schema, one JSON document per line. `event.original` is the line of the log. |
 | `manifest.json` | Digests of the files, the size and time span of the logs, and the digest of every policy that decisions were made under. |
@@ -26,5 +27,13 @@ A bundle shows the logs as they were when it was made. If you kept a line of `au
 ```sh
 agenttaint-verify audit.log --public-key log.pub --anchor earlier-checkpoint.json
 ```
+
+If there is an `audit.log.anchors`, parties outside the gateway know the checkpoints. Get the witness's file from whoever controls it, and the root certificate from the timestamp authority, not from whoever gave you the bundle. This finds a history that was written anew, even with the right key:
+
+```sh
+agenttaint-verify audit.log --public-key log.pub --witness witness.txt --timestamp-ca authority.pem
+```
+
+Events after the last anchored checkpoint, whose number it prints, are vouched for by the log key alone.
 
 The logs contain addresses, paths, recipients and commands in clear text. Keep the bundle confidential.

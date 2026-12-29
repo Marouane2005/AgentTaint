@@ -6,12 +6,14 @@
 
 mod siem;
 
-use agent_os_audit_log::{LogReader, SigningKey, Stored, VerifyError, VerifyingKey, verify_log};
-use agent_os_contracts::{ContractVersion, DecisionRecord, EventKind};
+use agent_os_audit_log::{
+    LogReader, SigningKey, Stored, VerifyError, VerifyingKey, parse_receipts, verify_log,
+};
+use agent_os_contracts::{ContractVersion, DecisionRecord, EventKind, sha256_hex};
 use ed25519_dalek::{Signature, Signer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ const ECS: &str = "events.ndjson";
 const INSTRUCTIONS: &str = "VERIFY.md";
 /// The gateway's log, and the approver's.
 const LOGS: [&str; 2] = ["audit.log", "control.log"];
+const RECEIPTS: &str = ".anchors";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
@@ -148,26 +151,56 @@ fn read_logs(
     Ok(contents)
 }
 
+fn part_of(log: &Path, part: &str) -> PathBuf {
+    let mut name = log.as_os_str().to_owned();
+    name.push(part);
+    name.into()
+}
+
+/// Copies the receipts of a log that was copied before. In a log in use there
+/// can be some by now for checkpoints that came after the copy. Any other whose
+/// checkpoint is gone stays, so that the copy does not verify either.
+fn copy_receipts(from: &Path, to: &Path) -> Result<(), VerifyError> {
+    let read = |path: PathBuf| match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(VerifyError::Io { path, source }),
+    };
+    let Some(text) = read(part_of(from, RECEIPTS))? else { return Ok(()) };
+    let checkpoints = |log| -> Result<BTreeSet<String>, VerifyError> {
+        let text = read(part_of(log, ".checkpoints"))?.unwrap_or_default();
+        Ok(text.lines().map(sha256_hex).collect())
+    };
+    let (copied, current) = (checkpoints(to)?, checkpoints(from)?);
+    let mut kept = String::new();
+    for (receipt, line) in parse_receipts(&text)?.iter().zip(text.split_inclusive('\n')) {
+        let id = &receipt.checkpoint;
+        if copied.contains(id) || !current.contains(id) {
+            kept.push_str(line);
+        }
+    }
+    let path = part_of(to, RECEIPTS);
+    File::create_new(&path)
+        .and_then(|mut file| file.write_all(kept.as_bytes()))
+        .map_err(|source| VerifyError::Io { path, source })
+}
+
 /// Copies a log that may be in use, up to its last signed event.
 fn copy_log(from: &Path, to: &Path, key: &VerifyingKey) -> Result<(), VerifyError> {
-    let part = |log: &Path, suffix: &str| {
-        let mut name = log.as_os_str().to_owned();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
     let copy = || {
         // In the reverse of the order they are written, so that a log in use
         // never looks shorter than its seals.
-        match File::open(part(from, ".checkpoints")) {
+        match File::open(part_of(from, ".checkpoints")) {
             // A short log has no checkpoints yet.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            file => _ = io::copy(&mut file?, &mut File::create_new(part(to, ".checkpoints"))?)?,
+            file => _ = io::copy(&mut file?, &mut File::create_new(part_of(to, ".checkpoints"))?)?,
         }
         let stored = Stored::open(from)?;
-        File::create_new(part(to, ".head"))?.write_all(stored.head.as_bytes())?;
+        File::create_new(part_of(to, ".head"))?.write_all(stored.head.as_bytes())?;
         io::copy(&mut stored.read_from(0)?, &mut File::create_new(to)?)
     };
     copy().map_err(|source| VerifyError::Io { path: from.to_owned(), source })?;
+    copy_receipts(from, to)?;
     match verify_log(to, key, &[]) {
         Err(VerifyError::UnsealedTail(bytes)) => {
             let cut = || {

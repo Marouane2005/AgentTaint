@@ -25,11 +25,12 @@ Covers what is in this repository today: the AgentTaint Gateway and the crates i
 | **Compromised tool** | Its own process and results | Gets only calls that were allowed, rebuilt from the checked arguments. What it does afterwards is limited only if it runs in the sandbox. |
 | **Rogue sub-agent** | Its own tool calls and claims about where values came from | Its calls take the same path. Claimed origins never add trust. Agents in one session are told apart by their capabilities, if configured; what one of them read taints the actions of all. Messages between them are untrusted and keep their origin. An agent it starts gets part of its own rights. |
 | **Interceptor somebody else wrote** | Which actions it reports, and how it reads them | The gateway decides, and can only decide what it is asked: an interceptor that lets something pass unasked is not noticed. What it hands in is always untrusted, and it cannot call an argument harmless. |
+| **Operator who rewrites the log** | The log key and all files of the gateway | With anchoring, a witness that they do not control has every checkpoint, and a timestamp authority vouches for its time. They can still leave out or make up what comes after the last anchored checkpoint, and what the gateway logs in the first place. |
 | **Local user** | Files on the host | Log edits are detected without the signing key. See the limits below for a user who can read the key. |
 | **Web page in a local browser** | Requests to listeners on this machine | Every listener is bound to loopback and checks `Host` and `Origin`. The dashboard also needs the access token of a person, and their CSRF token for every change. An attempt to sign in at the identity provider counts only in the browser that began it, and once. |
 | **Account at the identity provider without a role** | Its own name, email and sign-in attempts | Only the groups in a signed ID token give a role. Names are made unique by the account, so nobody can take that of somebody else. Failures are on record. |
 
-The operator who writes the configuration, the user who writes the task and the person who approves are trusted. So is the identity provider, if one is configured: it decides who has which role.
+Apart from that, the operator who writes the configuration, the user who writes the task and the person who approves are trusted. So is the identity provider, if one is configured: it decides who has which role.
 
 ## Trust boundaries
 
@@ -65,12 +66,12 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | # | Invariant | Enforced by | Tested by |
 |---|---|---|---|
 | 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (3) |
-| 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. A policy in the kernel can only refuse, and refuses what it has no answer for. With `policy_bundle`, a gateway whose bundle is missing or refused does not start. | `policy-engine`: `invariant_02_*` (3); `policy-dsl` and `policy-backend-ebpf`: `invariant_02_*`; `sandbox-ebpf`: `invariant_02_*` (need root); `gateway`: `invariant_02_*` (6), `fail_closed.json` |
+| 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. A policy in the kernel can only refuse, and refuses what it has no answer for. With `policy_bundle`, a gateway whose bundle is missing or refused does not start. If an anchor cannot take the last checkpoint, nothing more is logged or released. | `policy-engine`: `invariant_02_*` (3); `audit-log`: `invariant_02_*`; `policy-dsl` and `policy-backend-ebpf`: `invariant_02_*`; `sandbox-ebpf`: `invariant_02_*` (need root); `gateway`: `invariant_02_*` (6), `fail_closed.json` |
 | 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. A rule in the policy language that lets one pass has to say so. | `taint-engine` and `policy-dsl`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
 | 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
-| 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks, and so does a failed recording. | `gateway`: `invariant_06_*` (3); `audit-log`: `invariant_06_*` |
-| 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors. The collector keeps copies on another machine that only take a log which continues them. An exported bundle is signed as a whole, and everything in it that is not a log is derived again to verify it. A policy bundle counts only with a publisher's signature, and the log tells which version an older one may not replace. | `audit-log`: `invariant_07_*` (7); `compliance-export`, `log-collector` and `gateway`: `invariant_07_*`; `audit_tamper.json` |
+| 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks, and so does a failed recording. | `gateway` and `audit-log`: `invariant_06_*` |
+| 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints. With `anchoring`, each checkpoint goes to a witness, a timestamp authority or both before the log goes on, and the verifier compares the log with what they have. The collector keeps copies on another machine that only take a log which continues them. An exported bundle is signed as a whole, and everything in it that is not a log is derived again to verify it. A policy bundle counts only with a publisher's signature, and the log tells which version an older one may not replace. | `audit-log`: `invariant_07_*`; `compliance-export`, `log-collector` and `gateway`: `invariant_07_*`; `audit_tamper.json` |
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
 | 10 | **Attenuation** | The whole chain is presented and every link checked against the one above. Revoking a link ends all below it. | `capabilities` and `gateway`: `invariant_10_*` (also for agents that agents start); `contracts`: `attenuation_refuses_every_kind_of_escalation` |
@@ -133,9 +134,14 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 
 **Audit log**
 
-- Whoever can read the log signing key can rewrite the log. Run the gateway as a different user from the agent.
+- Whoever can read the log signing key can rewrite the log, except for what is anchored. Run the gateway as a different user from the agent.
 - Whoever obtains a capability can use it in its session. It is not bound to a key of the agent.
-- Restoring an older copy of all three log files is only detected with the collector or an anchor kept elsewhere.
+- Restoring an older copy of all three log files is only detected with a witness, the collector or a checkpoint kept elsewhere.
+- Events after the last anchored checkpoint are vouched for by the log key alone. That is up to `checkpoint_every` of them, and the end of a session until the next start or `agenttaint-gateway anchor`.
+- A witness is as good as its separation. If the operator can change or replace its file, or the auditor gets it from the operator, it shows nothing.
+- A timestamp authority keeps no list. Its timestamps do not show that a log was cut back to an anchored checkpoint, or that a second history was signed at the same time. A history rewritten within `--max-delay` (10 minutes) keeps its times. Whether the authority's certificate was revoked is not checked.
+- Whoever can cut off an anchor can stop the gateway. That is intended. An authority that answers slowly delays the decision that makes a checkpoint due.
+- The approver's log is not anchored.
 - The log contains destinations, commands and short excerpts in clear text.
 - A recording for replays contains everything the agent read and wrote. It is not signed. A replay notices a changed request, but not a changed answer that no decision depended on.
 

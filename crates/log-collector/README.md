@@ -35,6 +35,8 @@ command="agenttaint-collector send /srv/agenttaint/audit.log",restrict ssh-ed255
 
 A copy in `logs/berlin/` is a normal log: `agenttaint-verify logs/berlin/audit.log --public-key berlin.pub` checks it. A line of its `audit.log.checkpoints` can serve as `--anchor` for the original.
 
+Receipts of [anchors](../audit-log/README.md#anchors) are not collected. The witness's file can be checked against a copy, timestamps cannot.
+
 What was changed before the first transfer, or between the last one and now, is not noticed if the log still verifies. Collect often.
 
 - **Contract version:** that of the logs, `ContractVersion::CURRENT`

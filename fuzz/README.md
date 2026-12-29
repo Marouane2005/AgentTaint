@@ -14,6 +14,7 @@ One for every place where the platform reads something that an attacker, or a br
 | `mcp` | JSON-RPC from both sides | No call is passed on without an event. |
 | `policy` | Policies in both languages | Cedar accepts whatever the checker accepts. |
 | `policy_bundle` | Signed policy bundles, and their content once it is signed | Nothing unsigned is accepted. What can be signed can be loaded, and only with the right key. |
+| `receipt` | Receipts of anchors, and answers of a timestamp authority | Nobody but the authority can say another time. |
 | `recording` | The file a replay reads | |
 | `sandbox_spec` | Sandbox specs | No accepted spec grants `/` or climbs with `..`. |
 | `tokens` | Approvals, stops, capabilities, ID tokens | Nothing unsigned is accepted. |

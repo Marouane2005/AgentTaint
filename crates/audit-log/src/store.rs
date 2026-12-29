@@ -1,12 +1,16 @@
+use crate::anchor::{Anchor, Receipt, parse_held};
 use crate::journal::{self, Entry, Journal, Stored, boot_id};
 use crate::merkle::Merkle;
 use crate::seal::{Seal, SealKind, SignedSeal};
-use crate::verify::{Position, Record, VerifyError, is_fresh, scan, sibling};
+use crate::verify::{
+    Position, Record, VerifyError, check_witness, is_fresh, read_receipts, scan, sibling,
+};
 use agent_os_contracts::{
     AuditError, AuditEvent, AuditSink, ContractVersion, EventKind, GENESIS_HASH, sha256_hex,
 };
 use ed25519_dalek::SigningKey;
 use fs4::fs_std::FileExt;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -27,13 +31,39 @@ pub enum OpenError {
     Append(#[from] AuditError),
 }
 
+/// How long an anchor that failed is left alone, so that refusing is quick.
+const RETRY_MS: u64 = 5_000;
+
+struct Link {
+    anchor: Box<dyn Anchor>,
+    /// It does not have the last checkpoint yet.
+    is_waiting: bool,
+}
+
+/// Gives the checkpoints of a log to its anchors.
+struct Anchoring {
+    links: Vec<Link>,
+    /// Where the log is.
+    path: PathBuf,
+    /// The last checkpoint. It is on disk.
+    last: Option<SignedSeal>,
+    /// When an anchor failed last, and how.
+    refused: Option<(u64, String)>,
+    /// A receipt was perhaps written in part.
+    failed: bool,
+}
+
 /// The single writer of a log.
 ///
 /// Threads can share it: `&AuditLog` is an [`AuditSink`] too. What they append
-/// while the disk is busy is then written together, with one sync.
+/// while the disk is busy is then written together, with one sync. With anchors
+/// they take turns instead, because nothing may follow a checkpoint before it is
+/// anchored.
 pub struct AuditLog {
     key: SigningKey,
     checkpoint_every: u64,
+    /// Taken before `disk`, and held for a whole append.
+    anchoring: Option<Mutex<Anchoring>>,
     state: Mutex<State>,
     /// Taken before `state`, and held for as long as a batch is written.
     disk: Mutex<Disk>,
@@ -69,6 +99,7 @@ struct Disk {
     bytes: u64,
     /// How many events are there when the log is opened again.
     kept: u64,
+    is_anchored: bool,
 }
 
 pub(crate) fn options() -> OpenOptions {
@@ -82,6 +113,13 @@ pub(crate) fn options() -> OpenOptions {
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     File::open(parent)?.sync_all()
+}
+
+fn append_line(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let mut file = options().append(true).open(path)?;
+    file.write_all(format!("{}\n", serde_json::to_string(value)?).as_bytes())?;
+    file.sync_data()?;
+    sync_directory(path)
 }
 
 /// Removes what an interrupted write left after the last newline.
@@ -157,6 +195,10 @@ impl Disk {
                 Some(file) => file.write_all(entry.checkpoints.as_bytes())?,
                 None => self.checkpoints = Some(add_checkpoints(&self.path, &entry.checkpoints)?),
             }
+            if self.is_anchored {
+                // Nobody else gets a checkpoint that only the journal has for sure.
+                settle(&self.path, &self.log, &self.checkpoints, &mut self.head)?;
+            }
         }
         Ok(())
     }
@@ -188,6 +230,52 @@ fn stopped() -> AuditError {
     AuditError("an earlier write failed; reopen the log".into())
 }
 
+impl Anchoring {
+    /// Gives the last checkpoint to every anchor that does not have it.
+    fn deliver(&mut self, now_ms: u64) -> Result<(), AuditError> {
+        if self.failed {
+            return Err(stopped());
+        }
+        let Some(last) = &self.last else { return Ok(()) };
+        for Link { anchor, is_waiting } in self.links.iter_mut().filter(|link| link.is_waiting) {
+            if let Some((at, why)) = &self.refused {
+                if now_ms.abs_diff(*at) < RETRY_MS {
+                    return Err(AuditError(why.clone()));
+                }
+            }
+            let name = anchor.name();
+            let failed = |e: io::Error| AuditError(format!("no anchor in {name:?}: {e}"));
+            let line = serde_json::to_string(last).map_err(|e| failed(e.into()))?;
+            let proof = anchor.submit(&line, now_ms).map_err(|e| {
+                let error = failed(e);
+                self.refused = Some((now_ms, error.0.clone()));
+                error
+            })?;
+            let receipt = Receipt {
+                contract_version: ContractVersion::CURRENT,
+                anchor: name.to_owned(),
+                size: last.seal.size,
+                checkpoint: sha256_hex(&line),
+                proof,
+            };
+            append_line(&sibling(&self.path, ".anchors"), &receipt).map_err(|e| {
+                self.failed = true;
+                AuditError(e.to_string())
+            })?;
+            self.refused = None;
+            *is_waiting = false;
+        }
+        Ok(())
+    }
+
+    /// Hands over a checkpoint that was just stored.
+    fn add(&mut self, checkpoint: SignedSeal, now_ms: u64) -> Result<(), AuditError> {
+        self.last = Some(checkpoint);
+        self.links.iter_mut().for_each(|link| link.is_waiting = true);
+        self.deliver(now_ms)
+    }
+}
+
 impl AuditLog {
     /// Opens or creates a log, verifies all of it and passes every record to
     /// `visit`. A checkpoint is written every `checkpoint_every` events.
@@ -204,21 +292,73 @@ impl AuditLog {
         now_ms: u64,
         visit: impl FnMut(&Record),
     ) -> Result<Self, OpenError> {
+        Self::open_anchored(path, key, checkpoint_every, now_ms, Vec::new(), visit)
+    }
+
+    /// [`Self::open`] for a log whose checkpoints go to `anchors`. What is in
+    /// it already is anchored first, and a log that does not agree with what
+    /// they hold is refused.
+    ///
+    /// From then on, an append fails as long as an anchor does not have the
+    /// last checkpoint. It is asked again with the next append.
+    pub fn open_anchored(
+        path: &Path,
+        key: SigningKey,
+        checkpoint_every: u64,
+        now_ms: u64,
+        anchors: Vec<Box<dyn Anchor>>,
+        visit: impl FnMut(&Record),
+    ) -> Result<Self, OpenError> {
         let mut file = options().read(true).append(true).open(path)?;
         if !FileExt::try_lock_exclusive(&file)? {
             return Err(OpenError::Locked);
         }
+        let public = key.verifying_key();
+        let mut held = Vec::new();
+        for anchor in &anchors {
+            if let Some(text) = anchor.held()? {
+                held.push((anchor.name(), parse_held(&text, &public)?));
+            }
+        }
+        let all_held: Vec<_> = held.iter().flat_map(|(_, seals)| seals).cloned().collect();
+        let is_anchored = !anchors.is_empty();
+        let links = anchors.into_iter().map(|anchor| Link { anchor, is_waiting: false });
+        let mut anchoring = Anchoring {
+            links: links.collect(),
+            path: path.to_owned(),
+            last: None,
+            refused: None,
+            failed: false,
+        };
         let mut state = State { head_hash: GENESIS_HASH.to_owned(), ..State::default() };
         let mut bytes = 0;
         let mut tail = Vec::new();
         if is_fresh(path) {
+            if let Some(sealed) = all_held.iter().map(|seal| seal.seal.size).max() {
+                return Err(VerifyError::Truncated { sealed, found: 0 }.into());
+            }
             state.timestamp_ms = now_ms;
             let (_, head) = state.seal(SealKind::Head, &key).map_err(io::Error::from)?;
             replace_head(path, &head, true)?;
         } else {
             drop_unfinished_line(&sibling(path, ".checkpoints"))?;
-            let (public, all) = (key.verifying_key(), Position::default());
-            let scan = scan(path, Stored::recover, &public, &[], all, visit)?;
+            drop_unfinished_line(&sibling(path, ".anchors"))?;
+            let all = Position::default();
+            let scan = scan(path, Stored::recover, &public, &all_held, all, visit)?;
+            let receipts = read_receipts(path, &scan.checkpoints)?;
+            for (name, held) in &held {
+                check_witness(name, held, &scan.checkpoints, &receipts)?;
+            }
+            anchoring.last = scan.checkpoints.last().cloned();
+            // An older checkpoint is covered by the next one.
+            if let Some(last) = anchoring.last.as_ref().filter(|s| s.seal.size == scan.head.size) {
+                for link in &mut anchoring.links {
+                    let name = link.anchor.name();
+                    link.is_waiting = !receipts.iter().any(|(r, s)| r.anchor == name && s == last);
+                }
+            }
+            // Before anything is moved: the recovery below has to be recorded.
+            anchoring.deliver(now_ms)?;
             state.size = scan.head.size;
             state.head_hash = scan.head.head_hash;
             state.merkle = scan.position.merkle;
@@ -259,10 +399,12 @@ impl AuditLog {
             boot: boot_id(),
             bytes,
             kept: state.size,
+            is_anchored,
         };
         let mut log = Self {
             key,
             checkpoint_every: checkpoint_every.max(1),
+            anchoring: is_anchored.then(|| Mutex::new(anchoring)),
             state: Mutex::new(state),
             disk: Mutex::new(disk),
         };
@@ -270,12 +412,28 @@ impl AuditLog {
             let payload = json!({ "bytes": tail.len(), "sha256": sha256_hex(&tail) });
             log.append("", EventKind::LogRecovered, &payload, None, now_ms)?;
         }
+        if let Some(anchoring) = &log.anchoring {
+            let covered = lock(anchoring)?.last.as_ref().map_or(0, |last| last.seal.size);
+            if covered < log.next_sequence() {
+                log.checkpoint(now_ms)?;
+            }
+        }
         Ok(log)
     }
 
-    /// Signs a checkpoint over the current log, stores it and returns it so
-    /// that a copy can be kept outside this machine.
+    /// Waits for the turn to add something, which comes once every anchor has
+    /// the last checkpoint. Without anchors nobody has to wait.
+    fn turn(&self, now_ms: u64) -> Result<Option<MutexGuard<'_, Anchoring>>, AuditError> {
+        let Some(anchoring) = &self.anchoring else { return Ok(None) };
+        let mut anchoring = lock(anchoring)?;
+        anchoring.deliver(now_ms)?;
+        Ok(Some(anchoring))
+    }
+
+    /// Signs a checkpoint over the current log, stores and anchors it, and
+    /// returns it so that a copy can be kept outside this machine.
     pub fn checkpoint(&self, now_ms: u64) -> Result<SignedSeal, AuditError> {
+        let turn = self.turn(now_ms)?;
         let (seal, ticket) = self.queue(|state| {
             state.timestamp_ms = now_ms;
             let (seal, line) = state.seal(SealKind::Checkpoint, &self.key)?;
@@ -283,6 +441,9 @@ impl AuditLog {
             Ok(seal)
         })?;
         self.store(ticket)?;
+        if let Some(mut anchoring) = turn {
+            anchoring.add(seal.clone(), now_ms)?;
+        }
         Ok(seal)
     }
 
@@ -372,7 +533,8 @@ impl AuditSink for &AuditLog {
         decision_id: Option<&str>,
         timestamp_ms: u64,
     ) -> Result<AuditEvent, AuditError> {
-        let (event, ticket) = self.queue(|state| {
+        let turn = self.turn(timestamp_ms)?;
+        let ((event, checkpoint), ticket) = self.queue(|state| {
             let (size, previous) = (state.size, &state.head_hash);
             let record = Record::following(
                 size,
@@ -388,13 +550,18 @@ impl AuditSink for &AuditLog {
             state.merkle.push(state.head_hash.as_bytes());
             state.size += 1;
             state.timestamp_ms = timestamp_ms;
+            let mut checkpoint = None;
             if state.size % self.checkpoint_every == 0 {
-                let (_, line) = state.seal(SealKind::Checkpoint, &self.key)?;
+                let (seal, line) = state.seal(SealKind::Checkpoint, &self.key)?;
                 state.checkpoints += &format!("{line}\n");
+                checkpoint = Some(seal);
             }
-            Ok(record.event)
+            Ok((record.event, checkpoint))
         })?;
         self.store(ticket)?;
+        if let (Some(mut anchoring), Some(checkpoint)) = (turn, checkpoint) {
+            anchoring.add(checkpoint, timestamp_ms)?;
+        }
         Ok(event)
     }
 
@@ -421,10 +588,11 @@ impl AuditSink for AuditLog {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::verify_log;
+    use crate::{Outside, verify_anchored, verify_log};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tempfile::TempDir;
 
@@ -513,5 +681,86 @@ mod tests {
         drop(log);
         assert_eq!(open(&path).next_sequence(), 2);
         assert_eq!(events(&path), 2);
+    }
+
+    /// Takes a checkpoint only if the log ends with it, here on disk too.
+    struct Strict {
+        log: PathBuf,
+        taken: Arc<Mutex<String>>,
+        is_down: bool,
+    }
+
+    impl Anchor for Strict {
+        fn name(&self) -> &'static str {
+            "witness"
+        }
+
+        fn submit(&mut self, checkpoint: &str, _now_ms: u64) -> io::Result<Option<String>> {
+            if self.is_down {
+                return Err(io::Error::other("not reachable"));
+            }
+            let size = SignedSeal::parse(checkpoint).unwrap().seal.size;
+            let log = std::fs::read_to_string(&self.log)?;
+            assert_eq!(log.lines().count() as u64, size, "the log went on without the anchor");
+            *self.taken.lock().unwrap() += &format!("{checkpoint}\n");
+            Ok(None)
+        }
+    }
+
+    fn open_strict(
+        path: &Path,
+        is_down: bool,
+    ) -> (Result<AuditLog, OpenError>, Arc<Mutex<String>>) {
+        let taken = Arc::<Mutex<String>>::default();
+        let strict = Strict { log: path.to_owned(), taken: Arc::clone(&taken), is_down };
+        let key = SigningKey::from_bytes(&[1; 32]);
+        (AuditLog::open_anchored(path, key, 4, 0, vec![Box::new(strict)], |_| {}), taken)
+    }
+
+    fn anchored(path: &Path, taken: &Mutex<String>) -> (usize, u64) {
+        let witness = Some(taken.lock().unwrap().clone());
+        let outside = Outside { witness, authority: None, max_delay_ms: 0 };
+        let key = SigningKey::from_bytes(&[1; 32]).verifying_key();
+        let report = verify_anchored(path, &key, &[], &outside).unwrap();
+        (report.anchors[0].checkpoints, report.anchors[0].events)
+    }
+
+    #[test]
+    fn invariant_02_threads_do_not_get_ahead_of_the_anchors() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("log");
+        let (log, taken) = open_strict(&path, false);
+        let log = log.unwrap();
+        std::thread::scope(|scope| {
+            for n in 0..10 {
+                let log = &log;
+                scope.spawn(move || (0..4).for_each(|_| drop(append(log, n).unwrap())));
+            }
+        });
+        // What an anchor has does not depend on the journal.
+        assert!(log.disk.lock().unwrap().head.is_none());
+        assert_eq!(anchored(&path, &taken), (10, 40));
+    }
+
+    #[test]
+    fn a_checkpoint_that_only_reached_the_journal_is_anchored_after_reopening() {
+        let dir = TempDir::new().unwrap();
+        let (path, after) = (dir.path().join("log"), dir.path().join("after"));
+        let (log, _) = open_strict(&path, true);
+        let log = log.unwrap();
+        (0..3).for_each(|n| drop(append(&log, n).unwrap()));
+        assert!(append(&log, 3).unwrap_err().to_string().contains("not reachable"));
+        // As a power failure leaves it: the checkpoint never got to its file.
+        for suffix in ["", ".head", journal::SUFFIX] {
+            std::fs::copy(sibling(&path, suffix), sibling(&after, suffix)).unwrap();
+        }
+        assert!(matches!(open_strict(&after, true).0, Err(OpenError::Append(_))));
+        let (log, taken) = open_strict(&after, false);
+        append(&log.unwrap(), 4).unwrap();
+        assert_eq!(anchored(&after, &taken), (1, 4));
+        assert_eq!(
+            std::fs::read_to_string(sibling(&after, ".checkpoints")).unwrap(),
+            *taken.lock().unwrap()
+        );
     }
 }

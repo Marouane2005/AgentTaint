@@ -8,6 +8,7 @@
 
 mod access;
 pub mod agents;
+mod anchors;
 mod approvals;
 mod collected;
 mod config;
@@ -35,20 +36,19 @@ pub mod workspace;
 mod world;
 
 pub use agent_os_capabilities::Chain;
+pub use anchors::anchor;
 use approvals::stop_file;
 pub use approvals::{Approver, ExportError, Resolution, ResolveError};
 pub use config::{
-    AgentsConfig, CapabilityConfig, Config, ConfigError, FleetAccess, SignInConfig, ToolConfig,
-    WorkspaceConfig,
+    AgentsConfig, AnchoringConfig, CapabilityConfig, Config, ConfigError, FleetAccess,
+    SignInConfig, TimestampConfig, ToolConfig, WorkspaceConfig,
 };
 pub use control::{ControlConfig, apply};
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
 pub use roles::{Right, Role};
 
-use agent_os_audit_log::{
-    ApprovalError, ApprovalLedger, AuditLog, OpenError, Record, VerifyingKey,
-};
+use agent_os_audit_log::{ApprovalError, ApprovalLedger, OpenError, Record, VerifyingKey};
 use agent_os_capabilities::{CapabilityLedger, ids, is_id};
 use agent_os_contracts::{
     ActionRequest, ArgumentKind, AuditError, AuditSink, CapabilityClaims, ContractVersion,
@@ -78,6 +78,8 @@ pub enum StartError {
     Allowlist(#[from] InvalidAllowlistEntry),
     #[error(transparent)]
     Audit(#[from] OpenError),
+    #[error("cannot anchor the audit log: {0}")]
+    Anchoring(std::io::Error),
     #[error("cannot record: {0}")]
     Recording(#[from] std::io::Error),
 }
@@ -238,11 +240,8 @@ impl Gateway {
         let approver = config.approver_key()?;
         let issuer = config.capabilities.as_ref().map(CapabilityConfig::issuer_key).transpose()?;
         let mut memory = Memory::new(config, approver, issuer)?;
-        let (key, now) = (config.log_key()?, system_clock());
-        let mut audit =
-            AuditLog::open(&config.audit_log, key, config.checkpoint_every, now, |record| {
-                memory.restore(record);
-            })?;
+        let now = system_clock();
+        let mut audit = anchors::open_log(config, now, |record| memory.restore(record))?;
         policy_bundle::activate(config, &memory.activations, &mut audit, now)?;
         let mut world = World::Live;
         if let Some(path) = &config.recording {
@@ -323,6 +322,10 @@ impl Gateway {
         });
         if fate == Some(Write::Unsealed) {
             return Err(failed());
+        }
+        if let (None, Err(error)) = (fate, &done) {
+            // The agent only learns that the log is not available.
+            eprintln!("agenttaint-gateway: {error}");
         }
         done.map(|_| ())
     }

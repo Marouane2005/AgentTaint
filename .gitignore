@@ -10,6 +10,7 @@ node_modules/
 *.log.head
 *.log.checkpoints
 *.log.journal
+*.log.anchors
 *.log.discarded-*
 
 # Local keys and approvals

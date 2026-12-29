@@ -1,6 +1,6 @@
-use agent_os_contracts::ContractVersion;
+use agent_os_contracts::{ContractVersion, sha256_hex};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const DOMAIN: &str = "agent-os/audit-seal/v1\n";
 
@@ -11,6 +11,13 @@ pub enum SealKind {
     /// cannot be passed off as a head to hide a truncation.
     Head,
     Checkpoint,
+}
+
+/// Reads one line that has exactly one spelling, so that edits which parse to
+/// the same value are caught as well.
+pub(crate) fn one_spelling<T: Serialize + DeserializeOwned>(text: &str) -> Option<T> {
+    let value: T = serde_json::from_str(text).ok()?;
+    (serde_json::to_string(&value).ok()? == text).then_some(value)
 }
 
 /// A statement about the first `size` events of a log.
@@ -42,9 +49,13 @@ impl SignedSeal {
 
     /// Reads a stored seal. Like events, a seal has exactly one spelling.
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        let seal: Self = serde_json::from_str(text).ok()?;
-        let lower_case = !seal.signature.bytes().any(|b| b.is_ascii_uppercase());
-        (lower_case && serde_json::to_string(&seal).ok()? == text).then_some(seal)
+        let seal: Self = one_spelling(text)?;
+        (!seal.signature.bytes().any(|b| b.is_ascii_uppercase())).then_some(seal)
+    }
+
+    /// SHA-256 of the seal as it is stored. This is what receipts name.
+    pub fn digest(&self) -> serde_json::Result<String> {
+        Ok(sha256_hex(serde_json::to_string(self)?))
     }
 
     /// The seal, if it was signed by `key` for this purpose.

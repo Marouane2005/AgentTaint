@@ -16,7 +16,7 @@ use agent_os_gateway::policy_bundle::{BundleFile, PolicyBundle, install};
 use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
-    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, apply, explain,
+    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, anchor, apply, explain,
     system_clock,
 };
 use agent_os_policy_engine::{PolicyConfig, Preset};
@@ -236,8 +236,15 @@ enum Command {
         #[command(subcommand)]
         action: CapabilityAction,
     },
+    /// Anchor everything in the audit log now, with `anchoring` in the
+    /// configuration. For the end of a session: a gateway that runs anchors on
+    /// its own, and one that starts anchors what the last one left.
+    Anchor {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Check an audit log. `agenttaint-verify` does the same without the rest
-    /// of the gateway.
+    /// of the gateway, and also checks its anchors.
     Verify {
         log: PathBuf,
         #[arg(long)]
@@ -589,6 +596,7 @@ fn run() -> ExitCode {
         } => push(&config, &key, &operator, (tenant.as_deref(), gateway.as_deref()), &bundle),
         Command::PolicyBundle { action } => policy_bundle(action),
         Command::Capability { action } => capability(action),
+        Command::Anchor { config } => anchor_log(&config),
         Command::Verify { log, public_key } => verify(&log, &public_key),
     };
     result.unwrap_or_else(|error| {
@@ -1117,6 +1125,11 @@ fn push(
         println!("{gateway}: {}", result.err().unwrap_or_else(|| "installed".to_owned()));
     }
     Ok(if all_took_it { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+fn anchor_log(config: &Path) -> Result<ExitCode, Failure> {
+    println!("OK: {} events anchored", anchor(&Config::load(config)?)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn verify(log: &Path, public_key: &Path) -> Result<ExitCode, Failure> {

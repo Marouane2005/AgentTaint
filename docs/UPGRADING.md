@@ -16,7 +16,7 @@ There has been no contract version before 1. What came before it is the Python p
 | Gateway and sandbox backend | `contract_version` in the spec | The backend exits with 125 and runs nothing. |
 | Fleet page and gateway | Every signed request and answer | The request is refused; the page takes the outcome for unknown. |
 | Capability | Its claims | Refused. Issue it again. |
-| Audit log | Every event, checkpoint and head | It does not verify and does not open. The error names the version. |
+| Audit log | Every event, checkpoint and head, and every receipt of an anchor | It does not verify and does not open. The error names the version. |
 | Compliance bundle | `format` and `contract_version` in the manifest | `agenttaint-verify-bundle` refuses it. |
 | Signed policy bundle | `contract_version` in what is signed | The bundle is refused, also if only its minor version is newer than the gateway's: its rules could rest on facts the gateway does not know. |
 | Policy compiled to WebAssembly | The section `agenttaint.question` | `host.mjs` refuses to load it. Compile it again. |

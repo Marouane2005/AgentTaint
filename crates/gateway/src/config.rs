@@ -40,6 +40,8 @@ pub enum ConfigError {
     UnsignedPolicy,
     #[error("the policy of this configuration was not loaded")]
     PolicyNotLoaded,
+    #[error("anchoring needs a witness, a timestamp authority or both")]
+    NoAnchor,
     #[error("the issuer {0:?} must be an https:// address without query or credentials")]
     Issuer(String),
     #[error(transparent)]
@@ -172,6 +174,31 @@ pub struct FleetAccess {
     pub people: BTreeMap<String, Role>,
 }
 
+/// Gives every checkpoint of the log to somebody else, so that whoever has the
+/// log key cannot sign another history unnoticed. While one of them cannot be
+/// reached, nothing is released.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnchoringConfig {
+    /// A file that somebody else controls and the gateway can only append to.
+    /// It is not created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_authority: Option<TimestampConfig>,
+}
+
+/// An authority that speaks RFC 3161 over HTTP.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimestampConfig {
+    /// `http://` is good enough: it learns only a digest, and its answers are
+    /// signed.
+    pub url: Url,
+    /// Its root certificates in PEM.
+    pub certificates: PathBuf,
+}
+
 fn scopes() -> Vec<String> {
     ["profile", "email"].map(str::to_owned).into()
 }
@@ -235,6 +262,9 @@ pub struct Config {
     pub audit_signing_key: PathBuf,
     #[serde(default = "checkpoint_every")]
     pub checkpoint_every: u64,
+    /// Without it, only copies elsewhere show that the log was rewritten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchoring: Option<AnchoringConfig>,
     pub approver_public_key: PathBuf,
     /// Where `approve` leaves tokens for held calls.
     pub approvals_dir: PathBuf,
@@ -346,6 +376,7 @@ impl Config {
             audit_log: "audit.log".into(),
             audit_signing_key: "log.key".into(),
             checkpoint_every: checkpoint_every(),
+            anchoring: None,
             approver_public_key: "approver.pub".into(),
             approvals_dir: "approvals".into(),
             egress_allow_internal: Vec::new(),
@@ -416,6 +447,14 @@ impl Config {
         if let Some(fleet) = &mut config.fleet {
             fleet.public_key = base.join(&fleet.public_key);
         }
+        if let Some(anchoring) = &mut config.anchoring {
+            anchoring.witness = anchoring.witness.take().map(|file| base.join(file));
+            if let Some(authority) = &mut anchoring.timestamp_authority {
+                authority.certificates = base.join(&authority.certificates);
+            } else if anchoring.witness.is_none() {
+                return Err(ConfigError::NoAnchor);
+            }
+        }
         if let Some(capabilities) = &mut config.capabilities {
             for file in [&mut capabilities.issuer_public_key, &mut capabilities.revocations_dir] {
                 *file = base.join(&*file);
@@ -457,10 +496,15 @@ impl Config {
             let fleet_key = config.fleet.iter().map(|f| &f.public_key);
             let bundle = config.policy_bundle.iter();
             let bundle = bundle.flat_map(|b| b.publisher_public_keys.iter().chain([&b.file]));
+            let anchoring = config.anchoring.as_ref();
+            let witness = anchoring.and_then(|a| a.witness.as_ref());
+            let certificates = anchoring.and_then(|a| a.timestamp_authority.as_ref());
             let more = of_capabilities
                 .chain(issuer_key)
                 .chain(client_secret)
                 .chain(fleet_key)
+                .chain(witness)
+                .chain(certificates.map(|a| &a.certificates))
                 .chain(&config.recording)
                 .chain(&config.policy_file)
                 .chain(bundle)

@@ -299,7 +299,7 @@ fn an_append_that_was_cut_off_in_the_journal_never_happened() {
         torn[at..].fill(0);
         fs::write(&file, torn).unwrap();
         let report = verify_log(&path, &key(1).verifying_key(), &[]).unwrap();
-        assert_eq!((report.events, report.checkpoints), (9, 0), "cut at {at}");
+        assert_eq!((report.events, report.checkpoints), (9, 2), "cut at {at}");
     }
     assert_eq!(open(&path).unwrap().next_sequence(), 9);
     assert_eq!(verify_log(&path, &key(1).verifying_key(), &[]).unwrap().checkpoints, 2);
