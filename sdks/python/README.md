@@ -4,13 +4,22 @@ Puts the [AgentTaint Gateway](../../README.md) between a Python agent and its to
 
 ## Install
 
-The programs are not part of the package. Build them and say where they are:
+The package is not published. `scripts/release.sh` builds wheels for Linux on x86-64 and ARM64 that have the programs of the same version inside:
+
+```sh
+scripts/release.sh
+pip install --no-index --find-links dist agenttaint-sdk
+```
+
+Installed from this folder, it has none. Build them and say where they are:
 
 ```sh
 cargo build --release
 export AGENTTAINT_BIN="$PWD/target/release"   # or put them on PATH
 pip install ./sdks/python
 ```
+
+`AGENTTAINT_BIN` comes first, then the programs in the package, then `PATH`.
 
 `agenttaint-sdk` runs the gateway with the same arguments, and `agenttaint-sdk sandbox` runs the sandbox:
 

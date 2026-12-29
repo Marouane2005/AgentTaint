@@ -390,6 +390,20 @@ impl Session {
 }
 
 fn main() -> ExitCode {
+    // Not on the main thread: musl reports only the part of its stack in use so
+    // far, and Cedar then refuses to decide for lack of room.
+    match std::thread::Builder::new().stack_size(8 << 20).spawn(run).map(|t| t.join()) {
+        Ok(Ok(code)) => code,
+        // The panic has been printed.
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(error) => {
+            eprintln!("agenttaint-gateway: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Init { dir } => init(&dir),
         Command::Proxy { session, beside, server } => proxy(&session, &beside, &server),

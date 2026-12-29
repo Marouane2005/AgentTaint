@@ -50,8 +50,12 @@ for program in "$release"/bin/*; do
   # The first process of a microVM reads its orders from the machine, and
   # refuses anywhere else.
   [[ $program == */agenttaint-microvm-guest ]] && continue
+  # A program that has no --help, or refuses this machine, says so under its
+  # own name. A broken one does not get that far.
+  name=$(basename "$program")
   # shellcheck disable=SC2086 # An emulator may have arguments.
-  $runner "$program" --help >/dev/null || fail "$(basename "$program") does not start"
+  said=$($runner "$program" --help 2>&1) || [[ $said == "$name: "* ]] ||
+    fail "$name does not start: $said"
   count=$((count + 1))
 done
 echo "PASS $count programs start for $target"

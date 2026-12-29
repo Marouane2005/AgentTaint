@@ -1,6 +1,7 @@
 # The gateway, its dashboard and the verifiers. README.md, "Containers", says
 # how to run it.
-FROM rust:1.85.1-alpine3.21@sha256:4333721398de61f53ccbe53b0b855bcc4bb49e55828e8f652d7a8ac33dd0c118 AS build
+FROM docker.io/library/rust:1.85.1-alpine3.21@sha256:4333721398de61f53ccbe53b0b855bcc4bb49e55828e8f652d7a8ac33dd0c118 AS build
+RUN apk add --no-cache musl-dev=~1.2.5
 WORKDIR /src
 COPY . .
 RUN CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked \

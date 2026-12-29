@@ -98,6 +98,49 @@ jobs:
       - run: test -z "$(gofmt -l .)" && go vet ./... && go test -count=1 -race ./...
         working-directory: sdks/go
 
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: >
+          rustup toolchain install 1.85.1 --profile minimal
+          --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: false
+      - run: pipx install uv
+      - run: shellcheck scripts/*.sh
+      - run: scripts/release.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+      - run: scripts/test-release.sh
+      - run: sudo apt-get update && sudo apt-get install --yes qemu-user-static
+      - run: scripts/test-release.sh
+        env:
+          TARGET: aarch64-unknown-linux-musl
+          RUNNER: qemu-aarch64-static
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose --profile setup config --quiet
+      - run: docker compose build gateway
+      # The steps of the README, with nothing behind the gateway.
+      - run: |
+          export AGENTTAINT_UID=$(id -u) AGENTTAINT_GID=$(id -g)
+          mkdir -p agenttaint/gateway agenttaint/approver
+          docker compose run --rm init
+          mv agenttaint/gateway/approver.key agenttaint/approver/
+          docker compose up --detach
+          sleep 5
+          docker compose logs
+          url=$(docker compose logs dashboard | grep -o 'http://[^ ]*')
+          curl --fail --silent --show-error --location --cookie-jar jar --output page.html "$url"
+          test "$(docker compose ps --status running --quiet | wc -l)" = 2
+
   fuzz:
     runs-on: ubuntu-latest
     strategy:
