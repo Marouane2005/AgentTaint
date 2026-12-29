@@ -6,7 +6,7 @@
 //! leads to other events than the log has.
 
 use crate::world::{Call, World};
-use crate::{Config, Gateway, Memory, taint_engine};
+use crate::{Config, Gateway, Memory, rewind, taint_engine};
 use agent_os_audit_log::{LogReader, Record, VerifyError, VerifyingKey};
 use agent_os_contracts::{
     AuditError, AuditEvent, AuditSink, ContractVersion, EventKind, GENESIS_HASH, PolicyDecision,
@@ -305,10 +305,11 @@ impl Replay {
     }
 
     /// Between two runs, a gateway that starts can only record that it repaired
-    /// the log and which policy it loaded.
+    /// the log, which policy it loaded, and what its lease put into doubt.
     fn covered(&self, from: u64, to: u64) -> Result<(), ReplayError> {
         let is_start = |r: &&Record| {
             matches!(r.event.kind, EventKind::LogRecovered | EventKind::PolicyActivated)
+                || rewind::is_start(r)
         };
         let between = self.log.iter().filter(|r| (from..to).contains(&r.event.sequence));
         match between.filter(|r| !is_start(r)).map(|r| r.event.sequence).next() {
@@ -382,6 +383,9 @@ impl Replay {
             }
             Call::Ran { session, decision_id, run } => {
                 let _ = gateway.record_run(&session, &decision_id, run);
+            }
+            Call::Journaled { session, decision_id, entry } => {
+                let _ = gateway.add_entry(&session, decision_id.as_deref(), entry);
             }
         }
         if let Some((sequence, expected, found)) = lock(seen).different.take() {

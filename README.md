@@ -481,6 +481,19 @@ On the fleet's machine, in `fleet.json`, for each gateway that can be reached. I
 
 **What this trusts.** The gateway believes the page about who somebody is. Whoever takes over the fleet's machine, or has `fleet.key` and the SSH key, can approve held actions and stop sessions in the name of everybody in `people`, until you remove `fleet` from `agenttaint.json` or the line from `authorized_keys`. They cannot release what is blocked, act on gateways that did not agree, or sign anything as the approver themselves. With `policy_bundle`, they can also hand over a newer bundle that the publisher signed, but not one of their own. An admin on the page can also give a listed name to somebody else. List few people, and leave out gateways where this is too much.
 
+### Settle calls whose outcome is unknown
+
+A server or gateway that ends in the middle of a call leaves open whether the payment, the message or the order went out. With a contract for the server, the gateway journals each call before it is sent, never repeats one on its own, and tells you which are in doubt:
+
+```sh
+# in agenttaint.json: "rewind": {"contract": "shop.json"}
+agenttaint-gateway rewind in-doubt --config agenttaint.json --log-public-key log.pub
+agenttaint-gateway rewind resolve --config agenttaint.json CALL_ID \
+  --decision CONFIRMED_APPLIED --evidence EXTERNALLY_RECONCILED --note "payment p-17 is in the shop"
+```
+
+[docs/REWIND_LAYER.md](docs/REWIND_LAYER.md) describes the contract, recovery after a crash, and how to undo a call with the tool the contract names.
+
 ### Export for an audit or a SIEM
 
 ```sh
@@ -522,6 +535,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
+| `rewind` | [Journals the calls](docs/REWIND_LAYER.md) of the tools in a `contract`, or with `"scope": "server"` of the whole server. Off if left out. |
 | `sign_in` | Lets people [sign in to the dashboard](#sign-in-with-an-identity-provider) at an OpenID Connect provider. |
 | `fleet` | Lets people [answer and stop from a fleet page](#answer-and-stop-from-the-fleet-page), and hand over policy bundles. Off if left out. |
 | `default_risk` | For tools not listed. `high` by default. |
@@ -543,6 +557,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`compliance-export`](crates/compliance-export) | Signed bundles of the logs for auditors and SIEMs, `agenttaint-verify-bundle`. |
 | [`log-collector`](crates/log-collector) | Verified copies of the logs of many gateways: `agenttaint-collector`. |
 | [`replay-db`](crates/replay-db) | Stores what each decision was based on, for a replay. |
+| [`rewind`](crates/rewind) | The rules of the journal of forwarded calls: contracts, calls in doubt, fencing, compensation. |
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |
 | [`sandbox-microvm`](crates/sandbox-microvm) | The same in a virtual machine per program: `agenttaint-sandbox-microvm`. |
@@ -552,7 +567,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
 | [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, fleet dashboard, replay, `agenttaint-gateway`. |
 
-[`conformance/`](conformance) holds the language-neutral test cases, and [`compat/agenttaint-python`](compat/agenttaint-python) those of the original Python AgentTaint with every difference in a decision. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
+[`conformance/`](conformance) holds the language-neutral test cases, and [`compat/agenttaint-python`](compat/agenttaint-python) those of the original Python AgentTaint with every difference in a decision. [`compat/rewind-python`](compat/rewind-python) does the same for REWIND. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
 
 ## Develop
 

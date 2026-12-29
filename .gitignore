@@ -9,6 +9,7 @@ node_modules/
 *.log
 *.log.head
 *.log.checkpoints
+*.log.fence*
 *.log.journal
 *.log.anchors
 *.log.discarded-*

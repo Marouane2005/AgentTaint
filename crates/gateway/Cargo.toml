@@ -29,6 +29,7 @@ agent-os-kernel-bus.workspace = true
 agent-os-policy-dsl.workspace = true
 agent-os-policy-engine.workspace = true
 agent-os-replay-db.workspace = true
+agent-os-rewind.workspace = true
 agent-os-scheduler.workspace = true
 agent-os-taint-engine.workspace = true
 aws-lc-rs.workspace = true

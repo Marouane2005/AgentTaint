@@ -138,6 +138,7 @@ impl View {
             | EventKind::RoleChanged
             | EventKind::ControlAction
             | EventKind::PolicyActivated
+            | EventKind::CallJournaled
             | EventKind::LogRecovered => {}
         }
         if let Value::Object(payload) = &mut payload {

@@ -35,6 +35,9 @@ pub enum EventKind {
     ControlAction,
     /// A gateway began to decide under another signed policy bundle.
     PolicyActivated,
+    /// A call that a contract covers was about to be forwarded, was forwarded,
+    /// got its answer or came into doubt, or an operator settled one.
+    CallJournaled,
     /// Bytes past the signed head were discarded after an interrupted append.
     LogRecovered,
 }

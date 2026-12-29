@@ -6,6 +6,7 @@ use crate::Chain;
 use crate::agents::Spawn;
 use agent_os_contracts::{ActionRequest, AuditError, RiskTier, SourceKind, Trust};
 use agent_os_replay_db::{Recorder, Step};
+use agent_os_rewind::Entry;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,6 +22,7 @@ pub(crate) enum Call {
     Send { session: String, chain: Chain, to: String, text: String },
     Identify { session: String, chain: Chain },
     Ran { session: String, decision_id: String, run: Value },
+    Journaled { session: String, decision_id: Option<String>, entry: Entry },
 }
 
 /// How an append to the log ended.

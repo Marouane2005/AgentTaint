@@ -70,7 +70,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 | 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. A rule in the policy language that lets one pass has to say so. | `taint-engine` and `policy-dsl`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
 | 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
-| 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks, and so does a failed recording. | `gateway` and `audit-log`: `invariant_06_*` |
+| 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks, and so does a failed recording. With `rewind`, the intent of a covered call is on disk before it is sent, and the hash of its answer before the agent sees it. | `gateway` and `audit-log`: `invariant_06_*` |
 | 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints. With `anchoring`, each checkpoint goes to a witness, a timestamp authority or both before the log goes on, and the verifier compares the log with what they have. The collector keeps copies on another machine that only take a log which continues them. An exported bundle is signed as a whole, and everything in it that is not a log is derived again to verify it. A policy bundle counts only with a publisher's signature, and the log tells which version an older one may not replace. | `audit-log`: `invariant_07_*`; `compliance-export`, `log-collector` and `gateway`: `invariant_07_*`; `audit_tamper.json` |
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |
 | 9 | **Least privilege** | With `capabilities` configured, an action needs a signed token for its agent, session, operation and resource. Without it, every agent may ask for anything. | `capabilities` and `gateway`: `invariant_09_*` |
@@ -144,6 +144,12 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - The approver's log is not anchored.
 - The log contains destinations, commands and short excerpts in clear text.
 - A recording for replays contains everything the agent read and wrote. It is not signed. A replay notices a changed request, but not a changed answer that no decision depended on.
+
+**Calls in doubt**
+
+- Without `rewind`, a call that was cut off by a crash is in the log only as a decision. With it, the call is known to be in doubt, but not whether it took effect.
+- A resolution and an attested result are the operator's word. The log does not say who gave it.
+- Only `tools/call` is journaled. See [REWIND_LAYER.md](REWIND_LAYER.md#security-properties) for the rest.
 
 **Signing in**
 

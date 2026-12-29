@@ -98,6 +98,18 @@ fn facts(record: &Record) -> Facts {
             (facts.severity, facts.category) = (6, Some("configuration"));
             facts.types = &["change"];
         }
+        EventKind::CallJournaled => {
+            facts.action = text("/event").unwrap_or(facts.action).to_lowercase();
+            facts.target = text("/tool").or_else(|| text("/call_id"));
+            facts.reason = text("/decision").or_else(|| text("/outcome"));
+            // The effect of the call is not known until somebody looks.
+            let is_in_doubt = facts.action.ends_with("in_doubt")
+                || facts.action.ends_with("transport_lost")
+                || facts.reason.as_deref() == Some("COMPENSATION_IN_DOUBT");
+            if is_in_doubt {
+                (facts.severity, facts.is_alert) = (7, true);
+            }
+        }
         EventKind::LogRecovered => (facts.severity, facts.is_alert) = (7, true),
         EventKind::InputObserved | EventKind::CapabilityPresented | EventKind::AgentSpawned => {}
     }

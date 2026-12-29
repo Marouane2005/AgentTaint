@@ -1,0 +1,623 @@
+{
+  "contract": {
+    "contract_version": 1,
+    "tenant": "acme",
+    "server_name": "orders",
+    "tools": [
+      {
+        "name": "create_order",
+        "operation": "create",
+        "effect": "mutating",
+        "verification": "verifiable",
+        "mutating_unverifiable": false,
+        "business_key": {
+          "trust": "CONTRACT_DERIVED_KEY",
+          "fields": [
+            "customer",
+            "order.reference"
+          ]
+        },
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "customer",
+            "amount"
+          ],
+          "properties": {
+            "customer": {
+              "type": "string",
+              "minLength": 1
+            },
+            "amount": {
+              "type": "integer",
+              "maximum": 100000
+            },
+            "order": {
+              "type": "object"
+            }
+          }
+        },
+        "rules": [
+          {
+            ">": [
+              {
+                "var": "input.amount"
+              },
+              0
+            ]
+          }
+        ],
+        "compensation": {
+          "tool": "refund_order",
+          "arguments": {
+            "order_id": {
+              "path": "$.output.structuredContent[\"order_id\"]"
+            },
+            "amount": {
+              "path": "$.input.amount"
+            },
+            "reason": {
+              "const": "rewind"
+            },
+            "label": {
+              "logic": {
+                "cat": [
+                  "refund-",
+                  {
+                    "var": "output.structuredContent.order_id"
+                  }
+                ]
+              }
+            }
+          },
+          "success_rule": {
+            "==": [
+              {
+                "var": "output.structuredContent.status"
+              },
+              "refunded"
+            ]
+          },
+          "monetary": {
+            "currency_code": "EUR",
+            "minor_unit_exponent": 2,
+            "target_amount_path": "$.input.amount",
+            "reversed_amount_path": "$.output.structuredContent.refunded"
+          }
+        }
+      },
+      {
+        "name": "refund_order",
+        "operation": "follow_up",
+        "effect": "mutating",
+        "verification": "verifiable",
+        "mutating_unverifiable": false,
+        "business_key": {
+          "trust": "UPSTREAM_ISSUED_ID",
+          "fields": [
+            "order_id"
+          ]
+        },
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "order_id"
+          ],
+          "properties": {
+            "order_id": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "tag",
+        "operation": "create",
+        "effect": "mutating",
+        "verification": "verifiable",
+        "mutating_unverifiable": false,
+        "business_key": {
+          "trust": "CLIENT_SUPPLIED_KEY"
+        },
+        "input_schema": {
+          "type": "object"
+        },
+        "compensation": {
+          "tool": "untag",
+          "arguments": {
+            "tags": {
+              "path": "$.input.tags"
+            }
+          },
+          "success_rule": {
+            "==": [
+              {
+                "var": "output.left"
+              },
+              0
+            ]
+          },
+          "partial_rule": {
+            ">": [
+              {
+                "var": "output.left"
+              },
+              0
+            ]
+          }
+        }
+      },
+      {
+        "name": "untag",
+        "operation": "create",
+        "effect": "mutating",
+        "verification": "unverifiable",
+        "mutating_unverifiable": true,
+        "business_key": {
+          "trust": "CALL_ID_FALLBACK"
+        },
+        "input_schema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "get_order",
+        "operation": "follow_up",
+        "effect": "read",
+        "verification": "verifiable",
+        "mutating_unverifiable": false,
+        "business_key": {
+          "trust": "CALL_ID_FALLBACK"
+        },
+        "input_schema": {
+          "type": "object"
+        },
+        "rules": []
+      }
+    ]
+  },
+  "data": {
+    "input": {
+      "a": 5,
+      "b": 2.5,
+      "n": null,
+      "s": "héllo",
+      "l": [
+        1,
+        2,
+        3
+      ],
+      "e": [],
+      "o": {
+        "k": "v"
+      },
+      "t": true,
+      "z": 0,
+      "es": ""
+    }
+  },
+  "document": {
+    "input": {
+      "a": null,
+      "b": [
+        10,
+        {
+          "c": 1
+        }
+      ],
+      "x y": {
+        "é\"\\": 2
+      },
+      "_z9": 3
+    },
+    "output": [
+      1
+    ]
+  },
+  "cases": [
+    {"kind": "contract", "change": [], "expected": true},
+    {"kind": "contract", "change": [["/contract_version", 2]], "expected": "refused"},
+    {"kind": "contract", "change": [["/contract_version", "1"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tenant"]], "expected": true},
+    {"kind": "contract", "change": [["/tenant", null]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tenant", "a/b"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tenant", ""]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tenant", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]], "expected": true},
+    {"kind": "contract", "change": [["/tenant", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/server_name"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/server_name", "a b"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/server_name", "a.b:c-d_1"]], "expected": true},
+    {"kind": "contract", "change": [["/extra", 1]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools", []]], "expected": true},
+    {"kind": "contract", "change": [["/tools"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/name", "tag"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/name", "ta g"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/operation", "update"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/effect", "read"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/effect", "write"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/verification", "unverifiable"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/mutating_unverifiable", true]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/mutating_unverifiable"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/mutating_unverifiable", 0]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/4/verification", "unverifiable"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/3/mutating_unverifiable", false]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/fields", []]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/fields", ["a..b"]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/fields", ["1a"]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/fields", ["a.b1._c"]]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/business_key/fields", ["é"]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/fields", [1]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/fields", null]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/trust", "OTHER"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/business_key/note", "x"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/1/operation", "create"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/1/business_key/fields", ["a", "b"]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/2/business_key/fields", ["a"]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/3/business_key/fields", ["a"]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/input_schema", {"type": "nothing"}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/input_schema", {"minLength": -1}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/input_schema", {}]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/input_schema", []]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/input_schema", true]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/input_schema/properties", []]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/rules", [{"eval": "x"}]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/rules", [{"var": "input", "!": 1}]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/rules", [[1]]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/rules", ["x"]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/rules", [{}]]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/rules", null]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/rules"]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation", null]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation"]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/tool", "missing"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/tool", "create_order"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/tool", "tag"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/tool", "get_order"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments", {}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/2/compensation/arguments", {}]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/", {"const": 1}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"const": null}]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"path": null}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"path": "$.input.a", "const": 1}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"code": 1}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"path": "$.other"}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"path": "$.input[*]"}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"path": "input.a"}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"logic": {"var": "secret"}}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"logic": {"var": "input.a"}}]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"logic": {"var": ["output.a", {"var": "env"}]}}]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"logic": {"cat": [{"var": ""}, "x"]}}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"logic": [1]}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/arguments/x", {"logic": "plain"}]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/success_rule", "x"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/success_rule"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/success_rule", {"var": "inputs.x"}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/partial_rule", {"var": "output.x"}]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/partial_rule", null]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/currency_code", "eur"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/currency_code", "EURO"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/minor_unit_exponent", 19]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/minor_unit_exponent", 18]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/minor_unit_exponent", -1]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/minor_unit_exponent", 2.0]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/minor_unit_exponent", true]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/target_amount_path", "$.output.x"]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/reversed_amount_path", "$.input.x"]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary", null]], "expected": true},
+    {"kind": "contract", "change": [["/tools/0/compensation/monetary/extra", 1]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/0/compensation/retries", 3]], "expected": "refused"},
+    {"kind": "contract", "change": [["/tools/2/compensation/arguments", {}], ["/tools/3/input_schema", {"type": "object", "required": ["a"]}]], "expected": "refused"},
+    {"kind": "contract_text", "text": "", "expected": "refused"},
+    {"kind": "contract_text", "text": "[]", "expected": "refused"},
+    {"kind": "contract_text", "text": "null", "expected": "refused"},
+    {"kind": "contract_text", "text": "{", "expected": "refused"},
+    {"kind": "contract_text", "text": "{\"contract_version\":1}", "expected": "refused"},
+    {"kind": "contract_text", "text": "{\"contract_version\":1,\"server_name\":\"s\",\"server_name\":\"t\",\"tools\":[]}", "expected": "refused"},
+    {"kind": "contract_text", "text": "{\"contract_version\":1,\"server_name\":\"s\",\"tools\":[]}", "expected": true},
+    {"kind": "contract_text", "text": "{\"contract_version\":1,\"server_name\":\"s\",\"tools\":[],\"tenant\":[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]}", "expected": "refused"},
+    {"kind": "contract_text", "text": "{\"contract_version\":1,\"server_name\":\"s\",\"tools\":[]} x", "expected": "refused"},
+    {"kind": "logic", "rule": {"var": "input.a"}, "expected": {"value": 5}},
+    {"kind": "logic", "rule": {"var": "input.n"}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"var": "input.missing"}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"var": ["input.missing", 7]}, "expected": {"value": 7}},
+    {"kind": "logic", "rule": {"var": ["input.n", 7]}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"var": ""}, "expected": {"value": {"input": {"a": 5, "b": 2.5, "n": null, "s": "héllo", "l": [1, 2, 3], "e": [], "o": {"k": "v"}, "t": true, "z": 0, "es": ""}}}},
+    {"kind": "logic", "rule": {"var": [""]}, "expected": {"value": {"input": {"a": 5, "b": 2.5, "n": null, "s": "héllo", "l": [1, 2, 3], "e": [], "o": {"k": "v"}, "t": true, "z": 0, "es": ""}}}},
+    {"kind": "logic", "rule": {"var": 1}, "expected": "refused"},
+    {"kind": "logic", "rule": {"var": []}, "expected": "refused"},
+    {"kind": "logic", "rule": {"var": ["a", "b", "c"]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"var": "input.l.1"}, "expected": {"value": 2}},
+    {"kind": "logic", "rule": {"var": "input.l.01"}, "expected": {"value": 2}},
+    {"kind": "logic", "rule": {"var": "input.l.9"}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"var": "input.l.-1"}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"var": "input.o.k"}, "expected": {"value": "v"}},
+    {"kind": "logic", "rule": {"var": "input.s.0"}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"var": "input..a"}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"missing": ["input.a", "input.x"]}, "expected": {"value": ["input.x"]}},
+    {"kind": "logic", "rule": {"missing": "input.x"}, "expected": {"value": ["input.x"]}},
+    {"kind": "logic", "rule": {"missing": [["input.x", "y"], "z"]}, "expected": {"value": ["input.x", "y", "z"]}},
+    {"kind": "logic", "rule": {"missing": [1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"missing": []}, "expected": "refused"},
+    {"kind": "logic", "rule": {"missing_some": [1, ["input.a", "q"]]}, "expected": {"value": []}},
+    {"kind": "logic", "rule": {"missing_some": [2, ["input.a", "q"]]}, "expected": {"value": ["q"]}},
+    {"kind": "logic", "rule": {"missing_some": [0, []]}, "expected": {"value": []}},
+    {"kind": "logic", "rule": {"missing_some": [-1, ["q"]]}, "expected": {"value": []}},
+    {"kind": "logic", "rule": {"missing_some": [1.0, ["q"]]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"missing_some": [true, ["q"]]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"missing_some": [1, "q"]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"missing_some": [1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"if": [{"var": "input.t"}, 1, 2]}, "expected": {"value": 1}},
+    {"kind": "logic", "rule": {"if": [{"var": "input.z"}, 1, 2]}, "expected": {"value": 2}},
+    {"kind": "logic", "rule": {"if": [{"var": "input.z"}, 1]}, "expected": {"value": null}},
+    {"kind": "logic", "rule": {"if": [{"var": "input.z"}, 1, {"var": "input.e"}, 2, 3]}, "expected": {"value": 3}},
+    {"kind": "logic", "rule": {"if": [{"var": "input.z"}, 1, {"var": "input.a"}, 2]}, "expected": {"value": 2}},
+    {"kind": "logic", "rule": {"if": [1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"==": [1, 1.0]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"==": [1, "1"]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"==": [true, 1]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"==": [null, false]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"==": [null, null]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"==": [[1, [2.0]], [1.0, [2]]]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"==": [[1], [1, 2]]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"===": [{"var": "input.o"}, {"var": "input.o"}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"!=": [1, 2]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"!==": ["a", "a"]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"==": [1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"==": [9007199254740993, 9007199254740992.0]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"==": [0, -0.0]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"!": [{"var": "input.e"}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"!": {"var": "input.s"}}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"!!": [{"var": "input.o"}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"!!": ""}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"!": [1, 2]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"!!": 0.0}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"or": [0, "", {"var": "input.s"}]}, "expected": {"value": "héllo"}},
+    {"kind": "logic", "rule": {"or": [0, ""]}, "expected": {"value": ""}},
+    {"kind": "logic", "rule": {"or": []}, "expected": "refused"},
+    {"kind": "logic", "rule": {"and": [1, 2, 3]}, "expected": {"value": 3}},
+    {"kind": "logic", "rule": {"and": [1, 0, {"/": [1, 0]}]}, "expected": {"value": 0}},
+    {"kind": "logic", "rule": {"or": [1, {"/": [1, 0]}]}, "expected": {"value": 1}},
+    {"kind": "logic", "rule": {"and": [1, {"/": [1, 0]}]}, "expected": "refused"},
+    {"kind": "logic", "rule": {">": [{"var": "input.a"}, 2.5]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {">": ["b", "a"]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {">": ["b", 1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {">": [true, 0]}, "expected": "refused"},
+    {"kind": "logic", "rule": {">=": [2, 2.0]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"<": [1, 2]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"<=": ["a", "a"]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"<": [1, 2, 3]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"<": [9007199254740993, 9007199254740992.0]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {">": [9007199254740993, 9007199254740992.0]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"<": [-1, -0.5]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {">": [null, 1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"<": ["é", "z"]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"+": [1, 2]}, "expected": {"value": 3}},
+    {"kind": "logic", "rule": {"+": [1, 2.5, 3]}, "expected": {"value": 6.5}},
+    {"kind": "logic", "rule": {"+": [1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"+": ["1", 2]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"+": [true, 1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"+": [-0.0, -0.0]}, "expected": {"value": 0.0}},
+    {"kind": "logic", "rule": {"-": [5, 7]}, "expected": {"value": -2}},
+    {"kind": "logic", "rule": {"-": 5}, "expected": {"value": -5}},
+    {"kind": "logic", "rule": {"-": [2.5]}, "expected": {"value": -2.5}},
+    {"kind": "logic", "rule": {"-": [1, 2, 3]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"-": 0}, "expected": {"value": 0}},
+    {"kind": "logic", "rule": {"*": [3, -4]}, "expected": {"value": -12}},
+    {"kind": "logic", "rule": {"*": [2, 0.5]}, "expected": {"value": 1.0}},
+    {"kind": "logic", "rule": {"*": [1, 2, 3]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"/": [1, 2]}, "expected": {"value": 0.5}},
+    {"kind": "logic", "rule": {"/": [4, 2]}, "expected": {"value": 2.0}},
+    {"kind": "logic", "rule": {"/": [1, 0]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"/": [1, 0.0]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"/": [-7, 2]}, "expected": {"value": -3.5}},
+    {"kind": "logic", "rule": {"%": [7, 3]}, "expected": {"value": 1}},
+    {"kind": "logic", "rule": {"%": [-7, 3]}, "expected": {"value": 2}},
+    {"kind": "logic", "rule": {"%": [7, -3]}, "expected": {"value": -2}},
+    {"kind": "logic", "rule": {"%": [-7, -3]}, "expected": {"value": -1}},
+    {"kind": "logic", "rule": {"%": [7.5, 2]}, "expected": {"value": 1.5}},
+    {"kind": "logic", "rule": {"%": [-7.5, 2]}, "expected": {"value": 0.5}},
+    {"kind": "logic", "rule": {"%": [7.5, -2]}, "expected": {"value": -0.5}},
+    {"kind": "logic", "rule": {"%": [6, -3]}, "expected": {"value": 0}},
+    {"kind": "logic", "rule": {"%": [6.0, -3]}, "expected": {"value": -0.0}},
+    {"kind": "logic", "rule": {"%": [1, 0]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"min": [3, 1, 2]}, "expected": {"value": 1}},
+    {"kind": "logic", "rule": {"min": [1, 1.0]}, "expected": {"value": 1}},
+    {"kind": "logic", "rule": {"min": [1.0, 1]}, "expected": {"value": 1.0}},
+    {"kind": "logic", "rule": {"max": [1, 1.0]}, "expected": {"value": 1}},
+    {"kind": "logic", "rule": {"max": [3, 7.5, 2]}, "expected": {"value": 7.5}},
+    {"kind": "logic", "rule": {"min": []}, "expected": "refused"},
+    {"kind": "logic", "rule": {"max": ["a"]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"max": 5}, "expected": {"value": 5}},
+    {"kind": "logic", "rule": {"cat": ["a", {"var": "input.s"}]}, "expected": {"value": "ahéllo"}},
+    {"kind": "logic", "rule": {"cat": ["a", 1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"cat": "x"}, "expected": {"value": "x"}},
+    {"kind": "logic", "rule": {"cat": []}, "expected": "refused"},
+    {"kind": "logic", "rule": {"substr": [{"var": "input.s"}, 1]}, "expected": {"value": "éllo"}},
+    {"kind": "logic", "rule": {"substr": [{"var": "input.s"}, 1, 2]}, "expected": {"value": "él"}},
+    {"kind": "logic", "rule": {"substr": [{"var": "input.s"}, -3]}, "expected": {"value": "llo"}},
+    {"kind": "logic", "rule": {"substr": [{"var": "input.s"}, -99, 2]}, "expected": {"value": "hé"}},
+    {"kind": "logic", "rule": {"substr": [{"var": "input.s"}, 99]}, "expected": {"value": ""}},
+    {"kind": "logic", "rule": {"substr": [{"var": "input.s"}, 0, -1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"substr": [{"var": "input.s"}, 0, 0]}, "expected": {"value": ""}},
+    {"kind": "logic", "rule": {"substr": [1, 0]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"substr": ["a", "0"]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"substr": ["a", true]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"substr": ["a", 1.0]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"substr": ["a"]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"in": ["él", {"var": "input.s"}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"in": ["éll", {"var": "input.s"}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"in": ["", {"var": "input.s"}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"in": [2.0, {"var": "input.l"}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"in": ["x", ["a", "x"]]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"in": [true, [1]]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"in": [1, "1"]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"in": [1, {"var": "input.o"}]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"in": [[1], [[1]]]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"all": [{"var": "input.l"}, {">": [{"var": ""}, 0]}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"all": [{"var": "input.l"}, {">": [{"var": ""}, 1]}]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"all": [{"var": "input.e"}, true]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"none": [{"var": "input.e"}, true]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"none": [{"var": "input.l"}, {"==": [{"var": ""}, 9]}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"some": [{"var": "input.e"}, true]}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"some": [{"var": "input.l"}, {"==": [{"var": ""}, 2]}]}, "expected": {"value": true}},
+    {"kind": "logic", "rule": {"some": [{"var": "input.s"}, true]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"some": [[1, "a"], {">": [{"var": ""}, 0]}]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"all": [{"var": "input.l"}]}, "expected": "refused"},
+    {"kind": "logic", "rule": [1], "expected": "refused"},
+    {"kind": "logic", "rule": "text", "expected": {"value": "text"}},
+    {"kind": "logic", "rule": 5, "expected": {"value": 5}},
+    {"kind": "logic", "rule": null, "expected": {"value": null}},
+    {"kind": "logic", "rule": {}, "expected": "refused"},
+    {"kind": "logic", "rule": {"a": 1, "b": 2}, "expected": "refused"},
+    {"kind": "logic", "rule": {"nope": [1]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"log": "x"}, "expected": "refused"},
+    {"kind": "logic", "rule": {"+": [1, {"nope": 1}]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"or": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]}, "expected": {"value": 1}},
+    {"kind": "logic", "rule": {"or": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}, "expected": {"value": 0}},
+    {"kind": "logic", "rule": {"or": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}, "expected": "refused"},
+    {"kind": "logic", "rule": {"!": {"!": {"!": {"!": {"!": {"!": {"!": 1}}}}}}}, "expected": {"value": false}},
+    {"kind": "logic", "rule": {"!": {"!": {"!": {"!": {"!": {"!": {"!": {"!": 1}}}}}}}}, "expected": "refused"},
+    {"kind": "path", "path": "$.input.a", "expected": {"found": true, "value": null}},
+    {"kind": "path", "path": "$.input.b[0]", "expected": {"found": true, "value": 10}},
+    {"kind": "path", "path": "$.input.b[1].c", "expected": {"found": true, "value": 1}},
+    {"kind": "path", "path": "$.input.b[2]", "expected": {"found": false, "value": null}},
+    {"kind": "path", "path": "$.input.b[001]", "expected": {"found": true, "value": {"c": 1}}},
+    {"kind": "path", "path": "$.input.b[99999999999999999999999]", "expected": {"found": false, "value": null}},
+    {"kind": "path", "path": "$.input[\"x y\"][\"é\\\"\\\\\"]", "expected": {"found": true, "value": 2}},
+    {"kind": "path", "path": "$.input[\"a\"]", "expected": {"found": true, "value": null}},
+    {"kind": "path", "path": "$.input._z9", "expected": {"found": true, "value": 3}},
+    {"kind": "path", "path": "$.input.9a", "expected": "refused"},
+    {"kind": "path", "path": "$.input.", "expected": "refused"},
+    {"kind": "path", "path": "$.input", "expected": {"found": true, "value": {"a": null, "b": [10, {"c": 1}], "x y": {"é\"\\": 2}, "_z9": 3}}},
+    {"kind": "path", "path": "$.output", "expected": {"found": true, "value": [1]}},
+    {"kind": "path", "path": "$.output[0]", "expected": {"found": true, "value": 1}},
+    {"kind": "path", "path": "$.output.a", "expected": {"found": false, "value": null}},
+    {"kind": "path", "path": "$", "expected": "refused"},
+    {"kind": "path", "path": "$.", "expected": "refused"},
+    {"kind": "path", "path": "", "expected": "refused"},
+    {"kind": "path", "path": "input.a", "expected": "refused"},
+    {"kind": "path", "path": "$.other", "expected": "refused"},
+    {"kind": "path", "path": "$[\"input\"]", "expected": "refused"},
+    {"kind": "path", "path": "$.input.b[-1]", "expected": "refused"},
+    {"kind": "path", "path": "$.input.b[*]", "expected": "refused"},
+    {"kind": "path", "path": "$.input..a", "expected": "refused"},
+    {"kind": "path", "path": "$.input.b[0", "expected": "refused"},
+    {"kind": "path", "path": "$.input[\"a", "expected": "refused"},
+    {"kind": "path", "path": "$.input[\"a\\n\"]", "expected": "refused"},
+    {"kind": "path", "path": "$.input[\"a\nb\"]", "expected": "refused"},
+    {"kind": "path", "path": "$.input[]", "expected": "refused"},
+    {"kind": "path", "path": "$.input[\"\"]", "expected": {"found": false, "value": null}},
+    {"kind": "path", "path": "$.input.é", "expected": "refused"},
+    {"kind": "path", "path": "$.input.a b", "expected": "refused"},
+    {"kind": "path", "path": "$.input.b.0", "expected": "refused"},
+    {"kind": "path", "path": "$.inputx", "expected": "refused"},
+    {"kind": "path", "path": "$.input[a]", "expected": "refused"},
+    {"kind": "hash", "value": null, "expected": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"},
+    {"kind": "hash", "value": true, "expected": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b"},
+    {"kind": "hash", "value": "é \u0000\"\\/\b\f\n\r\t\u001f", "expected": "79fd5a5ffa739c7c9c0cb85b4a6f2a99859820280711fe0521ccda4733792e28"},
+    {"kind": "hash", "value": {"b": 1, "a": [1.5, -0.0, 0.1, 0.0001], "é": {"z": null, "Z": []}}, "expected": "481d367817a1df2f4b36a0b309bf8ca1191679525553f2e6aa80f7528d3f499d"},
+    {"kind": "hash", "value": {"￿": 1, "😀": 2}, "expected": "c07399259f29babc3ab550e5dcfa10f3ac14b9e55a39a6b3e9100fc6100ef936"},
+    {"kind": "hash", "value": [], "expected": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"},
+    {"kind": "hash", "value": {}, "expected": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    {"kind": "hash", "value": 123456789012345678, "expected": "37f96542b663971bfdf6b7785174b7255d9aa320fa3455a5b4fa7b079427cf97"},
+    {"kind": "hash", "value": 18446744073709551615, "expected": "2cdb26265b4dc65e3b44d694f121fd6de99b9e4b8ae7f08d84bfa9537635ae43"},
+    {"kind": "hash", "value": -9223372036854775808, "expected": "85386477f3af47e4a0b308ee3b3a688df16e8b2228105dd7d4dcd42a9807cb78"},
+    {"kind": "hash", "value": 100.0, "expected": "43b87f618caab482ebe4976c92bcd6ad308b48055f1c27b4c574f3e31d7683e0"},
+    {"kind": "hash", "value": 0.0001, "expected": "e539aebac7fd2ed8aba8854fedeaa65436962f8ee1c82341b394698f085b6496"},
+    {"kind": "hash", "value": 123456789.125, "expected": "72d79d7af2f7e26d6e45629ca31068ce056c1ddb9bd27677ed2ca99499232098"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f\"r/9\"", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "4c963dff434586c34a6d2cd5bf0e05adf263ba286be787c1b4c1af52719e8c64"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": 7}}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f7", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "9e66a98b78b942e9d9d96c5097b305cdb35d4eb94fd72871a355ce1f0ab78aa9"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": true}}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001ftrue", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "4375b72a769937fc89b0456fcc344f2ef3d9315f4ff277fe2237feaab3760fdd"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": 2.5}}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f2.5", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "ec88a61f46a5d7d99b738296a8bf3fc829492ec38f0fa921715894d6c94c7a35"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "é\u001f\"x"}}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f\"é\\u001f\\\"x\"", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "300e640ad3bae3671fd6f3d63cb40c3350074f0115f121da1f54ba355e4725d2"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": null}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": [1]}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": {"a": 1}}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 0, "order": {"reference": "r/9"}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 100001, "order": {"reference": "r/9"}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": "5", "order": {"reference": "r/9"}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": true, "order": {"reference": "r/9"}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 5.0, "order": {"reference": "r/9"}}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f\"r/9\"", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "49b6aacb93be22cdc87b5503004c38c9076e2b9235893a3af913a1828b800cf1"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 5.5, "order": {"reference": "r/9"}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}, "x": 1}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"amount": 5}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "", "amount": 500, "order": {"reference": "r/9"}}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": {"business_op_key": "k"}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": {"parent_call_id": "p"}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f\"r/9\"", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "4c963dff434586c34a6d2cd5bf0e05adf263ba286be787c1b4c1af52719e8c64"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": {"other": 1}, "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": [], "expected": "refused"},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": null, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f\"r/9\"", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "4c963dff434586c34a6d2cd5bf0e05adf263ba286be787c1b4c1af52719e8c64"}},
+    {"kind": "call", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": {"business_op_key": null}, "expected": {"business_key": "acme/orders/create_order/\"c-1\"\u001f\"r/9\"", "trust": "CONTRACT_DERIVED_KEY", "arguments_sha256": "4c963dff434586c34a6d2cd5bf0e05adf263ba286be787c1b4c1af52719e8c64"}},
+    {"kind": "call", "tool": "refund_order", "arguments": {"order_id": "o-1"}, "expected": {"business_key": "acme/orders/refund_order/\"o-1\"", "trust": "UPSTREAM_ISSUED_ID", "arguments_sha256": "21fbcc9a1180d3749842735ce7bfc5af1928fae94c44031deefd1dcd721d48a5"}},
+    {"kind": "call", "tool": "refund_order", "arguments": {"order_id": ""}, "expected": {"business_key": "acme/orders/refund_order/\"\"", "trust": "UPSTREAM_ISSUED_ID", "arguments_sha256": "66d2e33c5eb792a7e3a3374faa05bed8723739d431a8de258635d054747c6b00"}},
+    {"kind": "call", "tool": "refund_order", "arguments": {}, "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {}, "metadata": {"business_op_key": "k-1"}, "expected": {"business_key": "acme/orders/tag/k-1", "trust": "CLIENT_SUPPLIED_KEY", "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}},
+    {"kind": "call", "tool": "tag", "arguments": {}, "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {}, "metadata": {"business_op_key": ""}, "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {}, "metadata": {"business_op_key": 5}, "expected": "refused"},
+    {"kind": "call", "tool": "untag", "arguments": {}, "jsonrpc_id": 12, "expected": {"business_key": "acme/orders/untag/12", "trust": "CALL_ID_FALLBACK", "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}},
+    {"kind": "call", "tool": "untag", "arguments": {}, "jsonrpc_id": "a\"é", "expected": {"business_key": "acme/orders/untag/\"a\\\"é\"", "trust": "CALL_ID_FALLBACK", "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}},
+    {"kind": "call", "tool": "untag", "arguments": {}, "jsonrpc_id": 12, "metadata": {"business_op_key": "k"}, "expected": "refused"},
+    {"kind": "call", "tool": "unknown", "arguments": {}, "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {"id": "x"}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/input_schema", {"$defs": {"i": {"type": "string", "pattern": "^[a-z]+$"}}, "properties": {"id": {"$ref": "#/$defs/i"}}}]], "expected": {"business_key": "acme/orders/tag/k", "trust": "CLIENT_SUPPLIED_KEY", "arguments_sha256": "5e2b92cc57ce618dfbb54844a31775e4b95c6fb552ee6bf5a068133c12d2ad90"}},
+    {"kind": "call", "tool": "tag", "arguments": {"id": "9"}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/input_schema", {"$defs": {"i": {"type": "string", "pattern": "^[a-z]+$"}}, "properties": {"id": {"$ref": "#/$defs/i"}}}]], "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {"at": "no date", "l": [1, "x"]}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/input_schema", {"properties": {"at": {"format": "date"}, "l": {"prefixItems": [{"type": "integer"}], "items": {"type": "string"}}}, "unevaluatedProperties": false}]], "expected": {"business_key": "acme/orders/tag/k", "trust": "CLIENT_SUPPLIED_KEY", "arguments_sha256": "b9d124074809e630132e72da120f9b34ba53ccc6e2c21ef920caa95c164f702d"}},
+    {"kind": "call", "tool": "tag", "arguments": {"l": [1, 1.0]}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/input_schema", {"properties": {"l": {"uniqueItems": true}}}]], "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {"l": 0.3}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/input_schema", {"properties": {"l": {"oneOf": [{"type": "number"}, {"type": "integer"}]}}, "dependentRequired": {"l": ["m"]}}]], "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {"a": 1}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/rules", [{"var": "input"}]]], "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {"a": 1}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/rules", [{"!!": {"var": "input"}}, {"/": [1, 0]}]]], "expected": "refused"},
+    {"kind": "call", "tool": "tag", "arguments": {"a": 1}, "metadata": {"business_op_key": "k"}, "change": [["/tools/2/rules", [{"!": {"!": {"var": "input.a"}}}]]], "expected": {"business_key": "acme/orders/tag/k", "trust": "CLIENT_SUPPLIED_KEY", "arguments_sha256": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"}},
+    {"kind": "source", "text": "", "expected": "refused"},
+    {"kind": "source", "text": "[]", "expected": "refused"},
+    {"kind": "source", "text": "{\"input\":1}", "expected": true},
+    {"kind": "source", "text": "{\"input\":1,\"result\":null}", "expected": true},
+    {"kind": "source", "text": "{\"result\":1}", "expected": "refused"},
+    {"kind": "source", "text": "{\"input\":1,\"result\":2,\"error\":3}", "expected": "refused"},
+    {"kind": "source", "text": "{\"input\":1,\"other\":2}", "expected": "refused"},
+    {"kind": "source", "text": "{\"input\":{\"a\":1,\"a\":2}}", "expected": "refused"},
+    {"kind": "source", "text": "{\"input\":NaN}", "expected": "refused"},
+    {"kind": "source", "text": "{\"input\":[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]}", "expected": true},
+    {"kind": "source", "text": "{\"input\":[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]}", "expected": "refused"},
+    {"kind": "source", "text": "{\"input\":1} {}", "expected": "refused"},
+    {"kind": "scenario", "name": "a call and its answer", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "refused"}, {"do": "forwarded", "id": "a", "expected": "refused"}, {"do": "cancel", "id": "a", "expected": "refused"}, {"do": "lost", "id": "a", "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "seen in the bank", "supersede": false}, "expected": "refused"}, {"do": "restart", "expected": 0}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "no step can be skipped or repeated", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "refused"}, {"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "refused"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "forwarded", "id": "a", "expected": "refused"}, {"do": "cancel", "id": "a", "expected": "CANCEL_REQUESTED"}, {"do": "cancel", "id": "a", "expected": "refused"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "refused"}, {"do": "forwarded", "id": "a", "expected": "refused"}, {"do": "lost", "id": "a", "expected": "IN_DOUBT"}, {"do": "lost", "id": "a", "expected": "refused"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 1, "unresolved": 1, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "a cancel before the call was sent", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "cancel", "id": "a", "expected": "CANCEL_REQUESTED"}, {"do": "forwarded", "id": "a", "expected": "refused"}, {"do": "restart", "expected": 1}], "expected": {"calls": {"in_doubt_total": 1, "unresolved": 1, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "a restart puts pending calls in doubt", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "intent", "id": "b", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "b", "expected": "FORWARDED"}, {"do": "intent", "id": "c", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "c", "expected": "FORWARDED"}, {"do": "cancel", "id": "c", "expected": "CANCEL_REQUESTED"}, {"do": "intent", "id": "d", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "d", "expected": "FORWARDED"}, {"do": "observed", "id": "d", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "restart", "expected": 3}, {"do": "forwarded", "id": "a", "expected": "refused"}, {"do": "observed", "id": "b", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "refused"}, {"do": "restart", "expected": 0}], "expected": {"calls": {"in_doubt_total": 3, "unresolved": 3, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "parents", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "intent", "id": "b", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": {"parent_call_id": "a"}, "expected": "INTENT_RECORDED"}, {"do": "intent", "id": "c", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "metadata": {"parent_call_id": "none"}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "resolutions", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "seen in the bank", "supersede": false}, "expected": "refused"}, {"do": "lost", "id": "a", "expected": "IN_DOUBT"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_APPLIED", "evidence": null, "note": "seen in the bank", "supersede": false}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "ACCEPTED_UNKNOWN", "evidence": "EXTERNALLY_RECONCILED", "note": "seen in the bank", "supersede": false}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_NOT_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": " ", "supersede": false}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_NOT_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "a\nb", "supersede": false}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_NOT_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "supersede": false}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_NOT_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "a", "supersede": false}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "ACCEPTED_UNKNOWN", "evidence": null, "note": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé", "supersede": false}, "expected": "IN_DOUBT"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_APPLIED", "evidence": "RESPONSE_CONFIRMED", "note": "seen in the bank", "supersede": false}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_APPLIED", "evidence": "RESPONSE_CONFIRMED", "note": "seen in the bank", "supersede": true}, "expected": "IN_DOUBT"}, {"do": "restart", "expected": 0}], "expected": {"calls": {"in_doubt_total": 1, "unresolved": 0, "resolved": 1, "resolved_by_decision": {"CONFIRMED_APPLIED": 1, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 1}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "a complete compensation", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "dispatched", "id": "k", "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 500}}}, "expected": ["COMPLETE", 500]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 500}}}, "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "restart", "expected": 0}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"COMPLETE": 1}, "monetary_totals": {"EUR": {"target_minor": 500, "reversed_minor": 500, "remaining_minor": 0, "compensations": 1, "unresolved_compensations": 0, "unresolved_target_minor": 0}}}},
+    {"kind": "scenario", "name": "a partial one and its supplements", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "dispatched", "id": "k", "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 200}}}, "expected": ["PARTIAL", 200]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 0, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": "refused"}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 301, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": "refused"}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 100, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": ["PARTIAL", 300]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 200, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": ["EFFECTIVELY_COMPLETE", 500]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 1, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": "refused"}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_COMPLETE", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"EFFECTIVELY_COMPLETE": 1}, "monetary_totals": {"EUR": {"target_minor": 500, "reversed_minor": 500, "remaining_minor": 0, "compensations": 1, "unresolved_compensations": 0, "unresolved_target_minor": 0}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": \"refunded\", \"refunded\": 0}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 0}}}, "expected": ["FAILED", 0]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"DISPATCHED_UNOBSERVED": 1, "FAILED": 1}, "monetary_totals": {"EUR": {"target_minor": 500, "reversed_minor": 0, "remaining_minor": 500, "compensations": 1, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": \"refunded\", \"refunded\": 501}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 501}}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": \"refunded\", \"refunded\": -1}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": -1}}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": \"refunded\", \"refunded\": 5.0}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 5.0}}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": \"refunded\", \"refunded\": true}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": true}}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": \"refunded\", \"refunded\": null}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": null}}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": \"pending\", \"refunded\": 500}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "pending", "refunded": 500}}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"error\": {\"code\": 1, \"message\": \"no\"}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"error": {"code": 1, "message": "no"}}, "expected": ["FAILED", 0]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"DISPATCHED_UNOBSERVED": 1, "FAILED": 1}, "monetary_totals": {"EUR": {"target_minor": 500, "reversed_minor": 0, "remaining_minor": 500, "compensations": 1, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": [1]}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": [1]}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": null}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": null}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"isError\": true}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"isError": true}}, "expected": ["FAILED", 0]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"DISPATCHED_UNOBSERVED": 1, "FAILED": 1}, "monetary_totals": {"EUR": {"target_minor": 500, "reversed_minor": 0, "remaining_minor": 500, "compensations": 1, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"isError\": \"true\"}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"isError": "true"}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an answer: {\"result\": {\"structuredContent\": {\"status\": [\"refunded\"]}}}", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": ["refunded"]}}}, "expected": ["IN_DOUBT", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "an unknown outcome", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dropped", "id": "k", "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "dropped", "id": "k", "expected": ["IN_DOUBT", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 500}}}, "expected": "refused"}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_COMPLETE", "evidence": null, "note": "checked", "reversed_minor": null, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_COMPLETE", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 5, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_ACCEPTED_UNKNOWN", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_ACCEPTED_UNKNOWN", "evidence": null, "note": "checked", "reversed_minor": 5, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_ACCEPTED_UNKNOWN", "evidence": null, "note": "checked", "reversed_minor": null, "supersede": false}, "expected": ["IN_DOUBT", null]}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 100, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 0, "supersede": true}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 500, "supersede": true}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": true}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 100, "supersede": true}, "expected": ["PARTIAL", 100]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 400, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": ["EFFECTIVELY_COMPLETE", 500]}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"EFFECTIVELY_COMPLETE": 1}, "monetary_totals": {"EUR": {"target_minor": 500, "reversed_minor": 500, "remaining_minor": 0, "compensations": 1, "unresolved_compensations": 0, "unresolved_target_minor": 0}}}},
+    {"kind": "scenario", "name": "a restart after a dispatch", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "restart", "expected": 1}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "settle", "id": "k", "resolution": {"decision": "COMP_CONFIRMED_FAILED", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": ["FAILED", 0]}, {"do": "dispatch", "id": "k2", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatched", "id": "k2", "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "restart", "expected": 1}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_COMPLETE", "evidence": "RESPONSE_CONFIRMED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": ["COMPLETE", 500]}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"COMPLETE": 1, "FAILED": 1}, "monetary_totals": {"EUR": {"target_minor": 1000, "reversed_minor": 500, "remaining_minor": 500, "compensations": 2, "unresolved_compensations": 0, "unresolved_target_minor": 0}}}},
+    {"kind": "scenario", "name": "a source that does not fit", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}}, "expected": "refused"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {}}, "expected": "refused"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "error": {}}, "expected": "refused"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "attest": true, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "plan", "id": "k2", "call": "none", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"PLANNED": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "a failed call has nothing to compensate", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"isError": true}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"isError": true}}, "expected": "refused"}, {"do": "intent", "id": "b", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "b", "expected": "FORWARDED"}, {"do": "observed", "id": "b", "result": {"code": 1, "message": "m"}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k2", "call": "b", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"code": 1, "message": "m"}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "a result without the needed value", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "a call in doubt", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "restart", "expected": 1}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_NOT_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "seen in the bank", "supersede": false}, "expected": "IN_DOUBT"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "seen in the bank", "supersede": true}, "expected": "IN_DOUBT"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "attest": true, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "plan", "id": "k3", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "attest": true, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"structuredContent": {"status": "refunded", "refunded": 500}}}, "expected": ["COMPLETE", 500]}], "expected": {"calls": {"in_doubt_total": 1, "unresolved": 0, "resolved": 1, "resolved_by_decision": {"CONFIRMED_APPLIED": 1, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 1}, "by_status": {"COMPLETE": 1}, "monetary_totals": {"EUR": {"target_minor": 500, "reversed_minor": 500, "remaining_minor": 0, "compensations": 1, "unresolved_compensations": 0, "unresolved_target_minor": 0}}}},
+    {"kind": "scenario", "name": "a resolution that changes after the plan", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "restart", "expected": 1}, {"do": "resolve", "id": "a", "resolution": {"decision": "CONFIRMED_APPLIED", "evidence": "EXTERNALLY_RECONCILED", "note": "seen in the bank", "supersede": false}, "expected": "IN_DOUBT"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "attest": true, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "resolve", "id": "a", "resolution": {"decision": "ACCEPTED_UNKNOWN", "evidence": null, "note": "seen in the bank", "supersede": true}, "expected": "IN_DOUBT"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "attest": true, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 1, "unresolved": 0, "resolved": 1, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 1}, "superseded_resolutions": 1}, "by_status": {"PLANNED": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "a contract that changed since the plan", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "request_sha256": "9a317c3dbb5a60340af97af6dc9a1aca015c21cc6e6b17d232b2553244a97060", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "change": [["/tools/0/compensation/arguments/reason", {"const": "other"}]], "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "change": [["/tools/0/compensation/success_rule", {"!!": {"var": "output"}}]], "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "change": [["/tools/0/compensation/monetary/currency_code", "USD"]], "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "change": [["/tools/0/compensation"]], "expected": "refused"}, {"do": "dispatch", "id": "k", "source": {"input": {"customer": "c-1", "amount": 500, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": ["DISPATCHED_UNOBSERVED", null]}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"DISPATCHED_UNOBSERVED": 1}, "monetary_totals": {"EUR": {"target_minor": 0, "reversed_minor": 0, "remaining_minor": 0, "compensations": 0, "unresolved_compensations": 1, "unresolved_target_minor": 500}}}},
+    {"kind": "scenario", "name": "without amounts: 0", "steps": [{"do": "intent", "id": "a", "tool": "tag", "arguments": {"tags": ["x", "y"]}, "metadata": {"business_op_key": "k"}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"ok": true}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "request_sha256": "1fe04a16babed9a8c6415b85fd085191bf59333b07766cc683900fc959b3561d", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"left": 0}}, "expected": ["COMPLETE", null]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 1, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": "refused"}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": "refused"}, {"do": "dropped", "id": "k2", "expected": "refused"}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 5, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"COMPLETE": 1}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "without amounts: 1", "steps": [{"do": "intent", "id": "a", "tool": "tag", "arguments": {"tags": ["x", "y"]}, "metadata": {"business_op_key": "k"}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"ok": true}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "request_sha256": "1fe04a16babed9a8c6415b85fd085191bf59333b07766cc683900fc959b3561d", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"left": 1}}, "expected": ["PARTIAL_NON_MONETARY", null]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 1, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": "refused"}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "request_sha256": "1fe04a16babed9a8c6415b85fd085191bf59333b07766cc683900fc959b3561d", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k2", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "dropped", "id": "k2", "expected": ["IN_DOUBT", null]}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 5, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": ["PARTIAL_NON_MONETARY", null]}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"PARTIAL_NON_MONETARY": 2}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "without amounts: -1", "steps": [{"do": "intent", "id": "a", "tool": "tag", "arguments": {"tags": ["x", "y"]}, "metadata": {"business_op_key": "k"}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"ok": true}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "request_sha256": "1fe04a16babed9a8c6415b85fd085191bf59333b07766cc683900fc959b3561d", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"left": -1}}, "expected": ["IN_DOUBT", null]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 1, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": "refused"}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": "refused"}, {"do": "dropped", "id": "k2", "expected": "refused"}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 5, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "without amounts: None", "steps": [{"do": "intent", "id": "a", "tool": "tag", "arguments": {"tags": ["x", "y"]}, "metadata": {"business_op_key": "k"}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"ok": true}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "request_sha256": "1fe04a16babed9a8c6415b85fd085191bf59333b07766cc683900fc959b3561d", "expected": ["PLANNED", null]}, {"do": "dispatch", "id": "k", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": ["DISPATCHED_UNOBSERVED", null]}, {"do": "answered", "id": "k", "response": {"result": {"left": null}}, "expected": ["IN_DOUBT", null]}, {"do": "supplement", "id": "k", "supplement": {"amount_minor": 1, "evidence": "EXTERNALLY_RECONCILED", "note": "checked"}, "expected": "refused"}, {"do": "plan", "id": "k2", "call": "a", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": "refused"}, {"do": "dispatch", "id": "k2", "source": {"input": {"tags": ["x", "y"]}, "result": {"ok": true}}, "expected": "refused"}, {"do": "dropped", "id": "k2", "expected": "refused"}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": 5, "supersede": false}, "expected": "refused"}, {"do": "settle", "id": "k2", "resolution": {"decision": "COMP_CONFIRMED_PARTIAL", "evidence": "EXTERNALLY_RECONCILED", "note": "checked", "reversed_minor": null, "supersede": false}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {"IN_DOUBT": 1}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "a read has nothing to compensate", "steps": [{"do": "intent", "id": "a", "tool": "get_order", "arguments": {}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {}, "result": {}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "no compensation declared", "steps": [{"do": "intent", "id": "a", "tool": "untag", "arguments": {}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {}, "result": {}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}},
+    {"kind": "scenario", "name": "an amount that is no whole number", "steps": [{"do": "intent", "id": "a", "tool": "create_order", "arguments": {"customer": "c-1", "amount": 500.0, "order": {"reference": "r/9"}}, "expected": "INTENT_RECORDED"}, {"do": "forwarded", "id": "a", "expected": "FORWARDED"}, {"do": "observed", "id": "a", "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}, "expected": "RESPONSE_OBSERVED"}, {"do": "plan", "id": "k", "call": "a", "source": {"input": {"customer": "c-1", "amount": 500.0, "order": {"reference": "r/9"}}, "result": {"structuredContent": {"order_id": "o-7", "status": "created"}}}, "expected": "refused"}], "expected": {"calls": {"in_doubt_total": 0, "unresolved": 0, "resolved": 0, "resolved_by_decision": {"CONFIRMED_APPLIED": 0, "CONFIRMED_NOT_APPLIED": 0, "ACCEPTED_UNKNOWN": 0}, "superseded_resolutions": 0}, "by_status": {}, "monetary_totals": {}}}
+  ]
+}

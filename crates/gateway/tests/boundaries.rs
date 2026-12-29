@@ -24,6 +24,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("capabilities", &["contracts"]),
     ("graphql-inspect", &[]),
     ("replay-db", &[]),
+    ("rewind", &["contracts"]),
     ("scheduler", &[]),
     ("kernel-bus", &["contracts"]),
     (
@@ -38,6 +39,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "capabilities",
             "graphql-inspect",
             "replay-db",
+            "rewind",
             "scheduler",
             "kernel-bus",
         ],
