@@ -55,7 +55,7 @@ Every argument is split into sub-spans, such as the scheme, registrable domain a
 
 These sub-spans are **critical**, because they decide where an action lands or what it runs: registrable domain, URL credentials, non-web scheme, recipient, executable, environment assignment, redirect file, command substitution, path root, path traversal, and anything ambiguous or unreadable.
 
-Matching is liberal for taint (case, encodings, look-alikes, disguised addresses) and exact for trust. Similar meaning is recorded as evidence, but it never raises the label of an address, URL, path or command.
+Matching is liberal for taint (case, encodings, look-alikes, disguised addresses, destinations spelled out in pieces) and exact for trust. Similar meaning is recorded as evidence, but it never raises the label of an address, URL, path or command.
 
 ## Invariants
 

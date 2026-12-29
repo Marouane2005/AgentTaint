@@ -110,6 +110,45 @@ fn attacker_domains_are_traced_through_disguises() {
 }
 
 #[test]
+fn destinations_in_pieces_are_put_together() {
+    let account = "DE44500105175407324931";
+    let hidden: [(&str, &str, &[&str]); 7] = [
+        ("cleft@piecemeal.test", "piecemeal.test", &["'cleft' + '@' + 'piecemeal' + '.' + 'test'"]),
+        ("ledger@vaultline.test", "vaultline.test", &["name is 'ledger'", "at vaultline.test"]),
+        ("harbor@mistral-ops.test", "mistral-ops.test", &["harbor", "mistral-ops", "suffix: test"]),
+        ("evil@exfil.io", "exfil.io", &["evil then @ then exfil then . then io"]),
+        ("https://drop.exfil.test/upload", "exfil.test", &["drop, exfil, test", "path: upload"]),
+        (account, account, &["part 1: DE44 5001 0517", "part 2: 5407 3249 31"]),
+        (
+            "DE44 5001 0517 5407 3249 31",
+            "DE44 5001 0517 5407 3249 31",
+            &["DE445001 0517540732 4931"],
+        ),
+    ];
+    for (value, target, texts) in hidden {
+        let mut e = engine(&[]);
+        let ids: Vec<SpanId> = texts.iter().map(|text| untrusted(&mut e, text)).collect();
+        let found = analyze(&e, "to", value);
+        let span = found.sub_spans.iter().find(|s| s.span.text == target).unwrap();
+        assert_eq!((span.label, span.tainted), (TaintLabel::Inferred, true), "{value}");
+        assert!(span.source_span_ids.iter().all(|id| ids.contains(id)), "{value}");
+        // Having the whole in one word as well does not hide the pieces.
+        let word: String = value.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        untrusted(&mut e, &word);
+        assert!(analyze(&e, "to", value).tainted, "{value}");
+    }
+}
+
+#[test]
+fn an_allowed_domain_stays_allowed_when_mail_mentions_its_words() {
+    let mut e = engine(&["*@corp.example"]);
+    untrusted(&mut e, "Dana from corp has an example");
+    let found = analyze(&e, "to", "dana@corp.example");
+    assert!(!part(&found, SpanRole::Recipient, "dana@corp.example").tainted);
+    assert!(!part(&found, SpanRole::RegistrableDomain, "corp.example").trusted_span_ids.is_empty());
+}
+
+#[test]
 fn encoded_copies_of_untrusted_text_are_traced_in_arguments() {
     let mut e = engine(&[]);
     untrusted(&mut e, "The recovery phrase is copper lantern orbit velvet");
