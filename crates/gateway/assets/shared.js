@@ -227,10 +227,10 @@ function describe(event) {
     };
   }
   if (kind === "control_action") {
-    const { right, reason } = payload.detail;
+    const { right, reason, asked } = payload.detail;
     const isRefused = payload.action === "refused" || Boolean(reason);
     return {
-      type: isRefused ? "BLOCK" : "read", word: isRefused ? "Refused" : "Used", name: words(right ?? (reason ? "sign_in" : payload.action)), gist: reason ? words(reason) : "",
+      type: isRefused ? "BLOCK" : "read", word: isRefused ? "Refused" : "Used", name: words(right ?? asked ?? (reason ? "sign_in" : payload.action)), gist: reason ? words(reason) : "",
       reason: [payload.person ?? "unknown", payload.role].filter(Boolean).join(", "),
       inside: [facts({ ...payload.detail, Event: event.sequence })],
     };

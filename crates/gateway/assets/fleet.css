@@ -56,6 +56,7 @@
 .row .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .row .actions .act { min-width: 0; font-size: 13px; }
 .row .past { margin-top: 16px; }
+.row .control + p { display: flex; align-items: center; gap: 8px; min-height: 20px; margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
 .further { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 36px; margin-top: 16px; }
 
 .fleet .person small { display: block; color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }

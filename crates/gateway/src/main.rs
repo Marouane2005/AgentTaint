@@ -15,7 +15,8 @@ use agent_os_gateway::mcp_http::{McpHttp, bind};
 use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
-    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, explain, system_clock,
+    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, apply, explain,
+    system_clock,
 };
 use clap::{Args, Parser, Subcommand};
 use serde::Deserialize;
@@ -31,6 +32,8 @@ use url::Url;
 
 /// Longer messages end the session instead of being buffered without limit.
 const MAX_MESSAGE_BYTES: u64 = 16 << 20;
+/// A request of the fleet page that is longer does not verify.
+const MAX_REQUEST_BYTES: u64 = 128 << 10;
 
 type Failure = Box<dyn Error + Send + Sync>;
 
@@ -268,6 +271,22 @@ enum FleetAction {
         #[arg(long, default_value = "127.0.0.1:8811")]
         listen: SocketAddr,
     },
+    /// Runs on the machine of a gateway: reads one request of the fleet page
+    /// from stdin, carries it out if `fleet` in the configuration lets it, and
+    /// prints the signed answer.
+    Apply {
+        #[arg(long)]
+        config: PathBuf,
+        /// The approver's private key. It stays on this machine.
+        #[arg(long)]
+        key: PathBuf,
+        /// Public key of the audit log.
+        #[arg(long)]
+        log_public_key: PathBuf,
+        /// How long an approval is good for.
+        #[arg(long, default_value_t = 10)]
+        minutes: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -450,6 +469,11 @@ fn main() -> ExitCode {
         }
         Command::Fleet { action: FleetAction::Serve { config, key, operator, listen } } => {
             serve_fleet(&config, &key, &operator, listen)
+        }
+        Command::Fleet { action: FleetAction::Apply { config, key, log_public_key, minutes } } => {
+            let time = Duration::from_secs(minutes.saturating_mul(60));
+            approver_for(&config, &key, &log_public_key, "fleet")
+                .and_then(|approver| apply_for_fleet(&config, &approver, time))
         }
         Command::Export { config, key, log_public_key, approver, folder } => {
             approver_for(&config, &key, &log_public_key, &approver)
@@ -872,6 +896,17 @@ fn serve_fleet(
     let (page, url) = Fleet::new(&listener, config, read_signing_key(key)?, operator)?;
     println!("{url}");
     page.serve(&listener)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn apply_for_fleet(
+    config: &Path,
+    approver: &Approver,
+    valid_for: Duration,
+) -> Result<ExitCode, Failure> {
+    let mut request = String::new();
+    io::stdin().lock().take(MAX_REQUEST_BYTES).read_line(&mut request)?;
+    respond(&apply(&Config::load(config)?, approver, valid_for, &request)?)?;
     Ok(ExitCode::SUCCESS)
 }
 

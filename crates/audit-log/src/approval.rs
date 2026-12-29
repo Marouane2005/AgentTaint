@@ -2,6 +2,7 @@ use crate::verify::Record;
 use agent_os_contracts::{ApprovalClaims, DecisionRecord, EventKind, PolicyDecision, Verdict};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{HashMap, HashSet};
 
 const APPROVAL: &str = "agent-os/approval/v1\n";
@@ -26,12 +27,12 @@ pub enum ApprovalError {
 /// Encodes and signs an approval. The result may pass through untrusted hands:
 /// it is worthless for any action but the one it names.
 pub fn sign_approval(claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
-    sign(APPROVAL, claims, key)
+    sign_statement(APPROVAL, claims, key)
 }
 
 /// Encodes and signs a denial of the action `claims` describes.
 pub fn sign_denial(claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
-    sign(DENIAL, claims, key)
+    sign_statement(DENIAL, claims, key)
 }
 
 /// Text that ends a session for good.
@@ -40,10 +41,28 @@ pub fn sign_stop(session_id: &str, key: &SigningKey) -> String {
     URL_SAFE_NO_PAD.encode(signature.to_bytes())
 }
 
-fn sign(domain: &str, claims: &ApprovalClaims, key: &SigningKey) -> serde_json::Result<String> {
-    let body = URL_SAFE_NO_PAD.encode(serde_json::to_string(claims)?);
+/// Encodes and signs any statement. `domain` is part of the signed text, so it
+/// cannot be passed off as a statement of another kind.
+pub fn sign_statement(
+    domain: &str,
+    statement: &impl Serialize,
+    key: &SigningKey,
+) -> serde_json::Result<String> {
+    let body = URL_SAFE_NO_PAD.encode(serde_json::to_string(statement)?);
     let signature = key.sign(format!("{domain}{body}").as_bytes());
     Ok(format!("{body}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes())))
+}
+
+/// What [`sign_statement`] encoded, if `key` signed it for this `domain`.
+pub fn open_statement<T: DeserializeOwned>(
+    domain: &str,
+    token: &str,
+    key: &VerifyingKey,
+) -> Option<T> {
+    let (body, signature) = token.split_once('.')?;
+    let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).ok()?).ok()?;
+    key.verify_strict(format!("{domain}{body}").as_bytes(), &signature).ok()?;
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()
 }
 
 /// Tracks held decisions, which of them were already approved and used, and
@@ -131,7 +150,8 @@ impl ApprovalLedger {
         session_id: &str,
         now_ms: u64,
     ) -> Result<ApprovalClaims, ApprovalError> {
-        let claims = self.open(APPROVAL, token).ok_or(ApprovalError::Invalid)?;
+        let claims = open_statement::<ApprovalClaims>(APPROVAL, token, &self.approver)
+            .ok_or(ApprovalError::Invalid)?;
         if self.spent.contains(&claims.decision_id) {
             return Err(ApprovalError::Spent);
         }
@@ -152,7 +172,8 @@ impl ApprovalLedger {
         action_digest: &str,
         session_id: &str,
     ) -> Result<ApprovalClaims, ApprovalError> {
-        let claims = self.open(DENIAL, token).ok_or(ApprovalError::Invalid)?;
+        let claims = open_statement::<ApprovalClaims>(DENIAL, token, &self.approver)
+            .ok_or(ApprovalError::Invalid)?;
         self.check_binding(&claims, action_digest, session_id)?;
         self.record_denial(&claims);
         Ok(claims)
@@ -199,12 +220,5 @@ impl ApprovalLedger {
             return Err(ApprovalError::WrongAction);
         }
         Ok(())
-    }
-
-    fn open(&self, domain: &str, token: &str) -> Option<ApprovalClaims> {
-        let (body, signature) = token.split_once('.')?;
-        let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).ok()?).ok()?;
-        self.approver.verify_strict(format!("{domain}{body}").as_bytes(), &signature).ok()?;
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()
     }
 }

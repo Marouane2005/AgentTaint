@@ -8,9 +8,9 @@ mod support;
 
 use agent_os_audit_log::{read_verifying_key, verify_log};
 use agent_os_contracts::{CollectionStatus, SourceKind, Trust};
-use agent_os_gateway::McpFirewall;
+use agent_os_gateway::{Approver, McpFirewall};
 use agent_os_policy_engine::Preset;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -66,6 +66,28 @@ fn the_fleet_page_works_on_phone_and_desktop() {
         tenants[tenant][name] = json!({"public_key": format!("{name}.pub")});
         setups.push(setup);
     }
+    // One gateway takes answers from the page. Its approver has a log already.
+    let berlin = &setups[0];
+    let own = berlin.path("agenttaint.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&own).unwrap()).unwrap();
+    config["fleet"] = json!({
+        "public_key": path("fleet.pub"), "tenant": "acme", "gateway": "berlin",
+        "people": {"dana": "admin"},
+    });
+    fs::write(&own, config.to_string()).unwrap();
+    let log_key = read_verifying_key(&berlin.path("log.pub")).unwrap();
+    Approver::new(&berlin.config, berlin.approver_key(), log_key, "kim").stop("earlier").unwrap();
+    fs::copy(berlin.path("approver.pub"), path("berlin-approver.pub")).unwrap();
+    logs["berlin-approver"] = json!({
+        "public_key": "berlin-approver.pub",
+        "command": [collector, "send", berlin.path("approvals/control.log")],
+    });
+    tenants["acme"]["berlin"]["approver"] =
+        json!({"log": "berlin-approver", "public_key": "berlin-approver.pub"});
+    tenants["acme"]["berlin"]["control"] = json!({"command": [
+        gateway_program(), "fleet", "apply", "--config", own,
+        "--key", berlin.path("approver.key"), "--log-public-key", berlin.path("log.pub"),
+    ]});
     tenants["initech"]["not-there-yet"] = json!({"public_key": "berlin.pub"});
     tenants["acme"]["berlin"]["recording"] = json!(setups[0].config.recording);
     let config = json!({"store": "logs", "logs": logs}).to_string();
@@ -121,7 +143,13 @@ fn the_fleet_page_works_on_phone_and_desktop() {
         "\"action\":\"sign_out\"",
         "\"subject\":\"1\"",
         "\"tenants\":[\"globex\"]",
+        "\"outcome\":\"done\"",
     ] {
         assert!(log.contains(text), "{text} is missing");
+    }
+    let done = fs::read_to_string(setups[0].path("approvals/control.log")).unwrap();
+    for text in ["approval_granted", "approval_denied", "session_stopped"] {
+        let of_dana = |line: &&str| line.contains(text) && line.contains("fleet:dana");
+        assert_eq!(done.lines().filter(of_dana).count(), 1, "{text}");
     }
 }

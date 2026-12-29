@@ -7,6 +7,7 @@
 //! leaves this process.
 
 use crate::access::{Access, demand_origin, failure, icon, json_reply, parse, protected, style};
+use crate::control::Choice;
 use crate::oidc::Provider;
 use crate::policies::PolicyFile;
 use crate::replay::{Replay, ReplayError};
@@ -263,13 +264,6 @@ struct Answer {
     /// What the person was looking at.
     action_digest: String,
     answer: Choice,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Choice {
-    Approve,
-    Deny,
 }
 
 #[derive(Deserialize)]

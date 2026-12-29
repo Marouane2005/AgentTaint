@@ -299,7 +299,7 @@ agenttaint-gateway fleet serve --config fleet/fleet.json --key fleet/fleet.key -
 | Does not verify | The copy itself was changed. Nothing from it is shown or counted until the page is restarted. |
 | Not readable, nothing collected yet | Nothing is shown. |
 
-The page only looks. Held actions are answered and sessions stopped on the gateway's own dashboard, because no approver's key is here. A tenant that somebody may not see looks to them as if it did not exist. Sign-ins, changes of access, refusals and replays are recorded first, in `control.log` next to `fleet.json`, signed with `fleet.key`. Searches are not. Like the dashboard, it answers only on this machine, on port 8811 unless `--listen` says otherwise.
+The page only looks, unless you [let it pass on answers](#answer-and-stop-from-the-fleet-page). A tenant that somebody may not see looks to them as if it did not exist. Sign-ins, changes of access, refusals, replays, answers and stops are recorded first, in `control.log` next to `fleet.json`, signed with `fleet.key`. Searches are not. Like the dashboard, it answers only on this machine, on port 8811 unless `--listen` says otherwise.
 
 People can [sign in with the identity provider](#sign-in-with-an-identity-provider) here, too. Put the same `sign_in` as in `agenttaint.json` into `fleet.json`, register the redirect address with this page's port (`http://127.0.0.1:8811/sso/callback`), and say what each group sees:
 
@@ -320,6 +320,48 @@ People can [sign in with the identity provider](#sign-in-with-an-identity-provid
 - If the page's own log was changed, nobody can sign in at the provider any more.
 
 New events show a few seconds after they were collected. A copy that was changed without new events is found when an event in it is opened, or by the full check every 30 seconds, which takes longer for very long logs. Time per decision is there for gateways from contract version 1.5 on.
+
+### Answer and stop from the fleet page
+
+Off by default. No approver's key ever gets to the fleet's machine: the page signs a request with `fleet.key`, a command of yours takes it to the gateway's machine, and `agenttaint-gateway fleet apply` there checks it and answers or stops with the approver's key. The gateway then checks that answer as it does any other. Both sides have to agree to it.
+
+On the gateway's machine, in `agenttaint.json`, with a copy of `fleet.pub`:
+
+```json
+"fleet": {
+  "public_key": "fleet.pub",
+  "tenant": "acme",
+  "gateway": "berlin",
+  "people": { "dana": "admin", "sam": "approver" }
+}
+```
+
+`people` are the names on the fleet page. Whoever is not listed can do nothing here, whatever role the page gives them. Then tie an SSH key of the fleet's machine to this one command, in the `authorized_keys` of the user who has the approver's key and may write to `approvals_dir`:
+
+```text
+command="agenttaint-gateway fleet apply --config /srv/agenttaint/agenttaint.json --key /home/approver/approver.key --log-public-key /srv/agenttaint/log.pub",restrict ssh-ed25519 AAAA…
+```
+
+On the fleet's machine, in `fleet.json`, for each gateway that can be reached. It needs `approver`, whose key signs what comes back:
+
+```json
+"berlin": {
+  "public_key": "berlin.pub",
+  "approver": {"log": "berlin-approver", "public_key": "berlin-approver.pub"},
+  "control": {"command": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "approver@berlin"], "timeout_seconds": 20}
+}
+```
+
+**Search → Waiting** then lists held actions with **Approve once** and **Deny**, and every event of a session has **Stop session**. An approver may do both, a reviewer may stop, as in the table of roles.
+
+- A request names the gateway, tenant, session, decision and exact action. A gateway refuses one that is meant for another, was used before, has expired (after `timeout_seconds`, 60 at most) or asks for what `people` does not allow. Clocks that are further apart than that lead to refusals.
+- An approval only ever releases an action that the gateway holds. What its rules, policy or capabilities block stays blocked. How long an approval is good for is up to `--minutes` in the command on the gateway's side, 10 by default.
+- The page records what was asked before it sends it, and what came of it afterwards. The gateway's `control.log` has the request and then the answer or stop, by `fleet:sam`.
+- Only an answer signed by the gateway's approver counts as done. If there is none in time, the page says that the outcome is not known; the gateway's own log has it.
+- Held actions show here once they were collected, so collect often. `--every 5` is fine. **Waiting** lists all of them, whatever time is chosen.
+- An approver's log begins with their first answer. Until then the collector cannot fetch it and the gateway shows as "Nothing collected yet", but its held actions can be answered.
+
+**What this trusts.** The gateway believes the page about who somebody is. Whoever takes over the fleet's machine, or has `fleet.key` and the SSH key, can approve held actions and stop sessions in the name of everybody in `people`, until you remove `fleet` from `agenttaint.json` or the line from `authorized_keys`. They cannot release what is blocked, act on gateways that did not agree, or sign anything as the approver themselves. An admin on the page can also give a listed name to somebody else. List few people, and leave out gateways where this is too much.
 
 ### Export for an audit or a SIEM
 
@@ -362,6 +404,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
 | `sign_in` | Lets people [sign in to the dashboard](#sign-in-with-an-identity-provider) at an OpenID Connect provider. |
+| `fleet` | Lets people [answer and stop from a fleet page](#answer-and-stop-from-the-fleet-page). Off if left out. |
 | `default_risk` | For tools not listed. `high` by default. |
 | `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 
@@ -418,7 +461,6 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 
 - release packages and container images, for the programs and the SDKs
 - rules of a policy enforced in the kernel, inside programs that already run; there, only the sandbox spec holds
-- approving and stopping from the fleet dashboard; that is done on the dashboard of each gateway
 
 ## License
 

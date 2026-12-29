@@ -212,16 +212,76 @@ function foundRow(event) {
     const inside = node.querySelector(".inside");
     if (!node.open || !inside || inside.dataset.done) return;
     inside.dataset.done = "yes";
-    const about = facts({ Tenant: event.tenant, Gateway: event.gateway, Log: event.log === "gateway" ? null : "the approver's", Time: new Date(event.time).toISOString() });
+    const place = facts({ Tenant: event.tenant, Gateway: event.gateway, Log: event.log === "gateway" ? null : "the approver's", Time: new Date(event.time).toISOString() });
     const past = el("div", { class: "past", "aria-live": "polite" });
-    const hasRecording = event.log === "gateway" && fleet?.tenants.some((t) => t.gateways.some((g) => g.name === event.gateway && g.has_recording));
+    const about = fleet?.tenants.flatMap((t) => t.gateways).find((g) => g.name === event.gateway);
+    const hasRecording = event.log === "gateway" && about?.has_recording;
     const buttons = [
       event.session && !session ? el("button", { class: "act", onclick: () => openSession(event) }, "Show its session") : null,
       hasRecording && may("replay") ? el("button", { class: "act", onclick: () => recall(event, past) }, "Replay what was known") : null,
     ].filter(Boolean);
-    inside.append(about, buttons.length ? el("div", { class: "actions" }, ...buttons) : "", past);
+    inside.append(place, buttons.length ? el("div", { class: "actions" }, ...buttons) : "", ...(about?.has_control ? controls(event) : []), past);
   });
   return node;
+}
+
+/* The gateway itself decides whether it does what is asked here. */
+
+function controls(event) {
+  const status = el("p", { class: "note", role: "status" });
+  const { decision, action } = event.payload;
+  const answers = !event.waiting || !may("answer") ? [] : [["Deny", "deny", "act"], ["Approve once", "approve", "act primary"]].map(([label, answer, style]) =>
+    el("button", { class: style, "aria-label": `${label}: ${action.target}`, onclick: () => respond(answer) }, label));
+  const stop = !event.session || !may("stop") ? null : el("button", { class: "act", onclick: end, onblur: () => { if (!stop.disabled) hesitate(); } }, "Stop session");
+  const buttons = [...answers, stop].filter(Boolean);
+  let isSure = false;
+
+  function hesitate() {
+    if (!isSure) return;
+    isSure = false;
+    stop.textContent = "Stop session";
+    stop.classList.remove("primary");
+    status.replaceChildren();
+  }
+
+  async function pass(path, body, used, done) {
+    for (const button of buttons) button.disabled = true;
+    status.className = "note";
+    status.textContent = `Asking ${event.gateway}.`;
+    try {
+      const result = await call(path, { gateway: event.gateway, ...body });
+      for (const button of used) button.remove();
+      status.replaceChildren(...done(result));
+      load();
+    } catch (error) {
+      status.className = "problem";
+      status.textContent = `Not confirmed: ${error.message}.`;
+    }
+    for (const button of buttons) button.disabled = false;
+  }
+
+  function respond(answer) {
+    pass("/api/answer", { decision_id: decision.decision_id, action_digest: decision.action_digest, answer }, answers, ({ minutes }) => (answer === "approve"
+      ? [mark("ALLOW"), `Approved. The agent can repeat this action once within ${minutes} min.`]
+      : [mark("BLOCK"), "Denied. This action stays blocked for the rest of the session."]));
+  }
+
+  async function end() {
+    if (!isSure) {
+      isSure = true;
+      stop.textContent = "Stop for good";
+      stop.classList.add("primary");
+      status.className = "note";
+      status.replaceChildren(mark("CONFIRM"), `Everything the agents of ${event.session} still ask for will be refused. This cannot be undone.`);
+      return;
+    }
+    await pass("/api/stop", { session: event.session }, buttons, () => [mark("BLOCK"), "Stopped. The gateway refuses everything its agents still ask for."]);
+    isSure = false;
+    stop.textContent = "Stop session";
+    stop.classList.remove("primary");
+  }
+
+  return buttons.length ? [el("div", { class: "actions control" }, ...buttons), status] : [];
 }
 
 async function recall(event, past) {
@@ -244,7 +304,10 @@ function openSession(event) {
 
 async function find(isMore = false) {
   const own = ++turn;
-  const more = { text: $("text").value.trim(), verdict, before: isMore ? next : "" };
+  const isWaiting = verdict === "WAITING";
+  const more = { text: $("text").value.trim(), verdict: isWaiting ? "" : verdict, before: isMore ? next : "" };
+  // Like their number, whenever they were asked.
+  if (isWaiting) Object.assign(more, { waiting: "true", last: "" });
   if (session) Object.assign(more, { session: session.id, gateway: session.gateway, last: "" });
   $("session").hidden = !session;
   if (session) $("session").replaceChildren(mark("read"), el("span", {}, `Everything in session ${session.id} of ${session.gateway}, at any time`), el("button", { onclick: () => { session = null; find(); } }, "Show all sessions"));
@@ -277,7 +340,7 @@ opened.search = () => find();
 
 /* Access */
 
-const RIGHTS = { replay: "Replay from a recording", manage_people: "Give access to their tenants" };
+const RIGHTS = { answer: "Approve and deny", stop: "Stop sessions", replay: "Replay from a recording", manage_people: "Give access to their tenants" };
 
 let arePeopleMissing = false;
 async function showPeople() {
@@ -308,7 +371,7 @@ async function showPeople() {
   const line = (title, allowed) => el("tr", {}, el("th", { scope: "row" }, title), ...known.roles.map((role) => el("td", {}, allowed(role) ? mark("ALLOW") : "", el("span", { class: "unseen" }, allowed(role) ? "yes" : "no"))));
   $("roles").replaceChildren(
     el("thead", {}, el("tr", {}, el("td", {}), ...known.roles.map(({ role }) => el("th", { scope: "col" }, role)))),
-    el("tbody", {}, line("See and search their tenants", () => true), ...Object.entries(RIGHTS).map(([right, title]) => line(title, (role) => role.may.includes(right)))));
+    el("tbody", {}, line("See and search their tenants", () => true), ...Object.entries(RIGHTS).filter(([right]) => known.roles.some((role) => role.may.includes(right))).map(([right, title]) => line(title, (role) => role.may.includes(right)))));
 }
 
 $("add").addEventListener("submit", (event) => {

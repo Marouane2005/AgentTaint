@@ -147,6 +147,22 @@ impl SignInConfig {
     }
 }
 
+/// Lets a fleet page on another machine ask for answers and stops here. The
+/// approver's key stays on this side, and so does the word on who may do what.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FleetAccess {
+    /// Of the page: its `fleet.pub`.
+    pub public_key: PathBuf,
+    /// What `fleet.json` calls this gateway and its tenant. A request for any
+    /// other is refused.
+    pub tenant: String,
+    pub gateway: String,
+    /// Role by the name that a person has on the page. It limits what the page
+    /// says about them; whoever is not listed can do nothing here.
+    pub people: BTreeMap<String, Role>,
+}
+
 fn scopes() -> Vec<String> {
     ["profile", "email"].map(str::to_owned).into()
 }
@@ -223,6 +239,9 @@ pub struct Config {
     /// Without it, only links with an access token open the dashboard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInConfig>,
+    /// Without it, nothing can be answered or stopped from a fleet page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<FleetAccess>,
     #[serde(default = "max_session_bytes")]
     pub max_session_bytes: usize,
     #[serde(default = "decision_timeout_ms")]
@@ -312,6 +331,7 @@ impl Config {
             agents: None,
             recording: None,
             sign_in: None,
+            fleet: None,
             max_session_bytes: max_session_bytes(),
             decision_timeout_ms: decision_timeout_ms(),
         }
@@ -339,6 +359,9 @@ impl Config {
         config.recording = config.recording.take().map(|file| base.join(file));
         if let Some(sign_in) = &mut config.sign_in {
             sign_in.settle(base)?;
+        }
+        if let Some(fleet) = &mut config.fleet {
+            fleet.public_key = base.join(&fleet.public_key);
         }
         if let Some(capabilities) = &mut config.capabilities {
             for file in [&mut capabilities.issuer_public_key, &mut capabilities.revocations_dir] {
@@ -378,10 +401,12 @@ impl Config {
             ];
             let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
             let client_secret = config.sign_in.iter().filter_map(|s| s.client_secret_file.as_ref());
+            let fleet_key = config.fleet.iter().map(|f| &f.public_key);
             let policy_file = config.policy_file.as_ref().map(|file| base.join(file));
             let more = of_capabilities
                 .chain(issuer_key)
                 .chain(client_secret)
+                .chain(fleet_key)
                 .chain(&config.recording)
                 .chain(&policy_file)
                 .map(PathBuf::as_path);
