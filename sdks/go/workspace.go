@@ -92,6 +92,16 @@ func askSocket(ctx context.Context, socket string, request map[string]any, expec
 	if err := json.Unmarshal(received, &answer); err != nil {
 		return fmt.Errorf("%w: unexpected answer: %s", ErrGateway, received)
 	}
+	// Gateways before 1.7 do not say which version they speak.
+	if said, ok := answer["contract_version"]; ok {
+		var version string
+		if json.Unmarshal(said, &version) != nil {
+			version = string(said)
+		}
+		if _, err := CheckVersion(version); err != nil {
+			return fmt.Errorf("%w: it answers in another version: %w", ErrGateway, err)
+		}
+	}
 	if _, ok := answer[expected]; ok {
 		if found == nil {
 			return nil

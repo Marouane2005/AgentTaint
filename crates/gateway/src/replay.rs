@@ -9,8 +9,8 @@ use crate::world::{Call, World};
 use crate::{Config, Gateway, Memory, taint_engine};
 use agent_os_audit_log::{LogReader, Record, VerifyError, VerifyingKey};
 use agent_os_contracts::{
-    AuditError, AuditEvent, AuditSink, EventKind, GENESIS_HASH, PolicyDecision, PolicyEngine,
-    PolicyInput, Verdict, sha256_hex,
+    AuditError, AuditEvent, AuditSink, ContractVersion, EventKind, GENESIS_HASH, PolicyDecision,
+    PolicyEngine, PolicyInput, Verdict, sha256_hex,
 };
 use agent_os_policy_engine::{CedarPolicyEngine, PolicyConfig, PolicyLoadError};
 use agent_os_replay_db::{Entry, Recording, Run};
@@ -54,6 +54,12 @@ pub enum ReplayError {
     Recording(#[from] io::Error),
     #[error("cannot build the gateway of run {0}: {1}")]
     Setup(usize, String),
+    /// Other versions have other built-in rules and write other events, so no
+    /// decision could come out the same.
+    #[error(
+        "run {0} was recorded with contract version {1}; replay it with a gateway of that version"
+    )]
+    OtherVersion(usize, ContractVersion),
     #[error("event {0} is in the log, but not in the recording")]
     Unrecorded(u64),
     #[error("event {sequence} differs\n  log:    {expected}\n  replay: {found}")]
@@ -317,6 +323,13 @@ impl Replay {
         other: Option<Arc<CedarPolicyEngine>>,
         seen: &Shared,
     ) -> Result<Gateway, ReplayError> {
+        let first = self.log.iter().find(|r| r.event.sequence == run.first);
+        // The log says it, which is signed. The recording is not.
+        if let Some(version) = first.map(|r| r.event.contract_version) {
+            if version != ContractVersion::CURRENT {
+                return Err(ReplayError::OtherVersion(index + 1, version));
+            }
+        }
         let failed = |why: String| ReplayError::Setup(index + 1, why);
         let setup: Setup =
             serde_json::from_value(run.setup.clone()).map_err(|e| failed(e.to_string()))?;

@@ -1,0 +1,128 @@
+{
+  "about": "What current clients and gateways say to each other over their sockets. \"*\" stands for any value. A change that breaks an entry breaks plugins and SDKs in use: it needs a new major version.",
+  "contract_version": "1.7",
+  "accepted_versions": ["1.0", "1.6", "1.7", "1.99"],
+  "refused_versions": {
+    "0.9": "unsupported contract major version 0",
+    "2.0": "unsupported contract major version 2",
+    "1": "malformed contract version",
+    "": "malformed contract version"
+  },
+  "exchanges": [
+    {
+      "name": "hello",
+      "socket": "interceptors",
+      "send": {"contract_version": "1.7", "hello": {}},
+      "answer": {"contract_version": "1.7", "hello": {"contract_version": "1.7", "session": "s"}}
+    },
+    {
+      "name": "decide",
+      "socket": "interceptors",
+      "send": {
+        "contract_version": "1.7",
+        "decide": {
+          "operation": "mcp_tool",
+          "target": "sql.pay",
+          "arguments": {"account": "DE99GOOD"},
+          "kinds": {"account": "opaque"}
+        }
+      },
+      "answer": {
+        "contract_version": "1.7",
+        "allowed": {
+          "id": "*",
+          "operation": "mcp_tool",
+          "target": "sql.pay",
+          "arguments": {"account": "DE99GOOD"}
+        }
+      }
+    },
+    {
+      "name": "held",
+      "socket": "interceptors",
+      "send": {
+        "contract_version": "1.7",
+        "decide": {
+          "operation": "mcp_tool",
+          "target": "sql.pay",
+          "arguments": {"account": "DE11NEW"},
+          "kinds": {"account": "opaque"}
+        }
+      },
+      "answer": {
+        "contract_version": "1.7",
+        "refused": {
+          "id": "*",
+          "verdict": "CONFIRM",
+          "reason": "confirm-unknown-high-risk",
+          "explanation": "*"
+        }
+      }
+    },
+    {
+      "name": "observe",
+      "socket": "interceptors",
+      "send": {"contract_version": "1.7", "observe": {"origin": "sql", "content": "a row"}},
+      "answer": {"contract_version": "1.7", "span": "*"}
+    },
+    {
+      "name": "write",
+      "socket": "workspace",
+      "send": {"write": {"path": "note.txt", "content": "hi"}},
+      "answer": {"contract_version": "1.7", "written": 2}
+    },
+    {
+      "name": "read",
+      "socket": "workspace",
+      "send": {"read": {"path": "note.txt"}},
+      "answer": {"contract_version": "1.7", "content": "hi"}
+    },
+    {
+      "name": "shell",
+      "socket": "workspace",
+      "send": {"shell": {"command": "cat note.txt", "working_dir": ""}},
+      "answer": {"contract_version": "1.7", "exit": 0, "stdout": "hi", "stderr": ""}
+    },
+    {
+      "name": "spawn",
+      "socket": "agents",
+      "send": {
+        "capability": "*",
+        "spawn": {
+          "name": "helper",
+          "operations": ["ipc_send"],
+          "resources": ["lead"],
+          "calls": 5,
+          "children": 0,
+          "minutes": 60
+        }
+      },
+      "answer": {"contract_version": "1.7", "capability": "*"}
+    },
+    {
+      "name": "send",
+      "socket": "agents",
+      "send": {"capability": "*", "send": {"to": "lead", "message": "done"}},
+      "answer": {"contract_version": "1.7", "sent": "lead"}
+    },
+    {
+      "name": "receive",
+      "socket": "agents",
+      "send": {"capability": "*", "receive": {"wait_ms": 0}},
+      "answer": {
+        "contract_version": "1.7",
+        "message": {
+          "contract_version": "1.7",
+          "session_id": "s",
+          "sender": "lead",
+          "recipient": "lead",
+          "text": "done",
+          "span_id": "*",
+          "label": "UNKNOWN",
+          "tainted": false,
+          "source_span_ids": []
+        }
+      }
+    }
+  ]
+}

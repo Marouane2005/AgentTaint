@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, ClassVar, TypeVar, Union
 
-CONTRACT_VERSION = "1.6"
+CONTRACT_VERSION = "1.7"
 
 # Unsigned numbers as wide as in the Rust types.
 U8 = Annotated[int, 2**8]
@@ -38,7 +38,9 @@ def check_version(version: object) -> str:
     if max(major, minor) > 0xFFFF:
         raise ContractError(f"malformed contract version {version!r}")
     if major != int(CONTRACT_VERSION.split(".")[0]):
-        raise ContractError(f"unsupported contract major version {major}")
+        raise ContractError(
+            f"unsupported contract major version {major} (this package speaks {CONTRACT_VERSION})"
+        )
     return f"{major}.{minor}"
 
 

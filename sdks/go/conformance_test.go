@@ -20,7 +20,7 @@ func TestWholeCorpusIsCovered(t *testing.T) {
 	for _, file := range must(os.ReadDir(root + "/conformance/fixtures"))(t) {
 		names = append(names, file.Name())
 	}
-	equal(t, strings.Join(names, " "), "audit_tamper.json benign.json contracts.json "+
+	equal(t, strings.Join(names, " "), "audit_tamper.json benign.json compatibility.json contracts.json "+
 		"fail_closed.json partial_argument.json taint_propagation.json")
 }
 

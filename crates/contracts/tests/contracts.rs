@@ -140,7 +140,7 @@ fn invariant_16_every_message_round_trips_and_rejects_unknown_majors() {
 
 #[test]
 fn versions_accept_new_minors_and_reject_everything_else() {
-    assert_eq!("1.7".parse::<ContractVersion>().unwrap().to_string(), "1.7");
+    assert_eq!("1.99".parse::<ContractVersion>().unwrap().to_string(), "1.99");
     for bad in ["", "1", "0.9", "2.0", "1.", ".1", "1.x", "+1.0", "1.0.0", "99999.0"] {
         assert!(bad.parse::<ContractVersion>().is_err(), "{bad:?} was accepted");
     }

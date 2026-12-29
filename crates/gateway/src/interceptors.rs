@@ -21,8 +21,7 @@ use std::sync::{Arc, Mutex};
 
 const MAX_CONNECTIONS: usize = 128;
 
-/// A request also has the `contract_version` it is written for, and the
-/// `capability` of who acts if agents have their own.
+/// A request also has the `capability` of who acts, if agents have their own.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Ask {
@@ -65,20 +64,21 @@ impl Interceptors {
     }
 
     pub fn serve(self, listener: &UnixListener) -> io::Result<()> {
-        agent_os_kernel_bus::serve(listener, MAX_CONNECTIONS, move |request| self.handle(request))
+        agent_os_kernel_bus::serve(listener, MAX_CONNECTIONS, move |version, request| {
+            // Interceptors had to say it from the start.
+            version.ok_or("the contract_version is missing")?;
+            self.handle(request)
+        })
     }
 
     fn handle(&self, mut request: Value) -> Result<Value, String> {
         let malformed = |e: serde_json::Error| format!("malformed request: {e}");
         let fields = request.as_object_mut().ok_or("malformed request: no object")?;
-        // Another major version does not decode.
-        let version = fields.remove("contract_version").ok_or("the contract_version is missing")?;
-        let _: ContractVersion = serde_json::from_value(version).map_err(malformed)?;
         let chain: Option<Chain> = fields
             .remove("capability")
             .map(serde_json::from_value)
             .transpose()
-            .map_err(|_| "malformed capability")?;
+            .map_err(|e| format!("malformed capability: {e}"))?;
         let ask = serde_json::from_value(request).map_err(malformed)?;
         let mut firewall = self.firewall.lock().map_err(|_| "the firewall failed")?;
         let session = firewall.session_id().to_owned();

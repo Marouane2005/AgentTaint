@@ -6,7 +6,7 @@
  * with another major version is refused.
  */
 
-export const CONTRACT_VERSION = "1.6";
+export const CONTRACT_VERSION = "1.7";
 
 /** A message is malformed or of a version this package does not know. */
 export class ContractError extends Error {
@@ -122,7 +122,9 @@ export function checkVersion(version: unknown): string {
   if (!parts || Math.max(major, minor) > 0xffff)
     throw new ContractError(`malformed contract version ${JSON.stringify(version)}`);
   if (major !== Number(CONTRACT_VERSION.split(".")[0]))
-    throw new ContractError(`unsupported contract major version ${major}`);
+    throw new ContractError(
+      `unsupported contract major version ${major} (this package speaks ${CONTRACT_VERSION})`,
+    );
   return `${major}.${minor}`;
 }
 

@@ -15,12 +15,12 @@ pub struct ContractVersion {
 pub enum VersionError {
     #[error("malformed contract version {0:?}")]
     Malformed(String),
-    #[error("unsupported contract major version {0}")]
+    #[error("unsupported contract major version {0} (this program speaks {current})", current = ContractVersion::CURRENT)]
     UnsupportedMajor(u16),
 }
 
 impl ContractVersion {
-    pub const CURRENT: Self = Self { major: 1, minor: 6 };
+    pub const CURRENT: Self = Self { major: 1, minor: 7 };
 }
 
 impl FromStr for ContractVersion {

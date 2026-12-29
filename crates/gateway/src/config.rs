@@ -23,7 +23,7 @@ pub enum ConfigError {
     Io { path: PathBuf, source: io::Error },
     #[error("invalid configuration in {path}: {source}")]
     Syntax { path: PathBuf, source: serde_json::Error },
-    #[error("configuration version {0} is not supported")]
+    #[error("configuration version {0} is not supported (this program reads {CONFIG_VERSION})")]
     Version(u32),
     #[error("{0} is inside the workspace, where commands could change it")]
     Exposed(PathBuf),
@@ -342,11 +342,18 @@ impl Config {
             std::fs::read_to_string(path)
                 .map_err(|source| ConfigError::Io { path: path.to_owned(), source })
         };
-        let mut config: Self = serde_json::from_str(&read(path)?)
-            .map_err(|source| ConfigError::Syntax { path: path.to_owned(), source })?;
-        if config.version != CONFIG_VERSION {
-            return Err(ConfigError::Version(config.version));
+        /// Read first: what else another version has would only look like typos.
+        #[derive(Deserialize)]
+        struct Version {
+            version: u32,
         }
+        let syntax = |source| ConfigError::Syntax { path: path.to_owned(), source };
+        let text = read(path)?;
+        let Version { version } = serde_json::from_str(&text).map_err(syntax)?;
+        if version != CONFIG_VERSION {
+            return Err(ConfigError::Version(version));
+        }
+        let mut config: Self = serde_json::from_str(&text).map_err(syntax)?;
         let base = path.parent().unwrap_or(Path::new("."));
         for file in [
             &mut config.audit_log,

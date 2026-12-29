@@ -382,14 +382,16 @@ impl Agents {
     }
 
     pub fn serve(self, listener: &UnixListener) -> io::Result<()> {
-        agent_os_kernel_bus::serve(listener, MAX_CONNECTIONS, move |request| self.handle(request))
+        agent_os_kernel_bus::serve(listener, MAX_CONNECTIONS, move |_, request| {
+            self.handle(request)
+        })
     }
 
     fn handle(&self, mut request: Value) -> Result<Value, String> {
         let malformed = |e: serde_json::Error| format!("malformed request: {e}");
         let chain = request.as_object_mut().and_then(|r| r.remove("capability"));
         let chain: Chain = serde_json::from_value(chain.unwrap_or_else(|| json!([])))
-            .map_err(|_| "malformed capability".to_owned())?;
+            .map_err(|e| format!("malformed capability: {e}"))?;
         let known = lock(&self.firewall)?.gateway().identify(&self.session, &chain);
         let agent = match known {
             Ok(agent) => agent,

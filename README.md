@@ -111,7 +111,11 @@ The spec lists the files, the network and the resources a program gets; everythi
 
 ### In front of something else
 
-For a database, a mail server or anything else without a firewall of its own, write an interceptor: a small program that asks the gateway over a Unix socket before it lets an action pass. The SDKs have an `Interceptor` class for it. [docs/PLUGINS.md](docs/PLUGINS.md) has an example, the protocol, how to add a sandbox backend, and how to upgrade.
+For a database, a mail server or anything else without a firewall of its own, write an interceptor: a small program that asks the gateway over a Unix socket before it lets an action pass. The SDKs have an `Interceptor` class for it. [docs/PLUGINS.md](docs/PLUGINS.md) has an example, the protocol, and how to add a sandbox backend.
+
+### Upgrade
+
+[docs/UPGRADING.md](docs/UPGRADING.md) says which versions work together and how to get to a new one. `agenttaint-sdk migrate old/agenttaint.yaml new` moves an installation of the Python package `agenttaint` 1.0.
 
 ### Approve a held call
 

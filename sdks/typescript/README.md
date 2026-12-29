@@ -168,4 +168,4 @@ npm run check   # types
 npm test        # builds the Rust programs first; needs Node.js 24
 ```
 
-`conformance.test.ts` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types. `sdk.test.ts` covers this package itself.
+`conformance.test.ts` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types. `compatibility.test.ts` plays gateways of other versions. `sdk.test.ts` covers this package itself.

@@ -56,6 +56,7 @@ test("the whole corpus is covered", () => {
   assert.deepEqual(readdirSync(FIXTURES).sort(), [
     "audit_tamper.json",
     "benign.json",
+    "compatibility.json",
     "contracts.json",
     "fail_closed.json",
     "partial_argument.json",

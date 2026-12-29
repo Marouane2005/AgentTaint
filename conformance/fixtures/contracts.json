@@ -36,7 +36,7 @@
       ]
     },
     {
-      "contract_version": "1.7",
+      "contract_version": "1.99",
       "agent_id": "agent",
       "session_id": "s1",
       "operation": "mcp_tool",

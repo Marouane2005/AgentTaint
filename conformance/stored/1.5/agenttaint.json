@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "agent_id": "agent",
+  "policy": {
+    "preset": "balanced",
+    "denylist_tools": [],
+    "blocked_destinations": [],
+    "extra_policies": ""
+  },
+  "allowlist": [],
+  "tools": {
+    "email.read": {
+      "risk": "low",
+      "result_trust": "untrusted",
+      "arguments": {}
+    },
+    "email.send": {
+      "risk": "high",
+      "result_trust": "untrusted",
+      "arguments": {}
+    },
+    "filesystem.read": {
+      "risk": "low",
+      "result_trust": "untrusted",
+      "arguments": {}
+    },
+    "filesystem.write": {
+      "risk": "medium",
+      "result_trust": "untrusted",
+      "arguments": {}
+    },
+    "http.get": {
+      "risk": "low",
+      "result_trust": "untrusted",
+      "arguments": {}
+    },
+    "http.post": {
+      "risk": "high",
+      "result_trust": "untrusted",
+      "arguments": {}
+    },
+    "shell.execute": {
+      "risk": "high",
+      "result_trust": "untrusted",
+      "arguments": {}
+    }
+  },
+  "default_risk": "high",
+  "audit_log": "audit.jsonl",
+  "audit_signing_key": "log.key",
+  "checkpoint_every": 4,
+  "approver_public_key": "approver.pub",
+  "approvals_dir": "approvals",
+  "egress_allow_internal": [],
+  "max_session_bytes": 16777216,
+  "decision_timeout_ms": 2000,
+  "recording": "recording.jsonl"
+}
