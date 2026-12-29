@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use agent_os_audit_log::{AuditLog, SigningKey, verify_log};
-use agent_os_contracts::{AuditSink, CollectionStatus, EventKind};
+use agent_os_contracts::{AuditSink, CollectionStatus, EventKind, sha256_hex};
 use agent_os_log_collector::{CollectError, Copy, Received, send};
 use serde_json::{Value, json};
 use std::fs;
@@ -96,6 +96,31 @@ fn a_copy_follows_the_log_and_survives_a_restart() {
     assert_eq!(machine.collect(&mut copy).unwrap(), Received { events: 8, new: 1 });
     assert_eq!(fs::read(machine.path("copy/audit.log")).unwrap(), machine.state()[0]);
     assert_eq!(machine.copied(), 8);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_power_failure_at_the_source_is_no_alarm() {
+    let machine = Machine::new();
+    machine.append(4, "a");
+    let before = machine.state();
+    let path = machine.path("audit.log");
+    let mut log = AuditLog::open(&path, machine.key.clone(), 3, 0, |_| {}).unwrap();
+    log.append("s", EventKind::Decision, &json!("last"), None, 9).unwrap();
+    let mut copy = machine.copy();
+    assert_eq!(machine.collect(&mut copy).unwrap(), Received { events: 5, new: 5 });
+    let journal = fs::read_to_string(machine.path("audit.log.journal")).unwrap();
+    drop(log);
+    machine.set(&before);
+    // As it is found once the machine was started again.
+    let (_, entry) = journal.lines().next().unwrap().split_once(' ').unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let entry = entry.replace(boot.trim(), "earlier");
+    let entry = format!("{} {entry}\n", sha256_hex(&entry));
+    fs::write(machine.path("audit.log.journal"), entry).unwrap();
+    assert_eq!(machine.collect(&mut copy).unwrap(), Received { events: 5, new: 0 });
+    machine.append(1, "b");
+    assert_eq!(machine.collect(&mut copy).unwrap(), Received { events: 6, new: 1 });
 }
 
 #[test]

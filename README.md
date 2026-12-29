@@ -246,7 +246,7 @@ People appear under a name such as `dana-3c728298ecf3`. Its end belongs to the a
 agenttaint-verify demo/audit.log --public-key demo/log.pub
 ```
 
-This works offline and needs only the log files and the public key. To detect a rollback of all the log files, collect them on another machine as described below, or keep copies of lines from `audit.log.checkpoints` there and pass each one with `--anchor`.
+This works offline and needs only the log files and the public key. After a crash or a power failure `audit.log.journal` is one of them: it has the latest events until the gateway is started again. To detect a rollback of all the log files, collect them on another machine as described below, or keep copies of lines from `audit.log.checkpoints` there and pass each one with `--anchor`.
 
 URLs, paths, recipients and commands are logged in full because an approver has to see them. Other text and secrets are logged as digests, except for the short excerpts that serve as evidence. Treat the log as confidential.
 

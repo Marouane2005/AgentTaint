@@ -2,7 +2,7 @@
 
 use agent_os_audit_log::{AuditLog, SigningKey, VerifyError};
 use agent_os_compliance_export::{BundleError, Manifest, create, verify};
-use agent_os_contracts::{AuditSink, EventKind};
+use agent_os_contracts::{AuditSink, EventKind, sha256_hex};
 use ed25519_dalek::Signer;
 use serde_json::{Value, json};
 use std::fs;
@@ -100,6 +100,28 @@ fn a_bundle_verifies_with_only_the_public_keys() {
         let mode = fs::metadata(office.path("bundle")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
     }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_bundle_has_what_a_power_failure_left_in_the_journal() {
+    let office = Office::new();
+    let files = ["audit.log", "audit.log.head"].map(|name| office.path(name));
+    let before = files.clone().map(|file| fs::read(file).unwrap());
+    let mut log = office.open("audit.log", &office.log);
+    log.append("s", EventKind::InputObserved, &json!({}), None, 150).unwrap();
+    let journal = fs::read_to_string(office.path("audit.log.journal")).unwrap();
+    drop(log);
+    files.iter().zip(before).for_each(|(file, bytes)| fs::write(file, bytes).unwrap());
+    // As it is found once the machine was started again.
+    let (_, entry) = journal.lines().next().unwrap().split_once(' ').unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let entry = entry.replace(boot.trim(), "earlier");
+    let entry = format!("{} {entry}\n", sha256_hex(&entry));
+    fs::write(office.path("audit.log.journal"), entry).unwrap();
+    let made = office.export().unwrap();
+    assert_eq!(made.contents.logs[0].events, 4);
+    assert_eq!(office.check().unwrap(), made);
 }
 
 #[test]
