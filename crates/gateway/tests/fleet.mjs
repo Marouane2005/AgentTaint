@@ -79,13 +79,47 @@ await check(async () => {
 
   // What was known at an event, and all of its session.
   await run(`$("found").firstChild.open = true`);
-  await until(`$("found").querySelectorAll(".actions .act").length === 2`, "what can be done with an event");
+  await until(`$("found").querySelectorAll(".actions:not(.control) .act").length === 2`, "what can be done with an event");
   await click(".actions .act:nth-child(2)");
   await until(`$("found").querySelector(".past .why")`, "a replay");
   await click(".actions .act:nth-child(1)");
   await until(`!$("session").hidden && $("found").children.length === 6`, "the whole session");
   await click("#session button");
   await until(`$("session").hidden && $("found").children.length > 10`, "leaving the session");
+
+  // Held actions are answered, and a session stopped, where the gateway takes it.
+  const waiting = `$("found").children.length && [...document.querySelectorAll(".row")].every((row) => row.dataset.type === "CONFIRM")`;
+  await click(`[data-verdict="WAITING"]`);
+  await until(waiting, "the actions that wait");
+  const count = await run(`$("found").children.length`);
+  const said = (text) => `$("found").firstChild.querySelector(".control + p")?.textContent.startsWith("${text}")`;
+  await run(`$("found").firstChild.open = true`);
+  await until(`$("found").firstChild.querySelectorAll(".control .act").length === 3`, "the ways to answer");
+  await run(`[...$("found").firstChild.querySelectorAll(".control .act")].at(-1).focus()`);
+  await run(`document.activeElement.click()`);
+  await until(said("Everything the agents of"), "a word before a session ends");
+  await look("fleet-answer");
+  await run(`document.activeElement.blur()`);
+  await equal(`$("found").firstChild.querySelector(".control").textContent`, "DenyApprove onceStop session");
+  for (const [button, answer] of [["Approve once", "Approved."], ["Deny", "Denied."]]) {
+    await run(`$("found").firstChild.open = true`);
+    await until(`$("found").firstChild.querySelectorAll(".control .act").length === 3`, "the ways to answer");
+    await run(`[...$("found").firstChild.querySelectorAll(".control .act")].find((b) => b.textContent === "${button}").click()`);
+    await until(said(answer), `the answer to ${button}`);
+    await equal(`$("found").firstChild.querySelector(".control").textContent`, "Stop session");
+    await run(`find()`);
+    await until(`${waiting} && $("found").children.length === ${count - (button === "Deny" ? 2 : 1)}`, "one less that waits");
+  }
+  await run(`$("found").firstChild.open = true`);
+  await until(`$("found").firstChild.querySelector(".control")`, "the way to stop");
+  for (const _ of [1, 2]) await run(`[...$("found").firstChild.querySelectorAll(".control .act")].at(-1).click()`);
+  await until(said("Stopped."), "stopping a session");
+  await look("fleet-stopped");
+  await choose("gateway", "lagos");
+  await until(`${waiting} && $("found").querySelector(".where").textContent === "lagos"`, "the actions that wait elsewhere");
+  await run(`$("found").firstChild.open = true`);
+  await until(`$("found").firstChild.querySelector(".inside")?.dataset.done`, "an event of another gateway");
+  await equal(`Boolean($("found").querySelector(".control"))`, false);
 
   // The tabs with the keyboard alone.
   await run(`location.hash = "overview"; $("tab-overview").focus()`);

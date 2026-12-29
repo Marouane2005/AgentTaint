@@ -11,6 +11,7 @@ pub mod agents;
 mod approvals;
 mod collected;
 mod config;
+mod control;
 pub mod dashboard;
 pub mod egress;
 pub mod fleet;
@@ -36,8 +37,10 @@ pub use agent_os_capabilities::Chain;
 use approvals::stop_file;
 pub use approvals::{Approver, ExportError, Resolution, ResolveError};
 pub use config::{
-    AgentsConfig, CapabilityConfig, Config, ConfigError, SignInConfig, ToolConfig, WorkspaceConfig,
+    AgentsConfig, CapabilityConfig, Config, ConfigError, FleetAccess, SignInConfig, ToolConfig,
+    WorkspaceConfig,
 };
+pub use control::{ControlConfig, apply};
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
 pub use roles::{Right, Role};

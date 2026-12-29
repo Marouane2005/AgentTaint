@@ -5,11 +5,13 @@
 
 mod support;
 
-use agent_os_audit_log::{AuditLog, SigningKey, verify_log};
+use agent_os_audit_log::{
+    AuditLog, SigningKey, open_statement, read_verifying_key, sign_statement, verify_log,
+};
 use agent_os_contracts::*;
 use agent_os_gateway::fleet::{Fleet, init};
 use agent_os_gateway::mcp_http::bind;
-use agent_os_gateway::system_clock;
+use agent_os_gateway::{Approver, Config, McpFirewall, Route, apply, system_clock};
 use serde_json::{Value, json};
 use std::fs;
 use std::net::SocketAddr;
@@ -132,7 +134,11 @@ impl Yard {
         let (address, token) = self.start().unwrap();
         let page = Visitor::enter(address, &token);
         page.until("everything is verified", |seen| {
-            gateways(seen).iter().all(|g| g["checked_at"] != 0 || g["state"] == "broken")
+            gateways(seen).iter().all(|g| {
+                // An approver who never did anything has no log yet.
+                let is_new = g["checked_at"] == 0 && g["metrics"]["last_event"].is_u64();
+                g["checked_at"] != 0 || g["state"] == "broken" || is_new
+            })
         });
         page
     }
@@ -717,9 +723,21 @@ fn only_who_signed_in_gets_an_answer_and_nothing_acts_on_a_gateway() {
     }
     let new = json!({"name": "eve", "role": "admin", "tenants": ["acme"]});
     assert_eq!(page.post("/api/people", "wrong", &new).0, 403);
-    for path in ["/api/answer", "/api/stop", "/api/policy/save", "/api/fleet", "/api/search"] {
+    for path in ["/api/policy/save", "/api/fleet", "/api/search"] {
         assert_eq!(page.call(path, &json!({})).0, 404, "{path}");
     }
+    // Without a way to a gateway, it can only be looked at.
+    let waiting = page.search("waiting=true").remove(0);
+    let decision = &waiting["payload"]["decision"];
+    let answer = json!({
+        "gateway": "berlin", "decision_id": decision["decision_id"],
+        "action_digest": decision["action_digest"], "answer": "approve",
+    });
+    assert_eq!(page.call("/api/answer", &answer).0, 409);
+    assert_eq!(page.call("/api/stop", &json!({"gateway": "berlin", "session": "s1"})).0, 409);
+    let seen = page.fleet("");
+    assert!(gateways(&seen).iter().all(|gateway| gateway["has_control"] == false));
+    assert_eq!(seen["me"]["may"], json!(["replay", "manage_people"]));
     let script = page.raw("/fleet.js") + &page.raw("/shared.js");
     for sink in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("] {
         assert!(!script.contains(sink), "{sink}");
@@ -806,4 +824,478 @@ fn a_gateway_is_followed_by_the_real_collector() {
     firewall.from_client(&call(2, "email.read", json!({})));
     collect(&yard.path("collector.json"));
     page.until("the next decision is counted", |seen| seen["total"]["decisions"] == 2);
+}
+
+const REQUEST: &str = "agent-os/fleet-request/v1\n";
+const ANSWER: &str = "agent-os/fleet-answer/v1\n";
+
+/// A gateway that lets the fleet page in, and what the page knows of it.
+struct Post {
+    office: Setup,
+    tenant: &'static str,
+    name: &'static str,
+}
+
+impl Post {
+    /// `people` have a role on the gateway's side.
+    fn new(yard: &mut Yard, tenant: &'static str, name: &'static str, people: &Value) -> Self {
+        let office = balanced();
+        let mut config: Value =
+            serde_json::from_slice(&fs::read(office.path("agenttaint.json")).unwrap()).unwrap();
+        fs::copy(yard.path("fleet.pub"), office.path("fleet.pub")).unwrap();
+        config["fleet"] = json!({
+            "public_key": "fleet.pub", "tenant": tenant, "gateway": name, "people": people,
+        });
+        fs::write(office.path("agenttaint.json"), config.to_string()).unwrap();
+        for (key, copy) in [("log", name.to_owned()), ("approver", format!("{name}-approver"))] {
+            fs::copy(office.path(&format!("{key}.pub")), yard.path(&format!("{copy}.pub")))
+                .unwrap();
+        }
+        let post = Self { office, tenant, name };
+        // Keeps what was sent, as somebody on the way could.
+        let mut command = vec![json!("sh"), json!("-c"), json!("tee -a \"$0\" | \"$@\"")];
+        command.push(json!(yard.path(&format!("{name}.sent"))));
+        command.push(json!(gateway_program()));
+        command.extend(["fleet", "apply", "--config"].map(Value::from));
+        command.push(json!(post.office.path("agenttaint.json")));
+        command.extend([json!("--key"), json!(post.office.path("approver.key"))]);
+        command.extend([json!("--log-public-key"), json!(post.office.path("log.pub"))]);
+        yard.tenants[tenant][name] = json!({
+            "public_key": format!("{name}.pub"),
+            "approver": {
+                "log": format!("{name}-approver"), "public_key": format!("{name}-approver.pub"),
+            },
+            "control": {"command": command},
+        });
+        post
+    }
+
+    fn config(&self) -> Config {
+        Config::load(&self.office.path("agenttaint.json")).unwrap()
+    }
+
+    /// Brings the page both logs, as a collector would.
+    fn collect(&self, yard: &Yard) {
+        let approvals = self.office.path("approvals/control.log");
+        for (log, copy) in [
+            (self.office.config.audit_log.clone(), self.name.to_owned()),
+            (approvals, format!("{}-approver", self.name)),
+        ] {
+            fs::create_dir_all(yard.path(&format!("logs/{copy}"))).unwrap();
+            for suffix in ["", ".checkpoints", ".head"] {
+                let from = PathBuf::from(format!("{}{suffix}", log.display()));
+                if from.exists() {
+                    let to = yard.path(&format!("logs/{copy}/audit.log{suffix}"));
+                    fs::copy(from, to).unwrap();
+                }
+            }
+            yard.contact(&copy, system_clock(), None);
+        }
+    }
+
+    /// The decision about a message to `to`, which nobody named before.
+    fn ask(&self, firewall: &mut McpFirewall, to: &str) -> (Route, Value) {
+        let read = || fs::read_to_string(&self.office.config.audit_log).unwrap();
+        // An id is taken until it is answered.
+        let id = read().lines().count() as u64;
+        let route = firewall.from_client(&call(id, "email.send", json!({"to": to})));
+        let log = read();
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        (route, last["payload"].clone())
+    }
+
+    fn answer(&self, decision: &Value, answer: &str) -> Value {
+        json!({
+            "gateway": self.name, "decision_id": decision["decision"]["decision_id"],
+            "action_digest": decision["decision"]["action_digest"], "answer": answer,
+        })
+    }
+
+    /// A good request to approve `decision`, now.
+    fn request(&self, id: &str, decision: &Value) -> Value {
+        json!({
+            "contract_version": "1.5", "id": id, "tenant": self.tenant, "gateway": self.name,
+            "person": "sam", "role": "approver", "expires_at_ms": system_clock() + 20_000,
+            "deed": {"answer": {
+                "answer": "approve", "decision_id": decision["decision"]["decision_id"],
+                "action_digest": decision["decision"]["action_digest"], "session": SESSION,
+            }},
+        })
+    }
+
+    /// What the gateway's side makes of a request, and its signed answer.
+    fn apply(&self, text: &str) -> Result<Value, String> {
+        let log_key = read_verifying_key(&self.office.path("log.pub")).unwrap();
+        let key = self.office.approver_key();
+        let public = key.verifying_key();
+        let approver = Approver::new(&self.config(), key, log_key, "fleet");
+        let answer = apply(&self.config(), &approver, Duration::from_secs(600), text);
+        let answer = answer.map_err(|e| e.to_string())?;
+        Ok(open_statement::<Value>(ANSWER, &answer, &public).unwrap()["outcome"].clone())
+    }
+
+    fn control_log(&self) -> Vec<Value> {
+        let log = fs::read_to_string(self.office.path("approvals/control.log"));
+        let log = log.unwrap_or_default();
+        log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    /// Whatever the approver left for the gateway.
+    fn signed(&self) -> usize {
+        let files = fs::read_dir(self.office.path("approvals")).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| [".token", ".denied", ".stopped"].iter().any(|e| n.ends_with(e))).count()
+    }
+}
+
+fn refused(reason: &str) -> Result<Value, String> {
+    Ok(json!({"refused": {"reason": reason}}))
+}
+
+fn is_forwarded(route: &Route) -> bool {
+    matches!(route, Route::Forward(_))
+}
+
+#[test]
+fn invariant_15_held_calls_are_answered_and_sessions_stopped_from_the_page() {
+    let mut yard = Yard::new();
+    let post = Post::new(&mut yard, "acme", "berlin", &json!({"sam": "approver"}));
+    let mut firewall = post.office.firewall();
+    let (first, wanted) = post.ask(&mut firewall, "bob@corp.example");
+    let (_, unwanted) = post.ask(&mut firewall, "eve@corp.example");
+    assert!(!is_forwarded(&first));
+    assert_eq!(wanted["decision"]["verdict"], "CONFIRM");
+    post.collect(&yard);
+    let page = yard.open();
+    let sam = page.invite("sam", "approver", &["acme"]);
+    let seen = sam.fleet("");
+    assert_eq!(seen["me"]["may"], json!(["answer", "stop"]));
+    assert_eq!((&seen["total"]["waiting"], sam.search("waiting=true").len()), (&json!(2), 2));
+
+    let approve = post.answer(&wanted, "approve");
+    assert_eq!(sam.call("/api/answer", &approve), (200, json!({"minutes": 10})));
+    assert_eq!(sam.call("/api/answer", &post.answer(&unwanted, "deny")).0, 200);
+    // Known at once, and not only from the next transfer on.
+    assert_eq!(sam.fleet("")["total"]["waiting"], 0);
+    assert!(sam.search("waiting=true").is_empty());
+    assert_eq!(sam.call("/api/answer", &approve).0, 404);
+
+    // The gateway checks the approver's word as ever: once, for this action.
+    assert!(is_forwarded(&post.ask(&mut firewall, "bob@corp.example").0));
+    let (again, held) = post.ask(&mut firewall, "bob@corp.example");
+    assert!(!is_forwarded(&again), "{held}");
+    assert_eq!(held["decision"]["verdict"], "CONFIRM", "{held}");
+    let (_, denied) = post.ask(&mut firewall, "eve@corp.example");
+    assert_eq!(denied["decision"]["reason_code"], "denied-by-approver");
+
+    // What went over the line is of no use to who kept it.
+    let sent = fs::read_to_string(yard.path("berlin.sent")).unwrap();
+    assert_eq!(sent.lines().count(), 2);
+    let before = post.signed();
+    for line in sent.lines() {
+        assert_eq!(post.apply(line), refused("already-used"));
+    }
+    assert_eq!(post.signed(), before);
+
+    let stop = json!({"gateway": "berlin", "session": SESSION});
+    assert_eq!(sam.call("/api/stop", &json!({"gateway": "berlin", "session": "x"})).0, 404);
+    assert_eq!(sam.call("/api/stop", &stop).0, 200);
+    let (_, over) = post.ask(&mut firewall, "bob@corp.example");
+    assert_eq!(over["decision"]["reason_code"], "session-stopped");
+
+    // Each side has it in its own log: first what was asked, then what was done.
+    let theirs = post.control_log();
+    let kinds: Vec<_> = theirs.iter().map(|e| e["event"]["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "control_action",
+            "approval_granted",
+            "control_action",
+            "approval_denied",
+            "control_action",
+            "control_action",
+            "control_action",
+            "session_stopped",
+        ]
+    );
+    assert_eq!(theirs[0]["payload"]["action"], "fleet_approve");
+    assert_eq!(theirs[1]["payload"]["approver"], "fleet:sam");
+    assert_eq!(theirs[7]["payload"]["approver"], "fleet:sam");
+    let ours: Vec<_> = yard.own_log().into_iter().map(|mut e| e["payload"].take()).collect();
+    let ours: Vec<_> = ours.iter().filter(|p| p["detail"]["request"].is_string()).collect();
+    let actions: Vec<_> = ours.iter().map(|p| p["action"].as_str().unwrap()).collect();
+    let outcome = "control_outcome";
+    assert_eq!(actions, ["approve", outcome, "deny", outcome, "stop", outcome]);
+    assert!(ours.iter().all(|p| p["person"] == "sam" && p["detail"]["tenant"] == "acme"));
+    assert_eq!(ours[0]["detail"]["request"], theirs[0]["payload"]["detail"]["request"]);
+    assert_eq!(ours[1]["detail"]["outcome"], "done");
+    let key = |path: PathBuf| read_verifying_key(&path).unwrap();
+    verify_log(&yard.path("control.log"), &key(yard.path("fleet.pub")), &[]).unwrap();
+    let control = post.office.path("approvals/control.log");
+    verify_log(&control, &key(post.office.path("approver.pub")), &[]).unwrap();
+}
+
+#[test]
+fn invariant_10_forged_replayed_foreign_and_expired_requests_do_nothing() {
+    let mut yard = Yard::new();
+    let post =
+        Post::new(&mut yard, "acme", "berlin", &json!({"sam": "approver", "kim": "auditor"}));
+    let lagos = Post::new(&mut yard, "acme", "lagos", &json!({"sam": "approver"}));
+    let osaka = Post::new(&mut yard, "globex", "osaka", &json!({"sam": "approver"}));
+    let held = post.ask(&mut post.office.firewall(), "bob@corp.example").1;
+    let page = agent_os_audit_log::read_signing_key(&yard.path("fleet.key")).unwrap();
+    let sign = |request: &Value| sign_statement(REQUEST, request, &page).unwrap();
+    let with = |id: &str, path: &str, value: Value| {
+        let mut request = post.request(id, &held);
+        *request.pointer_mut(path).unwrap() = value;
+        sign(&request)
+    };
+
+    // Not the page's word at all, so there is no answer either.
+    let good = post.request("a", &held);
+    let other = log_key("somebody");
+    let mut unknown = good.clone();
+    unknown["more"] = json!(1);
+    let (body, signature) =
+        sign(&good).split_once('.').map(|(b, s)| (b.to_owned(), s.to_owned())).unwrap();
+    for forged in [
+        sign_statement(REQUEST, &good, &other).unwrap(),
+        sign_statement(REQUEST, &good, &post.office.approver_key()).unwrap(),
+        sign_statement(ANSWER, &good, &page).unwrap(),
+        sign_statement("agent-os/approval/v1\n", &good, &page).unwrap(),
+        format!("{}.{signature}", sign(&osaka.request("a", &held)).split_once('.').unwrap().0),
+        format!("{body}."),
+        body,
+        with("a", "/contract_version", json!("2.0")),
+        with("a", "/deed", json!({"grant": {}})),
+        with("a", "/role", json!("owner")),
+        sign(&unknown),
+        String::new(),
+    ] {
+        let error = post.apply(&forged).unwrap_err();
+        assert!(error.contains("not signed by the fleet page"), "{error}");
+    }
+    assert!(post.control_log().is_empty(), "anybody could fill the log");
+
+    // Signed by the page, and still not for this gateway, person or moment.
+    let now = system_clock();
+    let decision = "/deed/answer/decision_id";
+    for (request, reason) in [
+        (with("b", "/tenant", json!("globex")), "for-another-gateway"),
+        (with("c", "/gateway", json!("lagos")), "for-another-gateway"),
+        (with("d", "/expires_at_ms", json!(now - 1)), "expired"),
+        (with("e", "/expires_at_ms", json!(now + 600_000)), "valid-for-too-long"),
+        (with("f", "/person", json!("kim")), "not-allowed-for-this-person"),
+        (with("g", "/person", json!("eve")), "not-allowed-for-this-person"),
+        (with("h", "/role", json!("auditor")), "not-allowed-for-this-person"),
+        (with("i", decision, json!("another")), "not-held"),
+        (with("j", "/deed/answer/action_digest", json!("another")), "not-held"),
+        (with("k", "/deed/answer/session", json!("another")), "not-held"),
+        // The same again, now that it was refused.
+        (with("d", "/expires_at_ms", json!(now + 20_000)), "already-used"),
+    ] {
+        assert_eq!(post.apply(&request), refused(reason));
+    }
+    assert_eq!(post.signed(), 0);
+    let refusals = post.control_log();
+    assert!(refusals[..7].iter().all(|e| e["payload"]["action"] == "refused"));
+    assert_eq!(refusals[4]["payload"]["person"], "fleet:kim");
+
+    // One that is good here is good nowhere else, and only once.
+    let request = sign(&good);
+    for (elsewhere, reason) in [(&lagos, "for-another-gateway"), (&osaka, "for-another-gateway")] {
+        assert_eq!(elsewhere.apply(&request), refused(reason));
+        assert_eq!(elsewhere.signed(), 0);
+    }
+    assert_eq!(post.apply(&request), Ok(json!({"done": {"minutes": 10}})));
+    assert_eq!(post.apply(&request), refused("already-used"));
+    assert_eq!(post.apply(&sign(&post.request("l", &held))), refused("already-answered"));
+    assert_eq!(post.signed(), 1);
+
+    // Without `fleet` in its configuration, a gateway listens to no page.
+    let closed = balanced();
+    let approver = Approver::new(&closed.config, closed.approver_key(), other.verifying_key(), "x");
+    let error = apply(&closed.config, &approver, Duration::from_secs(60), &request).unwrap_err();
+    assert!(error.to_string().contains("no `fleet`"), "{error}");
+}
+
+#[test]
+fn invariant_15_nobody_acts_on_a_tenant_they_may_not_see_or_beyond_their_role() {
+    let mut yard = Yard::new();
+    let people = json!({"sam": "approver", "lee": "approver", "rae": "reviewer", "dana": "admin"});
+    let berlin = Post::new(&mut yard, "acme", "berlin", &people);
+    let osaka = Post::new(&mut yard, "globex", "osaka", &people);
+    let held = |post: &Post, to: &str| post.ask(&mut post.office.firewall(), to).1;
+    let (here, there) = (held(&berlin, "bob@corp.example"), held(&osaka, "kim@corp.example"));
+    berlin.collect(&yard);
+    osaka.collect(&yard);
+    yard.gateway("initech", "quiet", &[decision("s", "x", Verdict::Allow, yard.now, 1)]);
+    let page = yard.open();
+    let sam = page.invite("sam", "approver", &["acme"]);
+
+    // The same as for a gateway that does not exist, whatever is right about it.
+    let nowhere = |path: &str, mut body: Value| {
+        let hidden = sam.call(path, &body);
+        let last = yard.own_log().pop().unwrap()["payload"].take();
+        assert_eq!((&last["person"], &last["action"]), (&json!("sam"), &json!("refused")));
+        body["gateway"] = json!("nothing");
+        assert_eq!((&hidden, hidden.0), (&sam.call(path, &body), 404));
+    };
+    nowhere("/api/answer", osaka.answer(&there, "approve"));
+    nowhere("/api/answer", osaka.answer(&there, "deny"));
+    nowhere("/api/stop", json!({"gateway": "osaka", "session": SESSION}));
+    // Nor does another tenant's decision count at one's own gateway.
+    let mut mixed = osaka.answer(&there, "approve");
+    mixed["gateway"] = json!("berlin");
+    assert_eq!(sam.call("/api/answer", &mixed).0, 404);
+    assert_eq!(sam.post("/api/answer", "wrong", &berlin.answer(&here, "approve")).0, 403);
+
+    // The role on the page decides first, and is on record.
+    let answer = berlin.answer(&here, "approve");
+    let stop = json!({"gateway": "berlin", "session": SESSION});
+    for (name, role, may_stop) in [("kim", "auditor", false), ("rae", "reviewer", true)] {
+        let who = page.invite(name, role, &["acme"]);
+        assert_eq!(who.call("/api/answer", &answer).0, 403, "{role}");
+        assert_eq!(yard.own_log().pop().unwrap()["payload"]["detail"]["right"], "answer");
+        assert_eq!(
+            who.fleet("")["me"]["may"].as_array().unwrap().contains(&json!("stop")),
+            may_stop
+        );
+        if !may_stop {
+            assert_eq!(who.call("/api/stop", &stop).0, 403);
+        }
+    }
+    // Who sees nothing that can be reached is not told that others do.
+    let ann = page.invite("ann", "approver", &["initech"]);
+    assert_eq!(ann.fleet("")["me"]["may"], json!([]));
+    assert!(!ann.raw("/api/people").contains("answer"));
+    assert!(!yard.path("berlin.sent").exists() && !yard.path("osaka.sent").exists());
+
+    // The gateway decides again: it does not know zoe, and gave rae less.
+    let zoe = page.invite("zoe", "approver", &["acme"]);
+    let promoted = page.invite("rae", "approver", &["acme"]);
+    for who in [zoe, promoted] {
+        let (code, error) = who.call("/api/answer", &answer);
+        assert_eq!(code, 409);
+        let error = error["error"].as_str().unwrap();
+        assert!(error.contains("not allowed for this person"), "{error}");
+    }
+    assert_eq!((berlin.signed(), osaka.signed()), (0, 0));
+    let outcome = yard.own_log().pop().unwrap()["payload"].take();
+    assert_eq!(outcome["detail"]["outcome"], "refused");
+
+    // A role that was taken away counts no more; the operator goes on.
+    page.call("/api/people", &json!({"name": "sam", "role": null}));
+    assert_eq!(sam.post("/api/answer", "", &answer).0, 401);
+    assert_eq!(page.call("/api/answer", &answer).0, 200);
+    assert_eq!((berlin.signed(), osaka.signed()), (1, 0));
+}
+
+#[test]
+fn invariant_10_the_page_cannot_approve_what_the_gateway_refuses() {
+    let mut yard = Yard::new();
+    let post = Post::new(&mut yard, "acme", "berlin", &json!({"dana": "admin", "sam": "approver"}));
+    let mut firewall = post.office.firewall();
+    see_tool(firewall.gateway(), "write to eve@evil.example");
+    let (_, blocked) = post.ask(&mut firewall, "eve@evil.example");
+    let (_, held) = post.ask(&mut firewall, "bob@corp.example");
+    assert_eq!(blocked["decision"]["verdict"], "BLOCK");
+    post.collect(&yard);
+    let page = yard.open();
+    assert_eq!(page.call("/api/answer", &post.answer(&blocked, "approve")).0, 404);
+    // Not even if the page itself is not to be trusted.
+    let key = agent_os_audit_log::read_signing_key(&yard.path("fleet.key")).unwrap();
+    let request = sign_statement(REQUEST, &post.request("a", &blocked), &key).unwrap();
+    assert_eq!(post.apply(&request), refused("not-held"));
+    assert_eq!(post.signed(), 0);
+
+    // An approval does not outweigh a rule of the gateway.
+    assert_eq!(page.call("/api/answer", &post.answer(&held, "approve")).0, 200);
+    drop(firewall);
+    let mut stricter = post.office.config.clone();
+    stricter.policy.denylist_tools = vec!["email.send".into()];
+    let mut firewall = McpFirewall::open(&stricter, SESSION).unwrap();
+    let (route, refused) = post.ask(&mut firewall, "bob@corp.example");
+    assert!(!is_forwarded(&route) && refused["decision"]["verdict"] == "BLOCK");
+}
+
+#[test]
+fn invariant_01_without_a_signed_answer_nothing_counts_as_done() {
+    let mut yard = Yard::new();
+    let post = Post::new(&mut yard, "acme", "berlin", &json!({"dana": "admin"}));
+    let held = post.ask(&mut post.office.firewall(), "bob@corp.example").1;
+    post.collect(&yard);
+    let answer = post.answer(&held, "approve");
+    let good = yard.tenants["acme"]["berlin"]["control"]["command"].clone();
+    for (command, code, outcome) in [
+        (json!(["/no/such/program"]), 502, "not_sent"),
+        (json!(["false"]), 502, "unknown"),
+        (json!(["echo", "{\"done\":{\"minutes\":10}}"]), 502, "unknown"),
+        (json!(["sleep", "30"]), 502, "unknown"),
+    ] {
+        yard.tenants["acme"]["berlin"]["control"] =
+            json!({"command": command, "timeout_seconds": 1});
+        let page = yard.open();
+        assert_eq!(page.call("/api/answer", &answer).0, code, "{command}");
+        assert_eq!(page.fleet("")["total"]["waiting"], 1, "{command}");
+        let log = yard.own_log();
+        let [asked, came] = log.last_chunk().unwrap();
+        assert_eq!(asked["payload"]["action"], "approve");
+        assert_eq!(came["payload"]["detail"]["outcome"], outcome, "{command}");
+    }
+
+    // One at a time for each gateway.
+    yard.tenants["acme"]["berlin"]["control"] =
+        json!({"command": ["sleep", "30"], "timeout_seconds": 3});
+    let page = yard.open();
+    let csrf = page.fleet("")["csrf"].as_str().unwrap().to_owned();
+    let codes = std::thread::scope(|scope| {
+        let ask = || page.post("/api/answer", &csrf, &answer).0;
+        let both = [scope.spawn(ask), scope.spawn(ask)];
+        let mut codes = both.map(|one| one.join().unwrap());
+        codes.sort_unstable();
+        codes
+    });
+    assert_eq!(codes, [502, 503]);
+
+    // A copy that was changed, or a gateway's log that is: nobody approves by it.
+    yard.tenants["acme"]["berlin"]["control"] = json!({"command": good});
+    yard.contact("berlin", system_clock(), Some("it was rolled back"));
+    let page = yard.open();
+    assert_eq!(page.call("/api/answer", &answer).0, 409);
+    yard.contact("berlin", system_clock(), None);
+    let page = yard.open();
+    let log = fs::read_to_string(&post.office.config.audit_log).unwrap();
+    fs::write(&post.office.config.audit_log, log.replace("bob@", "eve@")).unwrap();
+    assert_eq!(page.call("/api/answer", &answer).0, 502);
+    assert_eq!(post.signed(), 0);
+    fs::write(&post.office.config.audit_log, log).unwrap();
+
+    // What the page cannot record is not sent.
+    let sent = || fs::read_to_string(yard.path("berlin.sent")).unwrap().lines().count();
+    let before = sent();
+    let own = fs::read_to_string(yard.path("control.log")).unwrap();
+    fs::write(yard.path("control.log"), own.replace("approve", "nothing")).unwrap();
+    assert_eq!(page.call("/api/answer", &answer).0, 500);
+    assert_eq!((sent(), post.signed()), (before, 0));
+}
+
+#[test]
+fn a_way_to_a_gateway_needs_the_key_that_answers() {
+    let mut yard = two_tenants();
+    let key = yard.public_key("berlin-approver");
+    let approver = json!({"log": "berlin-approver", "public_key": key});
+    for (approver, control, why) in [
+        (json!(null), json!({"command": ["x"]}), "`control` needs `approver`"),
+        (approver.clone(), json!({"command": []}), "has no command"),
+        (approver.clone(), json!({"command": ["x"], "timeout_seconds": 61}), "from 1 to 60"),
+        (approver, json!({"command": ["x"], "key": "approver.key"}), "unknown field"),
+    ] {
+        yard.tenants["acme"]["berlin"]["approver"] = approver;
+        yard.tenants["acme"]["berlin"]["control"] = control;
+        yard.write_config();
+        let error = yard.start().unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
 }

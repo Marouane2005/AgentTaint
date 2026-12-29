@@ -1,19 +1,21 @@
 //! One page for many gateways and tenants, from the logs that a collector
 //! keeps on this machine.
 //!
-//! It only looks: held actions are answered, and sessions stopped, on the
-//! dashboard of the gateway they belong to, because no approver's key is here.
-//! What it does change is who may look. That, and every reading of a
-//! recording, is in a log of its own first, signed with its own key.
+//! No approver's key is here, so it cannot answer a held action or stop a
+//! session itself. Unless the operator names a way to a gateway, it only looks;
+//! with one, it passes on what somebody asks for, and the gateway decides
+//! whether to do it. That, every change of who may look, and every reading of
+//! a recording is in a log of its own first, signed with its own key.
 //!
 //! Everybody but the operator sees the tenants they were given and nothing
 //! else. A tenant they may not see and one that does not exist are the same to
 //! them.
 
 use crate::access::{
-    Access, ICON, STYLE, Visit, demand_origin, failure, json_reply, parse, protected,
+    Access, ICON, STYLE, Visit, demand_origin, failure, json_reply, parse, protected, secret,
 };
 use crate::collected::{Gateway, Place, Query, Source, Tally, search};
+use crate::control::{Choice, ControlConfig, Deed, Line, NoAnswer, Outcome, Request};
 use crate::oidc::Provider;
 use crate::replay::Replay;
 use crate::roles::{People, Person, Right, Role};
@@ -21,6 +23,7 @@ use crate::wire::{self, Reply, allow_body, finish, read_request};
 use crate::{Approver, SignInConfig, system_clock};
 use agent_os_audit_log::{LogReader, SigningKey, generate_key_pair, is_fresh, read_verifying_key};
 use agent_os_capabilities::is_id;
+use agent_os_contracts::ContractVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -77,6 +80,10 @@ pub struct GatewayConfig {
     /// A copy of the gateway's recording, to replay from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<PathBuf>,
+    /// The way to answer and stop there. Needs `approver`, whose key signs what
+    /// comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<ControlConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -143,6 +150,23 @@ struct NewRole {
     tenants: BTreeSet<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    gateway: String,
+    decision_id: String,
+    /// What the person was looking at.
+    action_digest: String,
+    answer: Choice,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    gateway: String,
+    session: String,
+}
+
 /// What a request asks to see.
 #[derive(Default)]
 struct Asked {
@@ -172,6 +196,7 @@ impl Asked {
                 "last" => asked.last = Some(value.parse().map_err(|_| wrong())?),
                 "text" => asked.query.text = value.into_owned(),
                 "session" => asked.query.session = Some(value.into_owned()),
+                "waiting" => asked.query.waiting = value.parse().map_err(|_| wrong())?,
                 "before" => asked.query.before = Some(Place::parse(&value).ok_or_else(wrong)?),
                 "verdict" => {
                     let verdict = serde_json::from_value(Value::from(&*value));
@@ -217,11 +242,17 @@ impl Fleet {
             }
             for (name, about) in listed {
                 let approver = about.approver.as_ref();
+                let approver = approver.map(|a| source(&a.log, &a.public_key)).transpose()?;
+                let control = about.control.clone().map(|control| {
+                    let approver = approver.as_ref().ok_or("`control` needs `approver`")?;
+                    Line::new(control, approver.key())
+                });
                 gateways.push(Arc::new(Gateway {
                     tenant: tenant.clone(),
                     log: source(name, &about.public_key)?,
-                    approver: approver.map(|a| source(&a.log, &a.public_key)).transpose()?,
+                    approver,
                     recording: about.recording.as_ref().map(|file| base.join(file)),
+                    control: control.transpose().map_err(|e| format!("{name}: {e}"))?,
                 }));
             }
         }
@@ -339,25 +370,40 @@ impl Fleet {
             ("GET", "/api/fleet") => self.overview(&visit, &Asked::parse(query)?),
             ("GET", "/api/search") => self.search(person, Asked::parse(query)?),
             ("GET", "/api/people") => self.show_people(person),
-            ("POST", "/api/moment" | "/api/people" | "/api/sign-out") => {
+            ("POST", path) if path.starts_with("/api/") => {
+                let path = path.to_owned();
                 demand_origin(&request.headers, &visit.csrf)?;
                 allow_body(&request.headers, stream).map_err(wire::WireError::from)?;
-                let is_replay = path == "/api/moment";
-                let is_end = path == "/api/sign-out";
                 let body = request.body.read_all(MAX_BODY)?;
-                if is_end {
-                    return self.access.sign_out(&visit);
-                }
-                self.access
-                    .demand(person, if is_replay { Right::Replay } else { Right::ManagePeople })?;
-                if is_replay {
-                    self.moment(person, &parse(&body)?)
-                } else {
-                    self.change_role(person, &parse(&body)?)
-                }
+                self.act(&visit, &path, &body)
             }
             ("GET" | "POST", _) => Err(Reply::text(404, "not found")),
             _ => Err(Reply::text(405, "method not allowed")),
+        }
+    }
+
+    fn act(&self, visit: &Visit, path: &str, body: &[u8]) -> Result<Reply, Reply> {
+        let person = &visit.person;
+        let demand = |right| self.access.demand(person, right);
+        match path {
+            "/api/sign-out" => self.access.sign_out(visit),
+            "/api/moment" => {
+                demand(Right::Replay)?;
+                self.moment(person, &parse(body)?)
+            }
+            "/api/people" => {
+                demand(Right::ManagePeople)?;
+                self.change_role(person, &parse(body)?)
+            }
+            "/api/answer" => {
+                demand(Right::Answer)?;
+                self.answer(person, parse(body)?)
+            }
+            "/api/stop" => {
+                demand(Right::Stop)?;
+                self.stop(person, parse(body)?)
+            }
+            _ => Err(Reply::text(404, "not found")),
         }
     }
 
@@ -419,14 +465,13 @@ impl Fleet {
         let tenants = tenants.into_iter().map(|(name, (tally, gateways))| {
             json!({ "name": name, "metrics": tally.json(), "gateways": gateways })
         });
-        let may = [Right::Replay, Right::ManagePeople].into_iter().filter(|r| person.may(*r));
         Ok(json_reply(
             200,
             &json!({
                 "csrf": visit.csrf,
                 "me": {
                     "name": person.approver.name(), "role": person.role,
-                    "may": may.collect::<Vec<_>>(),
+                    "may": self.rights(person, person.role),
                 },
                 "now": now,
                 "since": since,
@@ -471,6 +516,103 @@ impl Fleet {
             .map_err(|e| failure(422, e))
     }
 
+    /// What a role allows on this page. To answer and stop counts only where the
+    /// person sees a gateway that can be reached for it.
+    fn rights(&self, person: &Person, role: Role) -> Vec<Right> {
+        let has_control = self.visible(person).any(|gateway| gateway.control.is_some());
+        let rights = role.rights().iter().copied();
+        let here = rights.filter(|right| match right {
+            Right::Replay | Right::ManagePeople => true,
+            Right::Answer | Right::Stop => has_control,
+            Right::Simulate | Right::EditPolicy => false,
+        });
+        here.collect()
+    }
+
+    fn answer(&self, person: &Person, asked: Answer) -> Result<Reply, Reply> {
+        let selected = self.select(person, None, Some(&asked.gateway))?;
+        let gateway = selected.first().ok_or_else(|| failure(404, "there is no such gateway"))?;
+        if !gateway.is_reliable() {
+            return Err(failure(409, "its log is not intact, so nothing can be answered"));
+        }
+        let Answer { answer, decision_id, action_digest, .. } = asked;
+        // The page shows only this, so nobody can have seen anything else.
+        let known = gateway.open_questions().remove(&decision_id);
+        let (session, _) = known
+            .filter(|(_, digest)| *digest == action_digest)
+            .ok_or_else(|| failure(404, "no held decision with this id is waiting"))?;
+        let id = decision_id.clone();
+        let session = session.to_string();
+        let deed = Deed::Answer { answer, decision_id, action_digest, session };
+        let reply = self.pass_on(person, gateway, deed)?;
+        gateway.note_answer(&id);
+        Ok(reply)
+    }
+
+    /// Possible even if the logs are not intact: it only takes something away.
+    fn stop(&self, person: &Person, asked: Stop) -> Result<Reply, Reply> {
+        let selected = self.select(person, None, Some(&asked.gateway))?;
+        let gateway = selected.first().ok_or_else(|| failure(404, "there is no such gateway"))?;
+        if !gateway.has_session(&asked.session) {
+            return Err(failure(404, "there is no such session"));
+        }
+        let deed = Deed::Stop { session: asked.session.clone() };
+        let reply = self.pass_on(person, gateway, deed)?;
+        gateway.note_stop(&asked.session);
+        Ok(reply)
+    }
+
+    /// Records what somebody asks of a gateway, sends it there, and records what
+    /// came of it. Only what the gateway says it did is a success.
+    fn pass_on(&self, person: &Person, gateway: &Gateway, deed: Deed) -> Result<Reply, Reply> {
+        let Some(line) = &gateway.control else {
+            return Err(failure(409, "this gateway can only be looked at from here"));
+        };
+        let _one = match line.busy.try_lock() {
+            Err(TryLockError::WouldBlock) => {
+                return Err(failure(503, "another request to it is under way; try again"));
+            }
+            // It holds nothing that a panic could have left half done.
+            Err(TryLockError::Poisoned(lock)) => lock.into_inner(),
+            Ok(lock) => lock,
+        };
+        let request = Request {
+            contract_version: ContractVersion::CURRENT,
+            id: secret().map_err(|e| failure(500, e))?,
+            tenant: gateway.tenant.clone(),
+            gateway: gateway.name().to_owned(),
+            person: person.approver.name().to_owned(),
+            role: person.role,
+            deed,
+            expires_at_ms: line.expiry(),
+        };
+        self.access.note(person, request.deed.name(), &request.detail(&[]))?;
+        let (outcome, reason, reply) = match line.send(&request, &self.operator) {
+            Ok(Outcome::Done { minutes }) => {
+                ("done", None, Ok(json_reply(200, &json!({ "minutes": minutes }))))
+            }
+            Ok(Outcome::Refused { reason }) => {
+                let text = format!("the gateway refused: {}", reason.replace('-', " "));
+                ("refused", Some(reason), Err(failure(409, text)))
+            }
+            Err(NoAnswer::NotSent(why)) => {
+                let text = "the gateway cannot be reached, and nothing was done";
+                ("not_sent", Some(why), Err(failure(502, text)))
+            }
+            Err(NoAnswer::Unconfirmed(why)) => {
+                let text = format!("{why}. It may have been done all the same; see its own log");
+                ("unknown", Some(why.to_owned()), Err(failure(502, text)))
+            }
+        };
+        let mut came = vec![("outcome", outcome)];
+        came.extend(reason.as_deref().map(|reason| ("reason", reason)));
+        let detail = request.detail(&came);
+        self.access.note(person, "control_outcome", &detail).map_err(|_| {
+            failure(500, format!("the outcome is \"{outcome}\", but could not be recorded"))
+        })?;
+        reply
+    }
+
     /// Those who see nothing that the person does not see.
     fn show_people(&self, person: &Person) -> Result<Reply, Reply> {
         let everybody = self.access.everybody(&self.people()?);
@@ -484,11 +626,7 @@ impl Fleet {
                 "has_account": other.has_account,
             })
         });
-        let roles = Role::ALL.map(|role| {
-            let may = role.rights().iter();
-            let may = may.filter(|right| matches!(right, Right::Replay | Right::ManagePeople));
-            json!({ "role": role, "may": may.collect::<Vec<_>>() })
-        });
+        let roles = Role::ALL.map(|role| json!({ "role": role, "may": self.rights(person, role) }));
         let people: Vec<_> = people.collect();
         let links = self.access.has_links();
         Ok(json_reply(200, &json!({ "people": people, "roles": roles, "links": links })))

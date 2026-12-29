@@ -1,13 +1,14 @@
 use crate::{Config, Role, system_clock};
 use agent_os_audit_log::{
     AuditLog, LogReader, OpenError, Record, SigningKey, VerifyError, VerifyingKey, is_fresh,
-    sign_approval, sign_denial, sign_stop,
+    sign_approval, sign_denial, sign_statement, sign_stop,
 };
 use agent_os_compliance_export::{BundleError, Manifest, create};
 use agent_os_contracts::{
     ApprovalClaims, AuditError, AuditSink, ContractVersion, DecisionRecord, EventKind, Verdict,
     sha256_hex,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -153,7 +154,9 @@ impl Approver {
         let record = self.find(decision_id)?;
         let now = system_clock();
         let mut answered = HashSet::new();
-        let mut control = self.open_control_log(now, &mut answered)?;
+        let mut control = self.open_control_log(now, |record| {
+            answered.extend(record.event.decision_id.clone());
+        })?;
         if answered.contains(decision_id) {
             return Err(ResolveError::AlreadyResolved);
         }
@@ -187,7 +190,7 @@ impl Approver {
     /// Ends a session: the gateway refuses whatever its agents still ask for.
     pub fn stop(&self, session_id: &str) -> Result<(), ResolveError> {
         let now = system_clock();
-        let mut control = self.open_control_log(now, &mut HashSet::new())?;
+        let mut control = self.open_control_log(now, |_| {})?;
         let payload = json!({ "approver": self.name });
         control.append(session_id, EventKind::SessionStopped, &payload, None, now)?;
         write_whole(&self.folder, &stop_file(session_id), &sign_stop(session_id, &self.key))?;
@@ -197,9 +200,30 @@ impl Approver {
     /// Records what somebody does besides answering, before it is done.
     pub(crate) fn note(&self, kind: EventKind, payload: &Value) -> Result<(), ResolveError> {
         let now = system_clock();
-        let mut control = self.open_control_log(now, &mut HashSet::new())?;
+        let mut control = self.open_control_log(now, |_| {})?;
         control.append("", kind, payload, None, now)?;
         Ok(())
+    }
+
+    /// The same for a request of the fleet page, which counts once: false, and
+    /// nothing is recorded, if one with this id was here before.
+    pub(crate) fn note_request(&self, id: &str, payload: &Value) -> Result<bool, ResolveError> {
+        let now = system_clock();
+        let mut is_known = false;
+        let mut control = self.open_control_log(now, |record| {
+            if !is_known && record.event.kind == EventKind::ControlAction {
+                let earlier: Value = serde_json::from_str(record.payload.get()).unwrap_or_default();
+                is_known = earlier.pointer("/detail/request").is_some_and(|known| known == id);
+            }
+        })?;
+        if !is_known {
+            control.append("", EventKind::ControlAction, payload, None, now)?;
+        }
+        Ok(!is_known)
+    }
+
+    pub(crate) fn sign(&self, domain: &str, statement: &impl Serialize) -> io::Result<String> {
+        Ok(sign_statement(domain, statement, &self.key)?)
     }
 
     /// Writes both logs, and what follows from them, into the new folder
@@ -218,15 +242,12 @@ impl Approver {
     fn open_control_log(
         &self,
         now: u64,
-        answered: &mut HashSet<String>,
+        mut visit: impl FnMut(&Record),
     ) -> Result<AuditLog, OpenError> {
         let mut attempt = 0;
         loop {
-            let visit = |record: &Record| {
-                answered.extend(record.event.decision_id.clone());
-            };
             let path = self.control_log();
-            match AuditLog::open(&path, self.key.clone(), CHECKPOINT_EVERY, now, visit) {
+            match AuditLog::open(&path, self.key.clone(), CHECKPOINT_EVERY, now, &mut visit) {
                 Err(OpenError::Locked) if attempt < LOCK_ATTEMPTS => attempt += 1,
                 other => return other,
             }

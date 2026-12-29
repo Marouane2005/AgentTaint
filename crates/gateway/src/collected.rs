@@ -6,6 +6,7 @@
 //! verified up to the signed head, and one that is read again to be shown has
 //! to be the same as it was then.
 
+use crate::control::Line;
 use crate::system_clock;
 use agent_os_audit_log::{LogReader, Record, VerifyError, VerifyingKey};
 use agent_os_contracts::{CollectionStatus, DecisionRecord, EventKind, Verdict, sha256_hex};
@@ -323,6 +324,8 @@ pub(crate) struct Gateway {
     pub approver: Option<Source>,
     /// A copy of its recording on this machine.
     pub recording: Option<PathBuf>,
+    /// The way to answer and stop there. Without it, it is only looked at.
+    pub control: Option<Line>,
 }
 
 impl Gateway {
@@ -381,8 +384,42 @@ impl Gateway {
             "contact": known.iter().map(|k| k.contact()).min().flatten(),
             "checked_at": known.iter().map(|k| k.checked_at).min(),
             "has_recording": self.recording.is_some(),
+            "has_control": self.control.is_some(),
             "metrics": tally.map(Tally::json),
         })
+    }
+
+    /// Whether its logs are intact, so that somebody can decide by them. An
+    /// approver who never did anything has none yet.
+    pub fn is_reliable(&self) -> bool {
+        let state = |source: &Source| source.state(Duration::MAX, system_clock()).0;
+        state(&self.log) < State::Waiting
+            && self.approver.as_ref().is_none_or(|log| state(log) <= State::Waiting)
+    }
+
+    /// The held decisions that nobody answered, each with its session and
+    /// action, as far as that was collected.
+    pub fn open_questions(&self) -> HashMap<String, (Arc<str>, String)> {
+        let logs: Vec<_> = self.sources().map(Source::known).collect();
+        let held = logs.first().into_iter().flat_map(|known| &known.held);
+        let open = held.filter(|((session, _), id)| {
+            !logs.iter().any(|log| log.answered.contains(*id) || log.stopped.contains(session))
+        });
+        open.map(|(action, id)| (id.clone(), action.clone())).collect()
+    }
+
+    pub fn has_session(&self, session: &str) -> bool {
+        !session.is_empty() && self.log.known().sessions.contains(session)
+    }
+
+    /// Takes over that the gateway answered this decision, before it is
+    /// collected.
+    pub fn note_answer(&self, decision_id: &str) {
+        self.log.known_mut().answered.insert(decision_id.to_owned());
+    }
+
+    pub fn note_stop(&self, session: &str) {
+        self.log.known_mut().stopped.insert(session.into());
     }
 
     /// The time of its first event.
@@ -395,7 +432,7 @@ impl Gateway {
         if !self.is_shown() {
             return None;
         }
-        let mut tally = Tally::default();
+        let mut tally = Tally { waiting: self.open_questions().len() as u64, ..Tally::default() };
         let known = self.log.known();
         let approver = self.approver.as_ref().map(Source::known);
         tally.events = known.rows.len() as u64;
@@ -420,11 +457,6 @@ impl Gateway {
                 _ => {}
             }
         }
-        let logs = || std::iter::once(&known).chain(&approver);
-        let waiting = known.held.iter().filter(|((session, _), id)| {
-            !logs().any(|log| log.answered.contains(*id) || log.stopped.contains(session))
-        });
-        tally.waiting = waiting.count() as u64;
         Some(tally)
     }
 }
@@ -504,6 +536,8 @@ pub(crate) struct Query {
     pub since: u64,
     pub verdict: Option<Verdict>,
     pub session: Option<String>,
+    /// Only held decisions that nobody answered.
+    pub waiting: bool,
     /// Only what is older than this.
     pub before: Option<Place>,
 }
@@ -525,11 +559,13 @@ fn mentions(value: &Value, text: &str) -> bool {
 pub(crate) fn search(gateways: &[&Gateway], query: &Query) -> Value {
     let text = query.text.to_lowercase();
     let mut candidates = Vec::new();
+    let open: Vec<_> = gateways.iter().map(|gateway| gateway.open_questions()).collect();
     for (at, gateway) in gateways.iter().enumerate().filter(|(_, g)| g.is_shown()) {
         for source in gateway.sources() {
             for (index, row) in source.known().rows.iter().enumerate() {
                 let is_wanted = row.time >= query.since
                     && query.verdict.is_none_or(|verdict| row.verdict == Some(verdict))
+                    && (!query.waiting || row.verdict == Some(Verdict::Confirm))
                     && query.session.as_deref().is_none_or(|session| *row.session == *session);
                 let place = (row.time, source.name.as_str(), row.sequence);
                 let is_next =
@@ -572,8 +608,10 @@ pub(crate) fn search(gateways: &[&Gateway], query: &Query) -> Value {
             source.known_mut().break_with(why);
             continue;
         };
-        let event = show(gateway, source, &record);
-        if text.is_empty() || mentions(&event, &text) {
+        let id = record.event.decision_id.as_ref().filter(|_| row.verdict.is_some());
+        let is_open = id.zip(open.get(*at)).is_some_and(|(id, open)| open.contains_key(id));
+        let event = show(gateway, source, &record, is_open);
+        if (is_open || !query.waiting) && (text.is_empty() || mentions(&event, &text)) {
             found.push((*at, event));
         }
     }
@@ -589,7 +627,7 @@ pub(crate) fn search(gateways: &[&Gateway], query: &Query) -> Value {
     })
 }
 
-fn show(gateway: &Gateway, source: &Source, record: &Record) -> Value {
+fn show(gateway: &Gateway, source: &Source, record: &Record, is_open: bool) -> Value {
     let event = &record.event;
     let mut payload: Value = serde_json::from_str(record.payload.get()).unwrap_or_default();
     if let Value::Object(payload) = &mut payload {
@@ -605,6 +643,7 @@ fn show(gateway: &Gateway, source: &Source, record: &Record) -> Value {
         "session": event.session_id,
         "kind": event.kind,
         "decision_id": event.decision_id,
+        "waiting": is_open,
         "payload": payload,
     })
 }

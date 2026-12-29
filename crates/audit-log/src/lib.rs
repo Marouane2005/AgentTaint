@@ -14,7 +14,10 @@ mod seal;
 mod store;
 mod verify;
 
-pub use approval::{ApprovalError, ApprovalLedger, sign_approval, sign_denial, sign_stop};
+pub use approval::{
+    ApprovalError, ApprovalLedger, open_statement, sign_approval, sign_denial, sign_statement,
+    sign_stop,
+};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use keys::{KeyError, generate_key_pair, read_signing_key, read_verifying_key};
 pub use seal::{Seal, SealKind, SignedSeal};
