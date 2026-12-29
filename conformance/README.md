@@ -12,6 +12,8 @@ What the installed programs do not offer, such as labels of single pieces or bro
 | `fixtures/fail_closed.json` | Broken components and unreadable input. |
 | `fixtures/audit_tamper.json` | Edits to a stored audit log. |
 | `fixtures/contracts.json` | Samples of every contract. Reading and writing one must give the same JSON, and version 2.0 must be refused. |
+| `fixtures/compatibility.json` | What clients and gateways say to each other over their sockets, and which versions they accept from each other. |
+| `stored/1.5` | Configuration, audit log and recording of a gateway with contract version 1.5. Later ones have to read them. Never edited. |
 
 ## Decision cases
 

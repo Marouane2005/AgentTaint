@@ -265,7 +265,7 @@ fn siem_files_have_every_event() {
     let blocked = lines[1];
     assert!(
         blocked.starts_with(
-            "CEF:0|AgentTaint|Gateway|1.7|decision|decision|8|rt=101 externalId=1 cat=audit.log \
+            "CEF:0|AgentTaint|Gateway|1.8|decision|decision|8|rt=101 externalId=1 cat=audit.log \
          act=BLOCK outcome=failure reason=a|b\\=c\\\\d\\ne suid=helper cs1Label=session cs1=s \
          cs2Label=target cs2=mcp_tool email.send cs3Label=decision cs3=d cs4Label=policy cs4=p1 "
         ),

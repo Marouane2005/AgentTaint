@@ -7,6 +7,7 @@ import {
   type AgentMessage,
   type ArgumentKind,
   CONTRACT_VERSION,
+  checkVersion,
   ContractError,
   type OperationKind,
   type PolicyDecision,
@@ -460,6 +461,14 @@ async function askSocket(path: string, request: Json, expected: string): Promise
     connection.destroy();
   }
   const answer = parse(received);
+  // Gateways before 1.8 do not say which version they speak.
+  if ("contract_version" in answer) {
+    try {
+      checkVersion(answer["contract_version"]);
+    } catch (error) {
+      throw new GatewayError(`the gateway answers in another version: ${error}`);
+    }
+  }
   if (expected in answer) return answer;
   const decision = asObject(answer["refused"]);
   if (decision) throw withVerdict(String(decision["explanation"]), decision);

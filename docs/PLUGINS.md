@@ -34,7 +34,7 @@ def notes():
 
 ### The protocol
 
-A Unix socket; one connection per request; one JSON object on one line; one JSON object back. Every request has `contract_version`, the version the interceptor was written for.
+A Unix socket; one connection per request; one JSON object on one line; one JSON object back. Every request has `contract_version`, the version the interceptor was written for. Every answer has that of the gateway, since 1.8. If its major version is another one, take the answer for a no.
 
 | Request | Answer |
 | --- | --- |
@@ -50,7 +50,7 @@ A Unix socket; one connection per request; one JSON object on one line; one JSON
 
 ### What an interceptor has to do
 
-1. Let nothing pass without `allowed`. A refusal, an error, a timeout and a closed connection all mean no.
+1. Let nothing pass without `allowed`. A refusal, an error, a timeout, a closed connection and an answer of another major version all mean no.
 2. Carry out the `arguments` of the answer, not the ones it sent.
 3. Read a request the way the thing behind it does. If they differ, the check covers something else than what happens.
 4. Call `observe` before the agent sees any content, and withhold the content if that fails.
@@ -66,18 +66,6 @@ Decisions made this way are logged, approved, limited and replayed like all othe
 
 The spec is the `SandboxSpec` of the contracts. A backend that cannot enforce a part of it must refuse, never leave it out. [`conformance/sandbox`](../conformance/sandbox) is the test suite that all three pass; include it as they do.
 
-## Versions and upgrades
+## Versions
 
-Everything that crosses a process boundary or is stored has a contract version, `major.minor`.
-
-- **A new minor version** adds something. Older plugins, SDKs, logs, capabilities and configurations keep working. A plugin written for 1.0 can talk to a gateway with 1.4.
-- **A new major version** changes or removes something. A program refuses another major version instead of guessing, so nothing half-works: old plugins get an error and let nothing pass, and an old log does not open.
-
-To move to a new major version:
-
-1. Let the sessions end, and stop the gateway and the dashboard. A session does not continue across versions.
-2. With the **old** programs, export a bundle (`agenttaint-gateway export`) and check it with `agenttaint-verify-bundle`. Keep the old `agenttaint-verify`, `agenttaint-verify-bundle` and public keys with it: they are what reads it later.
-3. Install the new programs and the plugins and SDKs built for them. All of them have to have the same major version.
-4. Keep the keys and the policies. Point `audit_log`, `approvals_dir`, `recording` and `revocations_dir` to new, empty places. Roles are kept in the approver's log, so give them again.
-5. Issue capabilities again. Those of the old version are refused.
-6. Check the policy (`agenttaint-policy check`), then start. To go back, start the old programs with the old places.
+A plugin works with every gateway of the same major version, older or newer. Another major version is refused on both sides, and nothing is let through. [UPGRADING.md](UPGRADING.md) says who checks what, and how to upgrade.

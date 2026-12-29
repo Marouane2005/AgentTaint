@@ -59,7 +59,7 @@ fn one_request_gets_one_answer_and_a_bad_one_an_error() {
     let listener = bind(&path).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     std::thread::spawn(move || {
-        serve(&listener, 1, |request| match request.get("wait") {
+        serve(&listener, 1, |_, request| match request.get("wait") {
             Some(_) => {
                 std::thread::sleep(Duration::from_millis(500));
                 Ok(json!("late"))
@@ -85,4 +85,32 @@ fn one_request_gets_one_answer_and_a_bad_one_an_error() {
     assert_eq!(ask(&path, &json!({})).unwrap(), json!({"error": "too many requests at once"}));
     assert_eq!(first.join().unwrap(), json!("late"));
     assert!(bind(&path).is_err(), "somebody answers there");
+}
+
+#[test]
+fn invariant_16_an_answer_in_another_major_version_is_an_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("s");
+    let listener = bind(&path).unwrap();
+    // Gateways before 1.8 do not say their version.
+    let answers = [
+        (json!({"exit": 0}), None),
+        (json!({"exit": 0, "contract_version": "1.99"}), None),
+        (json!({"exit": 0, "contract_version": "2.0"}), Some("major version 2")),
+        (json!({"exit": 0, "contract_version": 1}), Some("invalid type")),
+    ];
+    let sent = answers.clone();
+    std::thread::spawn(move || {
+        for (answer, _) in sent {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(answer.to_string().as_bytes()).unwrap();
+        }
+    });
+    for (_, refused) in answers {
+        match (ask(&path, &json!({})), refused) {
+            (Ok(answer), None) => assert_eq!(answer, json!({"exit": 0})),
+            (Err(error), Some(why)) => assert!(error.to_string().contains(why), "{error}"),
+            (other, _) => panic!("{other:?}"),
+        }
+    }
 }

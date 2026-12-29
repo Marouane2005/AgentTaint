@@ -36,7 +36,7 @@
       ]
     },
     {
-      "contract_version": "1.7",
+      "contract_version": "1.99",
       "agent_id": "agent",
       "session_id": "s1",
       "operation": "mcp_tool",
@@ -91,6 +91,16 @@
       "previous_hash": "b6f8a27ac3d4c05337eb45fd3f94dd8fac3b0cad3ec137a9e6dba25829e7a2e7",
       "timestamp_ms": 1798433734909,
       "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39"
+    },
+    {
+      "contract_version": "1.7",
+      "sequence": 3,
+      "session_id": "",
+      "kind": "policy_activated",
+      "payload_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "previous_hash": "9ce4eada5147740e6b0858ffab9c6d20a62635d9bc492e9c00fa5293dff8df72",
+      "timestamp_ms": 1798433734911,
+      "decision_id": null
     }
   ],
   "CapabilityClaims": [

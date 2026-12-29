@@ -169,6 +169,10 @@ If the host cannot enforce the spec, `SandboxUnavailable` is raised and nothing 
 
 It guards the calls that go through it. Code in the same process can always call a tool directly, so for an agent you do not trust use the proxy, or the sandbox together with the egress proxy.
 
+## Moving from `agenttaint` 1.0
+
+`agenttaint-sdk migrate old/agenttaint.yaml new` turns the configuration, policy and decisions of the older package into a gateway folder. It needs that package to be installed as well. [UPGRADING.md](../../docs/UPGRADING.md) says what becomes of each setting.
+
 ## Contracts
 
 `agenttaint_sdk.contracts` has the version 1 contracts as dataclasses with `from_json` and `to_json`. Another major version, a wrong type or a missing field raises `ContractError`.
@@ -182,4 +186,5 @@ uv run --group reference pytest    # also compares with agenttaint 1.0.2
 
 - `test_conformance.py` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types.
 - `test_reference.py` runs the same decisions through the published Python package `agenttaint` 1.0.2. Where the two disagree, the case is listed in that file with the reason.
+- `test_compatibility.py` plays gateways of other versions, and `test_migrate.py` moves an installation that `agenttaint` 1.0.2 made. The second needs the `reference` group.
 - `test_sdk.py` covers this package itself.

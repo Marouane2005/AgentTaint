@@ -2,7 +2,7 @@ use crate::journal::{Entry, SUFFIX, Stored};
 use crate::merkle::Merkle;
 use crate::seal::{Seal, SealKind, SignedSeal};
 use agent_os_contracts::{
-    AuditEvent, ContractVersion, EventKind, GENESIS_HASH, canonical_json, sha256_hex,
+    AuditEvent, ContractVersion, EventKind, GENESIS_HASH, VersionError, canonical_json, sha256_hex,
 };
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,9 @@ pub enum VerifyError {
     MissingHead,
     #[error("{0} is malformed or not signed by this key")]
     BadSeal(&'static str),
+    /// Not signed, so this may also be the work of whoever changed the log.
+    #[error("the log cannot be read, or was changed: {0}")]
+    Version(VersionError),
     #[error("event {0} is malformed")]
     MalformedEvent(u64),
     #[error("event {expected} is missing, repeated or out of order (found {found})")]
@@ -146,6 +149,19 @@ fn read_optional(path: &Path) -> Result<Option<String>, VerifyError> {
     }
 }
 
+/// Reads a stored seal. One of another major version is told apart from one that
+/// was changed.
+fn parse_seal(text: &str, name: &'static str) -> Result<SignedSeal, VerifyError> {
+    SignedSeal::parse(text).ok_or_else(|| {
+        let seal: Value = serde_json::from_str(text).unwrap_or_default();
+        let version = seal.pointer("/seal/contract_version").and_then(Value::as_str);
+        match version.map(str::parse::<ContractVersion>) {
+            Some(Err(error @ VersionError::UnsupportedMajor(_))) => VerifyError::Version(error),
+            _ => VerifyError::BadSeal(name),
+        }
+    })
+}
+
 /// Checks every event from `start` to the signed head and hands it to `visit`.
 /// Bytes after them are only counted: they may be an append in progress.
 /// `stored` is looked up after the checkpoints were read.
@@ -163,10 +179,7 @@ pub(crate) fn scan(
     let lines = read_optional(&sibling(log, ".checkpoints"))?.unwrap_or_default();
     // A line without its newline is a checkpoint that was never finished.
     for line in lines.split_inclusive('\n').filter(|line| line.ends_with('\n')) {
-        seals.push(
-            SignedSeal::parse(line.trim_end_matches('\n'))
-                .ok_or(VerifyError::BadSeal("a checkpoint"))?,
-        );
+        seals.push(parse_seal(line.trim_end_matches('\n'), "a checkpoint")?);
     }
     let checkpoints = seals.len();
     seals.extend_from_slice(anchors);
@@ -180,7 +193,7 @@ pub(crate) fn scan(
         io::ErrorKind::NotFound => VerifyError::MissingHead,
         _ => VerifyError::Io { path: sibling(log, ".head"), source },
     })?;
-    let head = SignedSeal::parse(&stored.head).ok_or(VerifyError::BadSeal("the head"))?;
+    let head = parse_seal(&stored.head, "the head")?;
     let head = head.open(SealKind::Head, key).ok_or(VerifyError::BadSeal("the head"))?;
     if let Some(later) = expected.iter().find(|c| c.size > head.size) {
         return Err(VerifyError::Truncated { sealed: later.size, found: head.size });

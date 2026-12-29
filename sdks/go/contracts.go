@@ -15,7 +15,7 @@ import (
 )
 
 // ContractVersion is the version of the contracts below.
-const ContractVersion Version = "1.7"
+const ContractVersion Version = "1.8"
 
 // ErrContract says that a message is malformed or of a version this package
 // does not know.
@@ -525,7 +525,7 @@ func CheckVersion(version string) (Version, error) {
 	}
 	known, _, _ := strings.Cut(string(ContractVersion), ".")
 	if strconv.Itoa(major) != known {
-		return "", fmt.Errorf("%w: unsupported contract major version %d", ErrContract, major)
+		return "", fmt.Errorf("%w: unsupported contract major version %d (this package speaks %s)", ErrContract, major, ContractVersion)
 	}
 	return Version(fmt.Sprintf("%d.%d", major, minor)), nil
 }

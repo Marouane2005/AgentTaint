@@ -57,6 +57,7 @@ def test_the_whole_corpus_is_covered():
     assert {path.stem for path in FIXTURES.glob("*.json")} == {
         "audit_tamper",
         "benign",
+        "compatibility",
         "contracts",
         "fail_closed",
         "partial_argument",

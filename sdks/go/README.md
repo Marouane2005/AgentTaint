@@ -175,4 +175,4 @@ go vet ./...
 go test -count=1 -race ./...   # builds the Rust programs first
 ```
 
-`conformance_test.go` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types. `sdk_test.go` covers this package itself.
+`conformance_test.go` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types. `compatibility_test.go` plays gateways of other versions. `sdk_test.go` covers this package itself.

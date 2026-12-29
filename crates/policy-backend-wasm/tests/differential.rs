@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
+use agent_os_contracts::ContractVersion;
 use agent_os_policy_backend_wasm::{compile, encode};
 use agent_os_policy_dsl::ir::{Policy, Question};
 use agent_os_policy_dsl::{check, migrate};
@@ -142,6 +143,31 @@ fn it_runs_outside_of_rust() {
             let answer: Value = serde_json::from_str(line).unwrap();
             assert_eq!(answer, json!({"allowed": allowed, "rules": rules}), "{round}: {source}");
         }
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn invariant_16_the_host_refuses_a_module_of_another_major_version() {
+    let folder = std::env::temp_dir().join(format!("agenttaint-wasm-major-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let policy = check("block all when influenced;").0.unwrap();
+    let mut module = compile(&policy).unwrap();
+    let current = format!("\"contract_version\":\"{}", ContractVersion::CURRENT);
+    let at = module.windows(current.len()).position(|w| w == current.as_bytes()).unwrap();
+    for (major, works) in [(b'1', true), (b'2', false)] {
+        module[at + current.len() - 3] = major;
+        let file = folder.join("policy.wasm");
+        std::fs::write(&file, &module).unwrap();
+        let host = concat!(env!("CARGO_MANIFEST_DIR"), "/host.mjs");
+        let Ok(done) = Command::new("node").arg(host).arg(&file).stdin(Stdio::null()).output()
+        else {
+            eprintln!("skipped, there is no Node.js");
+            break;
+        };
+        let error = String::from_utf8_lossy(&done.stderr);
+        assert_eq!(done.status.success(), works, "{error}");
+        assert!(works || error.contains("unsupported contract version 2"), "{error}");
     }
     std::fs::remove_dir_all(folder).unwrap();
 }

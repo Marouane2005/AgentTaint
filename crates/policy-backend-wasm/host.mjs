@@ -5,6 +5,9 @@ export function load(bytes) {
   const module = new WebAssembly.Module(bytes);
   const [section] = WebAssembly.Module.customSections(module, "agenttaint.question");
   const layout = JSON.parse(new TextDecoder().decode(section));
+  // Another major version lays out its questions in another way.
+  if (!/^1\.\d+$/.test(layout.contract_version))
+    throw new Error(`unsupported contract version ${layout.contract_version} (this host speaks 1)`);
   // It gets nothing from here, so there is nothing it could reach.
   const { memory, question, answer, decide } = new WebAssembly.Instance(module, {}).exports;
 

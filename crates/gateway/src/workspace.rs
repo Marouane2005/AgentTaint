@@ -152,7 +152,7 @@ impl Workspace {
     }
 
     pub fn serve(self, listener: &UnixListener) -> io::Result<()> {
-        agent_os_kernel_bus::serve(listener, MAX_CONNECTIONS, move |request| {
+        agent_os_kernel_bus::serve(listener, MAX_CONNECTIONS, move |_, request| {
             let request = serde_json::from_value(request);
             self.handle(None, &request.map_err(|e| format!("malformed request: {e}"))?)
         })

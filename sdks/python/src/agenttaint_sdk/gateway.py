@@ -15,7 +15,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .contracts import CONTRACT_VERSION, AgentMessage, PolicyDecision, SourceKind, Trust, Verdict
+from .contracts import (
+    CONTRACT_VERSION,
+    AgentMessage,
+    ContractError,
+    PolicyDecision,
+    SourceKind,
+    Trust,
+    Verdict,
+    check_version,
+)
 from .programs import GATEWAY, find_program
 
 
@@ -407,6 +416,12 @@ def _ask(path: str, request: dict[str, Any], expected: str) -> dict[str, Any]:
                 answer = json.loads(stream.read())
         except (OSError, ValueError) as error:
             raise GatewayError(f"the gateway does not answer: {error}") from error
+    # Gateways before 1.8 do not say which version they speak.
+    if "contract_version" in answer:
+        try:
+            check_version(answer["contract_version"])
+        except ContractError as error:
+            raise GatewayError(f"the gateway answers in another version: {error}") from error
     if expected in answer:
         return dict(answer)
     if refused := answer.get("refused"):
