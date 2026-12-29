@@ -168,4 +168,4 @@ npm run check   # types
 npm test        # builds the Rust programs first; needs Node.js 24
 ```
 
-`conformance.test.ts` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types. `sdk.test.ts` covers this package itself.
+`conformance.test.ts` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types. `real_client.test.ts` puts the gateway between the official MCP client and server, over stdio and HTTP and in both versions of the protocol. `sdk.test.ts` covers this package itself.

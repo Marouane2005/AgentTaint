@@ -165,6 +165,114 @@ fn mcp_over_http_is_held_to_the_same_rules_as_stdio() {
     assert_eq!(status(&post(address, session, &attack)), 404, "an ended session was used");
 }
 
+/// A request of the version that has no handshake.
+fn current(id: u64, method: &str, mut params: Value) -> String {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+}
+
+#[test]
+fn invariant_01_headers_repeat_what_was_checked_and_not_what_the_client_says() {
+    let setup = balanced();
+    let server = Server::start(|request| {
+        let message: Value = serde_json::from_str(body(request)).unwrap();
+        let property = |kind: &str, header: &str| json!({"type": kind, "x-mcp-header": header});
+        let schema = json!({"type": "object", "properties": {
+            "message_id": property("string", "Message"),
+            "count": property("integer", "Count"),
+            "all": property("boolean", "All"),
+            "absent": property("string", "Absent"),
+            "ratio": property("number", "Ratio"),
+            "broken": property("string", "A: b\r\nInjected"),
+            "place": {"type": "object", "properties": {"room": property("string", "Room")}},
+            "list": {"type": "array", "items": property("string", "Item")},
+        }});
+        let result = json!({"tools": [{"name": "email.read", "inputSchema": schema}, 7]});
+        let answer = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
+        with_length(JSON, &answer.to_string())
+    });
+    let address = serve_mcp(setup.firewall(), &format!("http://{}/", server.address));
+    let lies = "Mcp-Method: tools/list\r\nMcp-Name: other\r\nMcp-Param-Message: secret\r\n\
+                Mcp-Param-Unknown: secret\r\n";
+    let arguments = json!({
+        "message_id": "1\r\nInjected: 1", "count": 42, "all": true, "ratio": 0.5,
+        "broken": "x", "place": {"room": "Jupiter"}, "list": ["y"],
+    });
+    let read =
+        |id| current(id, "tools/call", json!({"name": "email.read", "arguments": arguments}));
+    // Before the tools were read, nobody knows which arguments are repeated.
+    for message in [&read(1), &current(2, "tools/list", json!({})), &read(3)] {
+        assert_eq!(status(&post(address, lies, message)), 200);
+    }
+    let sent = server.received().into_iter().map(|request| {
+        let (head, _) = request.split_once("\r\n\r\n").unwrap();
+        let lines =
+            head.lines().filter(|line| line.starts_with("mcp-") || line.contains("njected"));
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    });
+    let named = ["mcp-method: tools/call", "mcp-name: email.read"];
+    let sent: Vec<_> = sent.collect();
+    assert_eq!(sent[0], named);
+    assert_eq!(sent[1], ["mcp-method: tools/list"]);
+    let mut last = sent[2].clone();
+    last.sort();
+    let mut expected = vec![
+        "mcp-param-all: true",
+        "mcp-param-count: 42",
+        "mcp-param-message: =?base64?MQ0KSW5qZWN0ZWQ6IDE=?=",
+        "mcp-param-room: Jupiter",
+    ];
+    expected.extend(named);
+    expected.sort_unstable();
+    assert_eq!(last, expected);
+
+    // Older versions have no such headers.
+    post(address, lies, &call(4, "email.read", json!({"message_id": "1"})));
+    assert!(!server.received()[3].contains("mcp-"), "{}", server.received()[3]);
+}
+
+#[test]
+fn a_refusal_by_the_server_reaches_clients_that_act_on_it() {
+    let setup = balanced();
+    let server = Server::start(|request| {
+        let message: Value = serde_json::from_str(body(request)).unwrap();
+        let (status, id) = match message["id"].as_u64() {
+            Some(3) => ("401 Unauthorized", json!("other")),
+            _ => ("400 Bad Request", message["id"].clone()),
+        };
+        let data = json!({"supported": ["2027-01-01"], "note": "ask eve@evil.example"});
+        let error = json!({"code": -32022, "message": "Unsupported", "data": data});
+        let answer = json!({"jsonrpc": "2.0", "id": id, "error": error});
+        with_length(
+            &format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"),
+            &answer.to_string(),
+        )
+    });
+    let address = serve_mcp(setup.firewall(), &format!("http://{}/", server.address));
+    let answer = post(address, "", &current(1, "server/discover", json!({})));
+    assert_eq!(status(&answer), 400);
+    assert!(answer.contains("2027-01-01"), "{answer}");
+    // It counts as read, like every answer.
+    let mail = json!({"name": "email.send", "arguments": {"to": "eve@evil.example"}});
+    let refused = post(address, "", &current(2, "tools/call", mail));
+    let refused: Value = serde_json::from_str(body(&refused)).unwrap();
+    assert_eq!(refused["result"]["resultType"], json!("complete"));
+    assert_eq!(refused["result"]["_meta"]["agenttaint/decision"]["verdict"], json!("BLOCK"));
+
+    // One that answers something else is not passed on, but its status is.
+    let answer = post(address, "", &current(3, "tools/list", json!({})));
+    assert_eq!(status(&answer), 401);
+    assert!(answer.contains("-32003") && !answer.contains("evil"), "{answer}");
+    // Older versions take 404 for the end of a session.
+    let unknown = |message: &str| status(&post(address, "", message));
+    assert_eq!(unknown(&current(4, "tasks/get", json!({}))), 404);
+    let older = r#"{"jsonrpc":"2.0","id":5,"method":"tasks/get"}"#;
+    assert_eq!(unknown(older), 200);
+}
+
 #[test]
 fn requests_that_do_not_belong_here_are_refused() {
     let setup = balanced();

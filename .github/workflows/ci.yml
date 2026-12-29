@@ -66,6 +66,10 @@ jobs:
       # The reference needs 3.12; the package itself supports 3.10.
       - run: uv run --locked --python 3.12 --group reference pytest
         working-directory: sdks/python
+      # The official MCP client needs another version of its package than the
+      # reference.
+      - run: uv run --locked --python 3.12 --group clients pytest tests/test_real_client.py
+        working-directory: sdks/python
       - run: uv run --locked --python 3.10 pytest
         working-directory: sdks/python
 
