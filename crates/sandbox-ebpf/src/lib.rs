@@ -8,15 +8,20 @@
 //! sandbox together, and whatever any layer refuses is reported with the agent
 //! and session it belongs to.
 //!
+//! With a policy, the kernel programs also refuse what its rules refuse, as far
+//! as they can decide it. These rules can change while the program runs.
+//!
 //! This needs root and a kernel with BPF LSM. Without them the answer is
 //! [`SandboxError::Unenforceable`]; it never falls back to the first layer.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![forbid(unsafe_code)]
 
 mod cgroup;
+mod policy;
 mod programs;
 mod stage;
 
+pub use policy::{LoadedPolicy, RefusedPolicy};
 pub use stage::{STAGE_ARGUMENT, stage_main};
 
 use agent_os_contracts::{
@@ -24,6 +29,7 @@ use agent_os_contracts::{
 };
 use cgroup::Cgroup;
 use nix::errno::Errno;
+use policy::{Compiled, PolicyFile};
 use programs::{Programs, Raw};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -58,6 +64,12 @@ pub struct Denial {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<SocketAddr>,
+    /// The rule of the policy that refused it, if it was one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The version of the policy with that rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<u64>,
 }
 
 /// What the sandbox reports while it runs.
@@ -67,6 +79,10 @@ pub enum Report {
     Denied(Denial),
     /// This many denials came too fast to be kept.
     Lost(u64),
+    /// From now on, the kernel enforces these rules.
+    Policy(LoadedPolicy),
+    /// The policy was changed, and the change does not count.
+    PolicyRefused(RefusedPolicy),
 }
 
 /// Called with each report as it comes in.
@@ -83,6 +99,7 @@ struct Enforced {
     // Dropped first, so that nothing in the group outlives its programs.
     cgroup: Cgroup,
     programs: Programs,
+    policy: Option<PolicyFile>,
     /// The spec as the process sandbox gets it.
     spec: NamedTempFile,
 }
@@ -98,6 +115,7 @@ pub struct EbpfSandbox {
     helper: PathBuf,
     user: User,
     report: Reporter,
+    policy: Option<PathBuf>,
     sandboxes: HashMap<SandboxId, Sandbox>,
     created: u64,
 }
@@ -117,9 +135,19 @@ impl EbpfSandbox {
             helper: helper.into(),
             user,
             report,
+            policy: None,
             sandboxes: HashMap::new(),
             created: 0,
         }
+    }
+
+    /// Enforces the rules in this file as well, as far as the kernel can. When
+    /// another file takes its place, that one counts for programs that already
+    /// run.
+    #[must_use]
+    pub fn with_policy(mut self, file: impl Into<PathBuf>) -> Self {
+        self.policy = Some(file.into());
+        self
     }
 
     fn get(&mut self, id: &SandboxId) -> Result<&mut Sandbox, SandboxError> {
@@ -145,9 +173,10 @@ impl EbpfSandbox {
             &spec.read_only_paths,
             &spec.writable_paths,
             proxy,
+            self.policy.is_some(),
         )?;
         let spec = self.write_spec(spec).map_err(backend("write the spec"))?;
-        Ok(Enforced { cgroup, programs, spec })
+        Ok(Enforced { cgroup, programs, policy: None, spec })
     }
 
     /// The process sandbox pins to whole processors; the group takes care of
@@ -224,6 +253,7 @@ impl EbpfSandbox {
         let started = Instant::now();
         let status = loop {
             self.pass_on(spec, &mut enforced.programs);
+            self.follow(spec, enforced);
             match child.try_wait().map_err(backend("wait for the process sandbox"))? {
                 Some(status) => break status,
                 None if started.elapsed() > limit => {
@@ -246,8 +276,22 @@ impl EbpfSandbox {
 
     fn pass_on(&mut self, spec: &SandboxSpec, programs: &mut Programs) {
         for raw in programs.denials() {
-            (self.report)(&Report::Denied(describe(spec, raw)));
+            let rule = programs.rules.as_ref().and_then(|rules| rules.name(raw.slot, raw.rule));
+            (self.report)(&Report::Denied(describe(spec, raw, rule)));
         }
+    }
+
+    /// Takes over a policy that was changed.
+    fn follow(&mut self, spec: &SandboxSpec, enforced: &mut Enforced) {
+        let change = enforced.policy.as_mut().and_then(PolicyFile::changed);
+        let Some(change) = change else { return };
+        let refused = |reason, version| {
+            let (agent_id, session_id) = (spec.agent_id.clone(), spec.session_id.clone());
+            Report::PolicyRefused(RefusedPolicy { agent_id, session_id, reason, version })
+        };
+        let loaded = change.and_then(|new| load_rules(spec, &mut enforced.programs, new));
+        let version = enforced.programs.rules.as_ref().map_or(0, policy::Rules::version);
+        (self.report)(&loaded.unwrap_or_else(|reason| refused(reason, version)));
     }
 }
 
@@ -272,6 +316,14 @@ impl SandboxBackend for EbpfSandbox {
         self.check(&enforced)?;
         // What the attempts above were refused is not the program's doing.
         enforced.programs.denials();
+        // Last, because the rules may refuse what these attempts need.
+        if let Some(path) = &self.policy {
+            let unusable = |e| SandboxError::Unenforceable(format!("the policy: {e}"));
+            let (file, compiled) = PolicyFile::open(path, &spec.agent_id).map_err(unusable)?;
+            enforced.policy = Some(file);
+            let loaded = load_rules(&spec, &mut enforced.programs, compiled).map_err(unusable)?;
+            (self.report)(&loaded);
+        }
         let sandbox = self.get(id)?;
         sandbox.enforced = Some(enforced);
         sandbox.status = SandboxStatus::Constrained;
@@ -306,7 +358,24 @@ fn backend(what: &str) -> impl FnOnce(std::io::Error) -> SandboxError {
     move |e| SandboxError::Backend(format!("cannot {what}: {e}"))
 }
 
-fn describe(spec: &SandboxSpec, raw: Raw) -> Denial {
+fn load_rules(
+    spec: &SandboxSpec,
+    programs: &mut Programs,
+    (rules, sha256): Compiled,
+) -> Result<Report, String> {
+    let loaded = programs.rules.as_mut().ok_or("no programs for it are loaded")?;
+    let version = loaded.replace(&rules).map_err(|e| format!("load the rules: {e}"))?;
+    Ok(Report::Policy(LoadedPolicy {
+        agent_id: spec.agent_id.clone(),
+        session_id: spec.session_id.clone(),
+        version,
+        sha256,
+        rules: rules.placements,
+    }))
+}
+
+fn describe(spec: &SandboxSpec, raw: Raw, rule: Option<(String, u64)>) -> Denial {
+    let (rule, policy_version) = rule.unzip();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     Denial {
         agent_id: spec.agent_id.clone(),
@@ -319,6 +388,8 @@ fn describe(spec: &SandboxSpec, raw: Raw) -> Denial {
         error: format!("{:?}", Errno::from_raw(raw.error)),
         path: raw.path,
         address: raw.address,
+        rule,
+        policy_version,
     }
 }
 
@@ -336,6 +407,8 @@ fn call_name(call: i64) -> String {
         (libc::SYS_io_uring_setup, "io_uring_setup"),
         (libc::SYS_keyctl, "keyctl"),
         (libc::SYS_kill, "kill"),
+        (libc::SYS_link, "link"),
+        (libc::SYS_linkat, "linkat"),
         (libc::SYS_mkdir, "mkdir"),
         (libc::SYS_mkdirat, "mkdirat"),
         (libc::SYS_mount, "mount"),
@@ -346,9 +419,14 @@ fn call_name(call: i64) -> String {
         (libc::SYS_process_vm_readv, "process_vm_readv"),
         (libc::SYS_ptrace, "ptrace"),
         (libc::SYS_rename, "rename"),
+        (libc::SYS_renameat, "renameat"),
         (libc::SYS_renameat2, "renameat2"),
+        (libc::SYS_rmdir, "rmdir"),
         (libc::SYS_setns, "setns"),
         (libc::SYS_socket, "socket"),
+        (libc::SYS_symlink, "symlink"),
+        (libc::SYS_symlinkat, "symlinkat"),
+        (libc::SYS_truncate, "truncate"),
         (libc::SYS_unlink, "unlink"),
         (libc::SYS_unlinkat, "unlinkat"),
         (libc::SYS_unshare, "unshare"),

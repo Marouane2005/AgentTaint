@@ -42,6 +42,11 @@ mod linux {
         /// out.
         #[arg(long, global = true)]
         process_sandbox: Option<PathBuf>,
+        /// Policy in the language of `agenttaint-policy`. The kernel enforces
+        /// the rules it can decide, and says which these are. To change them
+        /// while the program runs, move another file to this name.
+        #[arg(long, global = true)]
+        policy: Option<PathBuf>,
     }
 
     #[derive(Subcommand)]
@@ -52,8 +57,8 @@ mod linux {
             /// JSON file with a `SandboxSpec`.
             #[arg(long)]
             spec: PathBuf,
-            /// Append what was refused to this file, one JSON object per line.
-            /// Goes to standard error if left out.
+            /// Append what was refused, and which policy holds, to this file, one
+            /// JSON object per line. Goes to standard error if left out.
             #[arg(long)]
             denials: Option<PathBuf>,
         },
@@ -89,6 +94,9 @@ mod linux {
         let process_sandbox =
             cli.process_sandbox.unwrap_or_else(|| helper.with_file_name("agenttaint-sandbox"));
         let mut sandbox = EbpfSandbox::new(process_sandbox, helper, user, reporter(denials)?);
+        if let Some(policy) = cli.policy {
+            sandbox = sandbox.with_policy(policy);
+        }
         let id = sandbox.create(&spec)?;
         sandbox.constrain(&id)?;
         if !run {

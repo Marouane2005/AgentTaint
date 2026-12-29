@@ -80,9 +80,27 @@ fn mistakes_are_told_with_their_place() {
         ("let tier = true; block x when tier;", "tier is already taken"),
         ("let a = true; let a = false; block x when a;", "a is already taken"),
         ("allow x accepts tainted space when true;", "space is not one of"),
+        ("block x when path is trusted;", "write \"trusted\", in quotes"),
+        ("block x when programs is \"git\";", "did you mean program?"),
+        ("block x when path is \"src\";", "\"src\" is not a full path"),
+        ("block x when path is \"\";", "\"\" is not a full path"),
+        ("block x when path is \"/srv/\";", "\"/srv/\" is not a full path"),
+        ("block x when path is \"//srv\";", "\"//srv\" is not a full path"),
+        ("block x when path in [\"/srv\", \"/srv/../etc\"];", "\"/srv/../etc\" is not a full path"),
+        ("block x when program is \"/usr/./bin/git\";", "\"/usr/./bin/git\" is not a full path"),
+        ("block x when program is \"\";", "\"\" is not a full path"),
+        ("block x when destination_port is 443;", "write \"443\", in quotes"),
+        ("block x when destination_port is \"0\";", "\"0\" is not a port"),
+        ("block x when destination_port is \"0443\";", "\"0443\" is not a port"),
+        ("block x when destination_port is \"65536\";", "\"65536\" is not a port"),
+        ("block x when destination_port is \"https\";", "\"https\" is not a port"),
     ] {
         refused(source, expected);
     }
+    // The root folder is a path, and a program can go by its name alone.
+    let fine = "block x when path is \"/\" or program in [\"git\", \"./run\", \"/usr/bin/git\"]
+      or destination_port in [\"1\", \"65535\"];";
+    assert_eq!(said(fine), "");
     // One broken rule does not hide the next.
     assert_eq!(said("block x when; block y when tier is no; block z;").lines().count(), 2);
 }
@@ -167,6 +185,9 @@ fn the_words_are_those_of_the_schema_and_the_contracts() {
     for fact in facts {
         assert!(compile(&format!("block x when {fact};")).is_ok(), "{fact}");
     }
+    let count = |kind: &str| POLICY_SCHEMA.matches(kind).count();
+    // Four of the sets are for roles and destinations.
+    assert_eq!(agent_os_policy_dsl::ir::lists().count(), count(": Set<String>,") - 4);
     let name = |value: serde_json::Value| value.as_str().unwrap().to_owned();
     for role in [SpanRole::Scheme, SpanRole::PathSegment, SpanRole::Ambiguous] {
         let role = name(serde_json::to_value(role).unwrap());

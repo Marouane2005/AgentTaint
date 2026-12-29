@@ -15,7 +15,7 @@ import (
 )
 
 // ContractVersion is the version of the contracts below.
-const ContractVersion Version = "1.5"
+const ContractVersion Version = "1.6"
 
 // ErrContract says that a message is malformed or of a version this package
 // does not know.

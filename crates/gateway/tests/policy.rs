@@ -41,7 +41,8 @@ fn contexts() -> Vec<Value> {
             for bits in 0..1 << FLAGS.len() {
                 let mut facts = json!({
                     "tier": tier, "operation": "mcp_tool", "parts": [], "parts_tainted": [],
-                    "parts_unverified": [], "destinations": [],
+                    "parts_unverified": [], "destinations": [], "ports": [], "paths": [],
+                    "programs": [],
                     "cfg_allow_trusted_authority": preset[0],
                     "cfg_confirm_high_influence": preset[1],
                     "cfg_confirm_medium_influence": preset[2],

@@ -4,7 +4,7 @@
 use crate::Diagnostic;
 use crate::ir::{Condition, Policy, Rule};
 use crate::syntax::{self, Expr, Item, Verb, Word};
-use crate::vocabulary::{FACTS, OPERATIONS, ROLES, SINKS, STATES, SUBJECTS, TIERS};
+use crate::vocabulary::{FACTS, LISTS, OPERATIONS, ROLES, SINKS, STATES, SUBJECTS, TIERS};
 use agent_os_contracts::{OperationKind, RiskTier};
 use std::collections::HashMap;
 
@@ -138,6 +138,14 @@ fn resolve(
             "agent" => Condition::Agent(quoted(values, found)),
             "target" => Condition::Target(quoted(values, found)),
             role => {
+                if let Some((_, fact, _)) = LISTS.iter().find(|(name, ..)| *name == role) {
+                    for value in values.iter().filter(|v| v.quoted) {
+                        if let Some(message) = never_listed(fact, &value.text) {
+                            found.push(Diagnostic::error(&value.at, message));
+                        }
+                    }
+                    return Condition::Listed(fact, quoted(values, found));
+                }
                 let Some((_, role, _)) = ROLES.iter().find(|(name, ..)| *name == role) else {
                     let message = if crate::vocabulary::explain(role).is_some() {
                         format!("{role} is true or false: leave out what follows")
@@ -170,6 +178,28 @@ fn resolve(
     }
 }
 
+/// Why no action can have this value in the list `fact`. Such a rule would look
+/// as if it protected something.
+fn never_listed(fact: &str, value: &str) -> Option<String> {
+    let normal = |path: &str| {
+        path == "/"
+            || path
+                .strip_prefix('/')
+                .is_some_and(|rest| rest.split('/').all(|step| !matches!(step, "" | "." | "..")))
+    };
+    let wrong = match fact {
+        "ports" => value.parse::<u16>().ok().filter(|p| *p > 0 && p.to_string() == value).is_none(),
+        "programs" => value.is_empty() || (value.starts_with('/') && !normal(value)),
+        _ => !normal(value),
+    };
+    wrong.then(|| match fact {
+        "ports" => format!("{value:?} is not a port"),
+        _ => format!(
+            "{value:?} is not a full path without `.`, `..`, double slashes or a slash at the end"
+        ),
+    })
+}
+
 const NEVER: Condition = Condition::Constant(false);
 
 fn unknown(name: &Word) -> String {
@@ -178,6 +208,7 @@ fn unknown(name: &Word) -> String {
         same * 2 >= known.len().max(name.text.len())
     };
     let names = FACTS.iter().chain(&SUBJECTS).map(|(known, _)| *known);
+    let names = names.chain(LISTS.iter().map(|(known, ..)| *known));
     let near = names.chain(ROLES.iter().map(|(known, ..)| *known)).find(|known| shared(known));
     let hint = near.map_or(String::new(), |known| format!("; did you mean {known}?"));
     format!("{name} is neither a fact nor a condition defined above{hint}")

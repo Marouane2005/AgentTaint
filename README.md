@@ -105,7 +105,7 @@ agenttaint-sandbox run --spec spec.json     # runs the command in the spec, or r
 
 The spec lists the files, the network and the resources a program gets; everything else is out of reach. With `"network": {"proxy_only": {"address": "127.0.0.1:8809"}}`, the egress proxy is its only connection. The [sandbox README](crates/sandbox-process/README.md) has an example and the details. Linux only.
 
-`agenttaint-sandbox-ebpf` takes the same spec and adds a second layer inside the kernel, which also holds for a program that escaped the first. It limits all processes together, and reports every refused file and connection with the agent's name. It needs root and a kernel with BPF LSM; see [its README](crates/sandbox-ebpf/README.md).
+`agenttaint-sandbox-ebpf` takes the same spec and adds a second layer inside the kernel, which also holds for a program that escaped the first. It limits all processes together, and reports every refused file and connection with the agent's name. With `--policy team.policy`, it also enforces the rules the kernel can decide, such as `block` on a path, and takes over a new version while the program runs. It needs root and a kernel with BPF LSM; see [its README](crates/sandbox-ebpf/README.md).
 
 `agenttaint-sandbox-microvm` runs the same sandbox in a virtual machine of its own, with Firecracker or Cloud Hypervisor, so that not even a hole in the kernel leads to the host. It needs `/dev/kvm`, a kernel and a disk image; see [its README](crates/sandbox-microvm/README.md).
 
@@ -376,6 +376,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`policy-engine`](crates/policy-engine) | Decides with [Cedar](https://www.cedarpolicy.com). Default deny. |
 | [`policy-dsl`](crates/policy-dsl) | A language for your own policies, compiled to Cedar: `agenttaint-policy`. |
 | [`policy-backend-wasm`](crates/policy-backend-wasm) | The same policies as WebAssembly, for programs without the gateway: `agenttaint-policy-wasm`. |
+| [`policy-backend-ebpf`](crates/policy-backend-ebpf) | The rules that the kernel can enforce in a running program: `agenttaint-policy-ebpf`. |
 | [`audit-log`](crates/audit-log) | Hash-chained log, signed checkpoints, single-use approvals, `agenttaint-verify`. |
 | [`compliance-export`](crates/compliance-export) | Signed bundles of the logs for auditors and SIEMs, `agenttaint-verify-bundle`. |
 | [`log-collector`](crates/log-collector) | Verified copies of the logs of many gateways: `agenttaint-collector`. |
@@ -402,7 +403,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo deny check
 PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
-AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs
+AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs; use a virtual machine
 AGENTTAINT_MICROVM=machine.json cargo test -p agent-os-sandbox-microvm   # with /dev/kvm, for the machines
 cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
 TMPDIR=/dev/shm cargo bench -p agent-os-gateway --bench tenants   # 64 tenants at once; fails if p99 is over 10 ms
@@ -417,7 +418,6 @@ Two versions are held back for Rust 1.85: `cedar-policy` stays on 4.7, and `Carg
 ## Not built yet
 
 - release packages and container images, for the programs and the SDKs
-- rules of a policy enforced in the kernel, inside programs that already run; there, only the sandbox spec holds
 - approving and stopping from the fleet dashboard; that is done on the dashboard of each gateway
 
 ## License

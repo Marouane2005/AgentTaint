@@ -27,6 +27,10 @@ const OPERATIONS: [&str; 3] = ["mcp_tool", "http_request", "ipc_send"];
 const NAMES: [&str; 3] = ["a", "b \"quoted\" \\ é", "c"];
 const HOSTS: [&str; 3] = ["corp.example", "evil.example", "x@y.example"];
 
+const PORTS: [&str; 2] = ["443", "5432"];
+const PATHS: [&str; 4] = ["/", "/srv", "/srv/a", "/usr/bin/curl"];
+const PROGRAMS: [&str; 3] = ["curl", "/usr/bin/curl", "/srv/a"];
+
 pub type Case = (&'static str, &'static str, bool, Value);
 
 pub fn case() -> impl Strategy<Value = Case> {
@@ -36,12 +40,14 @@ pub fn case() -> impl Strategy<Value = Case> {
         prop::sample::select(&["LOW", "MEDIUM", "HIGH"][..]),
         prop::sample::select(&OPERATIONS[..]),
         (some(&ROLES), some(&ROLES), some(&ROLES), some(&HOSTS)),
+        (some(&PORTS), some(&PATHS), some(&PROGRAMS)),
         any::<[bool; 15]>(),
     )
-        .prop_map(|((agent, target, confirm), tier, operation, sets, flags)| {
+        .prop_map(|((agent, target, confirm), tier, operation, sets, lists, flags)| {
             let mut facts = json!({
                 "tier": tier, "operation": operation, "parts": sets.0,
                 "parts_tainted": sets.1, "parts_unverified": sets.2, "destinations": sets.3,
+                "ports": lists.0, "paths": lists.1, "programs": lists.2,
             });
             for (name, value) in FLAGS.iter().zip(flags) {
                 facts[*name] = json!(value);
@@ -79,6 +85,9 @@ pub fn expr() -> impl Strategy<Value = Expr> {
         1 => is("operation", words(&OPERATIONS, false)),
         1 => is("agent", words(&NAMES, true)),
         1 => is("target", words(&NAMES, true)),
+        1 => is("destination_port", words(&PORTS, true)),
+        1 => is("path", words(&PATHS, true)),
+        1 => is("program", words(&PROGRAMS, true)),
         2 => prop::sample::select(&ROLES[..]).prop_flat_map(move |role| is(role, words(states, false))),
         1 => (any::<bool>(), words(&HOSTS, true))
             .prop_map(|(every, values)| Expr::Destinations { every, values }),

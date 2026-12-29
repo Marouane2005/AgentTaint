@@ -41,6 +41,9 @@ Conditions are joined with `and`, `or`, `not` and brackets. `let NAME = CONDITIO
 | `tier is high`, `tier in [medium, high]` | the action has this risk |
 | `operation is shell_exec` | it is this kind of action |
 | `agent is "lead"`, `target in ["deploy", "release"]` | this agent asks, or this tool, method, file or folder is asked for |
+| `path is "/srv/secrets"` | the action names this file or folder or something in it, with its full path |
+| `program in ["git", "/usr/bin/curl"]` | a command runs one of these, written the same way |
+| `destination_port is "443"` | it connects to this port, also where the URL leaves it out |
 | `registrable_domain is trusted` | the action has such parts and all are trusted. Also `present`, `tainted` and `unverified`, for every role in the audit log |
 | `some destination in [...]`, `every destination in [...]` | the domains and recipients are in the list. A mail address counts as a recipient and as a domain. `every` is false if there are none |
 | `reaches network` | this kind of action can bring data to the sink |
@@ -62,7 +65,9 @@ agenttaint-policy lsp                      # language server for an editor
 
 `migrate` keeps every decision, and refuses a policy that says something the language cannot. The language server offers diagnostics, completion, hover and go to definition.
 
-[`policy-backend-wasm`](../policy-backend-wasm) compiles the same files to WebAssembly.
+[`policy-backend-wasm`](../policy-backend-wasm) compiles the same files to WebAssembly. [`policy-backend-ebpf`](../policy-backend-ebpf) compiles the rules that the kernel can decide, for programs in a sandbox.
+
+`path`, `program` and `destination_port` compare what an action says. A relative path is in no `path`, and a link or another spelling of a program can lead to the same file. Inside a sandbox, the kernel compares the file itself.
 
 There are no loops and no recursion. A rule has at most 1000 tests, with named conditions written out.
 

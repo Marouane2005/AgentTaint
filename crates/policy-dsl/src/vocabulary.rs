@@ -82,6 +82,14 @@ pub const SUBJECTS: [(&str, &str); 4] = [
     ("target", "The tool, method, command folder, file or agent, in quotes."),
 ];
 
+/// Subjects that look for a text in a list: the subject, the fact with the
+/// list, and what it means.
+pub const LISTS: [(&str, &str, &str); 3] = [
+    ("path", "paths", "A file or folder that the action names, or a folder above it, in quotes."),
+    ("program", "programs", "A program that a command runs, as the command names it, in quotes."),
+    ("destination_port", "ports", "The port the action connects to, in quotes."),
+];
+
 pub const ROLES: [(&str, SpanRole, &str); 22] = [
     ("scheme", SpanRole::Scheme, "The scheme of a URL."),
     ("userinfo", SpanRole::Userinfo, "User name and password in a URL."),
@@ -111,6 +119,7 @@ pub const ROLES: [(&str, SpanRole, &str); 22] = [
 pub fn all() -> impl Iterator<Item = (&'static str, &'static str)> {
     let pairs = FACTS.iter().chain(&SUBJECTS).map(|(name, about)| (*name, *about));
     pairs
+        .chain(LISTS.iter().map(|(name, _, about)| (*name, *about)))
         .chain(STATES.iter().map(|(name, _, about)| (*name, *about)))
         .chain(OPERATIONS.iter().map(|(name, _, about)| (*name, *about)))
         .chain(ROLES.iter().map(|(name, _, about)| (*name, *about)))

@@ -24,7 +24,7 @@ pub const LAYOUT_SECTION: &str = "agenttaint.question";
 
 /// What a question starts with after its flags: where each of these is, counted
 /// from the start of the question.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 11] = [
     "agent",
     "target",
     "tier",
@@ -33,6 +33,9 @@ const FIELDS: [&str; 8] = [
     "parts_tainted",
     "parts_unverified",
     "destinations",
+    "ports",
+    "paths",
+    "programs",
 ];
 const PAGE: usize = 1 << 16;
 
@@ -418,6 +421,9 @@ impl Conditions<'_, '_> {
             }
             Condition::Destinations { every: false, values } => {
                 self.join(values, false, |code, value| code.contains("destinations", value))?;
+            }
+            Condition::Listed(name, values) => {
+                self.join(values, false, |code, value| code.contains(name, value))?;
             }
             Condition::Not(inner) => {
                 self.condition(inner)?;

@@ -2,7 +2,7 @@
 //! backends with, and the Cedar backend.
 
 use crate::syntax::Verb;
-use crate::vocabulary::{FACTS, OPERATIONS, ROLES};
+use crate::vocabulary::{FACTS, LISTS, OPERATIONS, ROLES};
 use agent_os_contracts::{OperationKind, RiskTier, SpanRole};
 use serde_json::Value;
 use std::fmt::Write;
@@ -18,7 +18,12 @@ pub enum Condition {
     Agent(Vec<String>),
     Target(Vec<String>),
     Part(SpanRole, State),
-    Destinations { every: bool, values: Vec<String> },
+    Destinations {
+        every: bool,
+        values: Vec<String>,
+    },
+    /// One of the values is in this fact, one of [`lists`].
+    Listed(&'static str, Vec<String>),
     Not(Box<Self>),
     All(Vec<Self>),
     Any(Vec<Self>),
@@ -49,6 +54,11 @@ pub struct Question<'a> {
 /// Every name a [`Condition::Fact`] can have.
 pub fn facts() -> impl Iterator<Item = &'static str> {
     FACTS.iter().map(|(name, _)| *name)
+}
+
+/// Every fact a [`Condition::Listed`] can look into.
+pub fn lists() -> impl Iterator<Item = &'static str> {
+    LISTS.iter().map(|(_, fact, _)| *fact)
 }
 
 pub fn tier_name(tier: RiskTier) -> &'static str {
@@ -99,6 +109,7 @@ impl Condition {
                     listed.any(|l| l)
                 }
             }
+            Self::Listed(name, values) => values.iter().any(|value| has(name, value)),
             Self::Not(inner) => !inner.holds(question),
             Self::All(inner) => inner.iter().all(|c| c.holds(question)),
             Self::Any(inner) => inner.iter().any(|c| c.holds(question)),
@@ -158,6 +169,9 @@ impl Condition {
                 } else {
                     format!("[{values}].containsAny(context.destinations)")
                 }
+            }
+            Self::Listed(name, values) => {
+                format!("[{}].containsAny(context.{name})", each(values, "").join(", "))
             }
             Self::Not(inner) => format!("!({})", inner.to_cedar()),
             Self::All(inner) => join(inner, " && "),

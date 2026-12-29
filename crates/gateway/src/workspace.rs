@@ -315,7 +315,8 @@ fn read_denials(file: impl Read) -> (Vec<Value>, u64) {
         match line.get("lost").and_then(Value::as_u64) {
             Some(lost) => omitted += lost,
             None if denied.len() < MAX_DENIALS => denied.extend(line.remove("denied")),
-            None => omitted += 1,
+            // Other reports, such as the policy the kernel follows, are no denials.
+            None => omitted += u64::from(line.contains_key("denied")),
         }
     }
     (denied, omitted)

@@ -10,12 +10,14 @@ use std::process::Command;
 const ALLOWED: &[(&str, &[&str])] = &[
     ("contracts", &[]),
     ("sandbox-process", &["contracts"]),
-    ("sandbox-ebpf", &["contracts"]),
+    ("sandbox-ebpf", &["contracts", "policy-backend-ebpf"]),
     ("sandbox-microvm", &["contracts"]),
     ("taint-engine", &["contracts"]),
     ("policy-engine", &["contracts"]),
     ("policy-dsl", &["contracts"]),
     ("policy-backend-wasm", &["contracts", "policy-dsl"]),
+    // The two engines are what its tests compare it with.
+    ("policy-backend-ebpf", &["contracts", "policy-dsl", "policy-engine", "taint-engine"]),
     ("audit-log", &["contracts"]),
     ("compliance-export", &["contracts", "audit-log"]),
     ("log-collector", &["contracts", "audit-log"]),
