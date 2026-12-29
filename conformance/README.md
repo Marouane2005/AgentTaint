@@ -15,6 +15,8 @@ What the installed programs do not offer, such as labels of single pieces or bro
 | `fixtures/compatibility.json` | What clients and gateways say to each other over their sockets, and which versions they accept from each other. |
 | `stored/1.5` | Configuration, audit log and recording of a gateway with contract version 1.5. Later ones have to read them. Never edited. |
 
+The decision cases of the Python AgentTaint are in [`compat/agenttaint-python`](../compat/agenttaint-python/README.md).
+
 ## Decision cases
 
 `context` is what the session saw first: `user` text is trusted, `tool` text is not. The action is one of `call` (an MCP tool call), `http`, `redirect`, or `workspace` (a command or file access, with paths relative to an empty workspace). `expect` lists the verdict for the `strict`, `balanced` and `permissive` presets, in that order. `because` names sub-span roles that must appear in the evidence.

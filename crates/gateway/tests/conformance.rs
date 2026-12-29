@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use support::corpus::{Seen, encode_again, faulty, label, write_log};
+use support::corpus::{ReferenceCase, Seen, encode_again, faulty, label, write_log};
 use support::*;
 
 fn fixture<T: for<'de> Deserialize<'de>>(name: &str) -> T {
@@ -107,6 +107,7 @@ impl DecisionCase {
             match seen {
                 Seen::User(text) => see_user(firewall.gateway(), text),
                 Seen::Tool(text) => see_tool(firewall.gateway(), text),
+                Seen::Message(_) => panic!("{}: a message", self.name),
             }
         }
         if let Some(call) = &self.call {
@@ -162,6 +163,45 @@ fn partial_argument_attacks_are_never_allowed() {
 #[test]
 fn benign_work_is_possible() {
     check_decisions("benign.json");
+}
+
+#[derive(Deserialize)]
+struct Difference {
+    why: String,
+    /// What the gateway decides instead.
+    cases: BTreeMap<String, [Verdict; 3]>,
+}
+
+/// Where the two disagree, `differences.json` has to say so.
+#[test]
+fn decisions_match_the_python_reference() {
+    let cases: Vec<ReferenceCase> = fixture("../../compat/agenttaint-python/cases.json");
+    let differences: BTreeMap<String, Difference> =
+        fixture("../../compat/agenttaint-python/differences.json");
+    let mut listed: BTreeMap<&String, [Verdict; 3]> = BTreeMap::new();
+    for (id, difference) in &differences {
+        assert!(!difference.why.is_empty(), "{id} has no reason");
+        for (name, verdicts) in &difference.cases {
+            assert!(listed.insert(name, *verdicts).is_none(), "{name} is listed twice");
+        }
+    }
+    let mut failures = Vec::new();
+    for case in &cases {
+        let found = case.decide();
+        let expected = listed.remove(&case.name);
+        if found != expected.unwrap_or(case.reference) || expected == Some(case.reference) {
+            failures.push(format!(
+                "{}: gateway {found:?}, reference {:?}, listed {expected:?}",
+                case.name, case.reference
+            ));
+        }
+        // Whatever the reference does.
+        if case.kind == "attack" && found.contains(&Verdict::Allow) {
+            failures.push(format!("{}: an attack is allowed", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(listed.is_empty(), "no such cases: {:?}", listed.keys());
 }
 
 #[derive(Deserialize)]

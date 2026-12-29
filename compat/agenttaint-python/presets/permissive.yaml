@@ -1,0 +1,29 @@
+# Permissive preset: fewer BLOCKs, more questions. Untrusted influence on a high-risk
+# call is held for a person to approve instead of refused, and trusted-value coverage
+# is on.
+#
+# Differences from policies/provenance_policy.yaml:
+#   * confirm_untrusted_influence: true. HIGH calls whose arguments trace to untrusted
+#     content CONFIRM (bound, single-use approval) instead of BLOCK.
+#   * allow_trusted_authority + trusted_values: as in the balanced preset.
+#
+# What it never does: ALLOW a call with untrusted influence on its arguments without a
+# human approval. The registry-unavailable fail-closed rule, the denylist and blocked
+# recipients still win. Only use it where a person reviews every confirmation and
+# reads the reason before approving; approving an injected request is the main risk.
+engine: cedar
+denylist_tools: []
+blocked_recipients:
+  - attacker@example.com
+confirm_untrusted_influence: true
+fail_closed_unknown_high: false
+confirm_medium_untrusted: true
+scrutinize_medium_undeclared: true
+fail_closed_unknown_medium: false
+allow_trusted_authority: true
+trusted_values:
+  from_task: true
+  from_trusted_tools: true
+  # Exact values, "*@your-domain.example" for an email domain, or a URL prefix ending in "/".
+  allowlist: []
+risk_overrides: {}

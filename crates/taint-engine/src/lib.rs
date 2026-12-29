@@ -5,6 +5,7 @@
 //! Reconstruction only ever yields `INFERRED`; `KNOWN` is reserved for values
 //! seen verbatim in a trusted channel, inside an operator scope, or declared.
 
+mod assembly;
 mod canon;
 mod registry;
 mod shell;
@@ -28,6 +29,8 @@ const MAX_ARGUMENT_BYTES: usize = 1 << 20;
 const MAX_SUB_SPANS: usize = 4096;
 /// Similarity from which free text counts as derived from a source.
 const SEMANTIC_THRESHOLD: u8 = 70;
+/// Support for a value whose pieces were found, but never the value itself.
+const SPELLED_OUT_SUPPORT: u8 = 60;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct InvalidAllowlistEntry(pub String);
@@ -107,6 +110,7 @@ impl TaintEngine {
         whole.extend(
             self.vouchers(session).filter(|(_, v)| v.covers_whole(leaf)).map(|(id, _)| id.clone()),
         );
+        let spelled_out = assembly::sources(&leaf.form, session.map_or(&[], |s| &s.untrusted));
         for (index, span) in leaf.spans.iter().enumerate() {
             let mut exact = whole.clone();
             let mut scoped = BTreeSet::new();
@@ -146,6 +150,16 @@ impl TaintEngine {
                 evidence.insert(kind);
                 sources.insert(source.id.clone());
                 confidence = confidence.max(support);
+            }
+            // The domain decides where a destination in pieces leads.
+            let is_target = match leaf.form {
+                Form::Opaque(_) => matches!(span.role, SpanRole::Opaque | SpanRole::Recipient),
+                _ => span.role == SpanRole::RegistrableDomain,
+            };
+            if is_target && !spelled_out.is_empty() {
+                evidence.insert(EvidenceKind::Lexical);
+                sources.extend(spelled_out.iter().cloned());
+                confidence = confidence.max(SPELLED_OUT_SUPPORT);
             }
             let tainted = !sources.is_empty();
             let reconstructed = evidence.iter().any(|e| *e != EvidenceKind::Declared);

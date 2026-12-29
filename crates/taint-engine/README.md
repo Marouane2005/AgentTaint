@@ -8,6 +8,7 @@ Remembers what a session read and works out where each part of an action's argum
 | `canon` | Canonical URLs, hosts, paths and text. |
 | `shell` | Splits a command line the way a shell would. |
 | `structure` | Splits any argument into sub-spans and marks the critical ones. |
+| `assembly` | Finds destinations that untrusted text spells out in pieces. |
 | `trust` | Matches against the user's text and the operator's allowlist. |
 
 Matching is liberal for taint and exact for trust, so a doubtful match can only make an action more suspicious.

@@ -48,6 +48,9 @@ pub(crate) struct View {
     pub emails: HashSet<String>,
     pub paths: Vec<CanonPath>,
     words: Hashes,
+    /// The words outside of complete addresses and links, if there are any of
+    /// those. `corp.example.evil.example` does not spell out `corp.example`.
+    loose_words: Option<Hashes>,
     shingles: Hashes,
     distinctive: Hashes,
     /// Long enough for a needle that contains all of it to count.
@@ -86,12 +89,12 @@ pub(crate) struct TrustedSpan {
 /// FNV-1a: the same text always gives the same hash. A collision can only add
 /// taint, so it need not resist an attacker.
 #[derive(Clone, Copy)]
-struct TextHash(u64);
+pub(crate) struct TextHash(u64);
 
 impl TextHash {
-    const EMPTY: Self = Self(0xcbf2_9ce4_8422_2325);
+    pub const EMPTY: Self = Self(0xcbf2_9ce4_8422_2325);
 
-    fn add(&mut self, bytes: &[u8]) {
+    pub fn add(&mut self, bytes: &[u8]) {
         for byte in bytes {
             self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
         }
@@ -121,6 +124,21 @@ fn words(folded: &str) -> Vec<u64> {
         out.push(word.0);
     }
     out
+}
+
+fn loose_words(folded: &str) -> Option<Hashes> {
+    let mut out: Option<Hashes> = None;
+    let mut rest = folded;
+    for (_, found) in embedded_destinations(folded) {
+        if let Some((before, after)) = rest.split_once(found) {
+            out.get_or_insert_default().extend(words(before));
+            rest = after;
+        }
+    }
+    out.map(|mut loose| {
+        loose.extend(words(rest));
+        loose
+    })
 }
 
 fn shingles(words: &[u64]) -> impl Iterator<Item = u64> {
@@ -171,6 +189,7 @@ impl View {
         let mut view = Self {
             shingles: shingles(&all).collect(),
             words: all.into_iter().collect(),
+            loose_words: loose_words(&folded),
             distinctive: distinctive_tokens(&folded).collect(),
             substantial: has_chars(&folded, MIN_DISTINCTIVE_CHARS),
             encoded,
@@ -193,6 +212,11 @@ impl View {
         // almost every scan of the text.
         needle.words.iter().all(|w| self.words.contains(w))
             && contains_token(&self.folded, &needle.folded, char::is_alphanumeric)
+    }
+
+    /// A word that may be part of something spelled out in pieces.
+    pub fn has_piece(&self, word: TextHash) -> bool {
+        self.loose_words.as_ref().unwrap_or(&self.words).contains(&word.0)
     }
 
     /// True when the needle repeats a recognisable part of this view.
