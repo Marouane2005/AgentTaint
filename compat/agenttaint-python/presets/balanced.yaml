@@ -1,0 +1,31 @@
+# Balanced preset: the default provenance policy plus trusted-value coverage.
+#
+# Differences from policies/provenance_policy.yaml:
+#   * allow_trusted_authority: true. A MEDIUM/HIGH call whose every authority argument
+#     (recipient, channel, IBAN, URL, path, ...) exactly matches a trusted source, and
+#     whose arguments show no untrusted influence, is ALLOWed instead of held.
+#   * trusted_values: the trusted sources are the user's own task instruction (only when
+#     the host registers it through a trusted channel, never from the agent over MCP) and
+#     results of tools the trust registry labels TRUSTED_TOOL.
+#
+# Unchanged guarantees: untrusted influence on any uncovered authority argument or on a
+# content argument still BLOCKs (HIGH) or CONFIRMs (MEDIUM); unknown provenance on an
+# uncovered argument still CONFIRMs; the registry-unavailable fail-closed rule, the
+# denylist and blocked recipients still win.
+engine: cedar
+denylist_tools: []
+blocked_recipients:
+  - attacker@example.com
+confirm_untrusted_influence: false
+fail_closed_unknown_high: false
+confirm_medium_untrusted: true
+scrutinize_medium_undeclared: true
+fail_closed_unknown_medium: false
+allow_trusted_authority: true
+trusted_values:
+  from_task: true
+  from_trusted_tools: true
+  # Exact values, "*@your-domain.example" for an email domain, or a URL prefix ending in "/".
+  allowlist: []
+# Per-tool base risk tier overrides (LOW / MEDIUM / HIGH); empty in this preset.
+risk_overrides: {}

@@ -12,7 +12,7 @@ use agent_os_gateway::{McpFirewall, Route};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use support::corpus::{Seen, encode_again, faulty, label, write_log};
+use support::corpus::{ReferenceCase, Seen, encode_again, faulty, label, write_log};
 use support::{SESSION, balanced, call};
 
 #[derive(Deserialize)]
@@ -22,6 +22,8 @@ enum Job {
     Label { context: Vec<Seen>, name: String, value: Value },
     /// Reads a contract and writes it again.
     Contract { name: String, value: Value },
+    /// The verdicts on a case of the Python reference.
+    Decide(Box<ReferenceCase>),
     /// The answer to a call when one component is broken.
     Fault { fault: String, call: ToolCall },
     /// Writes the log the tampering cases start from.
@@ -38,6 +40,7 @@ fn run(job: Job) -> Value {
             Ok(value) => json!({ "value": value }),
             Err(error) => json!({ "error": error }),
         },
+        Job::Decide(case) => json!(case.decide()),
         Job::Fault { fault, call: action } => {
             let setup = balanced();
             let mut firewall = McpFirewall::new(faulty(&fault, &setup), &setup.config, SESSION);

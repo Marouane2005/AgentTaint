@@ -172,5 +172,5 @@ uv run --group reference pytest    # also compares with agenttaint 1.0.2
 ```
 
 - `test_conformance.py` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types.
-- `test_reference.py` runs the same decisions through the published Python package `agenttaint` 1.0.2. Where the two disagree, the case is listed in that file with the reason.
+- `test_reference.py` runs the same decisions through the published Python package `agenttaint` 1.0.2. Where the two disagree, the case is listed in that file with the reason. It also runs [the reference's own cases](../../compat/agenttaint-python/README.md) through both. Without the package, which needs Python 3.12, the file is skipped.
 - `test_sdk.py` covers this package itself.
