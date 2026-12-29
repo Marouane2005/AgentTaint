@@ -148,7 +148,7 @@ fn versions_accept_new_minors_and_reject_everything_else() {
 
 #[test]
 fn sandbox_spec_denies_network_by_default_and_rejects_typos() {
-    let mut spec = json!({
+    let spec = json!({
         "contract_version": "1.0", "agent_id": "a", "session_id": "s", "command": ["x"],
         "working_dir": "/w",
         "limits": {"memory_bytes": 1, "max_processes": 1, "cpu_millis_per_second": 1, "wall_clock_ms": 1}
@@ -156,8 +156,12 @@ fn sandbox_spec_denies_network_by_default_and_rejects_typos() {
     let parsed: SandboxSpec = serde_json::from_value(spec.clone()).unwrap();
     assert_eq!(parsed.network, NetworkPolicy::DenyAll);
     assert!(parsed.writable_paths.is_empty());
-    spec["netwrok"] = json!("deny_all");
-    assert!(serde_json::from_value::<SandboxSpec>(spec).is_err());
+    let proxy = json!({"proxy_only": {"address": "127.0.0.1:8080", "ports": [443]}});
+    for (name, value) in [("netwrok", json!("deny_all")), ("network", proxy)] {
+        let mut wrong = spec.clone();
+        wrong[name] = value;
+        assert!(serde_json::from_value::<SandboxSpec>(wrong).is_err(), "{name}");
+    }
 }
 
 #[test]

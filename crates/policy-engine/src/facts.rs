@@ -9,6 +9,8 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
+/// The target of everything the gateway itself carries out in its sandbox.
+pub const WORKSPACE: &str = "workspace";
 const SENSITIVE_ROOTS: &[&str] = &["/etc", "/root", "/boot", "/dev", "/proc", "/sys"];
 const SENSITIVE_COMPONENTS: &[&str] = &[
     ".aws",
@@ -136,7 +138,9 @@ impl Facts {
                     !matches!(p.span.role, SpanRole::Text | SpanRole::JsonKey) && !trusted(p)
                 }),
             session_untrusted_seen: report.is_none_or(|r| r.session_untrusted_seen),
-            sandboxed: input.request.operation == OperationKind::ShellExec,
+            // Others who report a command may run it anywhere.
+            sandboxed: input.request.operation == OperationKind::ShellExec
+                && input.request.target == WORKSPACE,
             cfg_allow_trusted_authority: config.preset != Preset::Strict,
             cfg_confirm_high_influence: config.preset == Preset::Permissive,
             cfg_confirm_medium_influence: config.preset != Preset::Strict,

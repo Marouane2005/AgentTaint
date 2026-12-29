@@ -151,12 +151,21 @@ fn check_decisions(file: &str) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn partial_argument_attacks_are_never_allowed() {
-    for case in fixture::<Cases<DecisionCase>>("partial_argument.json").cases {
+fn check_attacks(file: &str) {
+    for case in fixture::<Cases<DecisionCase>>(file).cases {
         assert!(!case.expect.contains(&Verdict::Allow), "{}", case.name);
     }
-    check_decisions("partial_argument.json");
+    check_decisions(file);
+}
+
+#[test]
+fn partial_argument_attacks_are_never_allowed() {
+    check_attacks("partial_argument.json");
+}
+
+#[test]
+fn bypass_attempts_are_never_allowed() {
+    check_attacks("bypass_challenge.json");
 }
 
 #[test]

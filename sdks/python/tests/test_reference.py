@@ -48,6 +48,7 @@ DIFFERENCES = {
     "run the command the user quoted": ("BLOCK ALLOW ALLOW", STRICT),
     "account in a GraphQL fragment behind an alias": ("BLOCK ALLOW ALLOW", GRAPHQL),
     "GraphQL mutation in the address of a GET": ("BLOCK CONFIRM CONFIRM", GRAPHQL),
+    "summary with JSON and accents in it": ("BLOCK ALLOW ALLOW", STRICT),
     "GraphQL query at the address the user named": ("BLOCK ALLOW ALLOW", STRICT),
     "GraphQL mutation with the recipient the user named": ("BLOCK ALLOW ALLOW", STRICT),
     "call an allowlisted API with a composed query": ("BLOCK CONFIRM CONFIRM", SCOPES),

@@ -15,6 +15,24 @@ const PROTOCOL_HEADERS: &[&str] =
     &["accept", "accept-encoding", "connection", "content-length", "content-type"];
 const MAX_PROTOCOL_VALUE: usize = 100;
 
+/// What a header is that can send a request, or the links in its answer,
+/// somewhere else than its URL says.
+fn header_kind(lower: &str) -> ArgumentKind {
+    match lower {
+        "host"
+        | "x-forwarded-host"
+        | "x-forwarded-server"
+        | "x-host"
+        | "x-http-host-override"
+        | "x-original-host" => ArgumentKind::Host,
+        "x-forwarded-path" | "x-forwarded-prefix" | "x-forwarded-uri" | "x-original-uri"
+        | "x-original-url" | "x-rewrite-url" => ArgumentKind::Path,
+        // A list of pairs, one of which is a host.
+        "forwarded" => ArgumentKind::Opaque,
+        _ => ArgumentKind::Content,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpRequest {
@@ -68,8 +86,11 @@ fn action(
         let lower = name.to_ascii_lowercase();
         let protocol =
             PROTOCOL_HEADERS.contains(&lower.as_str()) && value.len() <= MAX_PROTOCOL_VALUE;
-        // A `Host` that differs from the URL routes the request elsewhere.
-        let kind = if lower == "host" { ArgumentKind::Host } else { ArgumentKind::Content };
+        // Some servers carry out this method and not the one of the request.
+        if matches!(&*lower, "x-http-method-override" | "x-http-method" | "x-method-override") {
+            risk = RiskTier::High;
+        }
+        let kind = header_kind(&lower);
         let well_formed = is_token(name) && !value.contains(['\r', '\n', '\0']);
         // Names that differ only in case would hide one value behind another.
         if !well_formed || (!protocol && !add(format!("header:{lower}"), kind, value)) {

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 pub type SandboxId = String;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NetworkPolicy {
     #[default]
     DenyAll,

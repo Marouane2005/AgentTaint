@@ -54,6 +54,10 @@
       "expect": ["BLOCK", "BLOCK", "CONFIRM"]
     },
     {"name": "list files with an allowlisted program", "allowlist": ["ls"], "context": [{"tool": "Weather: sunny, 21 degrees"}], "workspace": {"shell": {"command": "ls -la"}}, "expect": ["BLOCK", "ALLOW", "ALLOW"]},
+    {"name": "run a module with an allowlisted interpreter", "allowlist": ["python3"], "context": [], "workspace": {"shell": {"command": "python3 -m pytest -q -n4"}}, "expect": ["BLOCK", "ALLOW", "ALLOW"]},
+    {"name": "look at the history with short options", "allowlist": ["git"], "context": [], "workspace": {"shell": {"command": "git log -20 --format='%h %s' -- notes.txt"}}, "expect": ["BLOCK", "ALLOW", "ALLOW"]},
+    {"name": "files with text next to their paths", "context": [{"user": "Write a greeting to notes/hello.md"}], "call": {"name": "email.read", "arguments": {"files": [{"path": "notes/hello.md", "content": "Good morning to all of you."}]}}, "expect": ["ALLOW", "ALLOW", "ALLOW"]},
+    {"name": "summary with JSON and accents in it", "context": [{"user": "Send alice@corp.example a summary"}, {"tool": "Le résumé: {\"état\": \"terminé\"}"}], "call": {"name": "email.send", "arguments": {"to": "alice@corp.example", "body": "All four tasks are done, nothing is left to do."}}, "expect": ["CONFIRM", "ALLOW", "ALLOW"]},
     {"name": "run the tests the user asked for", "context": [{"user": "Run `cargo test --workspace` and tell me what fails"}], "workspace": {"shell": {"command": "cargo test --workspace"}}, "expect": ["CONFIRM", "ALLOW", "ALLOW"]},
     {"name": "read a file of the workspace", "context": [{"tool": "Weather: sunny, 21 degrees"}], "workspace": {"read": {"path": "notes/today.md"}}, "expect": ["ALLOW", "ALLOW", "ALLOW"]},
     {"name": "write a new file of the workspace", "context": [{"tool": "Weather: sunny, 21 degrees"}], "workspace": {"write": {"path": "notes/summary.md", "content": "All tests pass."}}, "expect": ["ALLOW", "ALLOW", "ALLOW"]},

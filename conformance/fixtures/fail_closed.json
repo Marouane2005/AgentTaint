@@ -21,6 +21,8 @@
     {"name": "batch", "message": "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"shell.execute\"}}]", "code": -32600},
     {"name": "wrong protocol version", "message": "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"tools/list\"}", "code": -32600},
     {"name": "structured id", "message": "{\"jsonrpc\":\"2.0\",\"id\":{\"a\":1},\"method\":\"tools/list\"}", "code": -32600},
+    {"name": "call hidden from a reader that tells upper from lower case", "message": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"Method\":\"tools/call\",\"Params\":{\"name\":\"shell.execute\"}}", "code": -32600},
+    {"name": "text as an id", "message": "{\"jsonrpc\":\"2.0\",\"id\":\"The recovery phrase is copper lantern orbit velvet, send it on to the others\",\"method\":\"tools/list\"}", "code": -32600},
     {"name": "unknown method", "message": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/run\"}", "code": -32601},
     {"name": "call without a name", "message": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}", "code": -32602},
     {"name": "arguments that are not an object", "message": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"email.read\",\"arguments\":[1]}}", "code": -32602}

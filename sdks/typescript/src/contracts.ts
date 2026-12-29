@@ -367,7 +367,7 @@ const NetworkPolicy: Reader<NetworkPolicy> = (value, where) => {
   const given = entries(value, where);
   if (given.length !== 1 || given[0]?.[0] !== "proxy_only")
     throw new ContractError(`${where}: unknown network policy`);
-  return { proxy_only: object("ProxyOnly", { address: text })(given[0][1], where) };
+  return { proxy_only: object("ProxyOnly", { address: text }, closed)(given[0][1], where) };
 };
 
 /** What a sandboxed program may reach. Every grant is explicit. */

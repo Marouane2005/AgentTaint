@@ -356,6 +356,7 @@ var closed = map[reflect.Type]bool{
 	reflect.TypeFor[CapabilityBudget](): true,
 	reflect.TypeFor[CapabilityClaims](): true,
 	reflect.TypeFor[NetworkPolicy]():    true,
+	reflect.TypeFor[ProxyOnly]():        true,
 	reflect.TypeFor[ResourceLimits]():   true,
 	reflect.TypeFor[SandboxSpec]():      true,
 	reflect.TypeFor[Seal]():             true,

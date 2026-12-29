@@ -148,8 +148,9 @@ pub fn resource(request: &ActionRequest) -> Option<String> {
         OperationKind::HttpRequest => {
             let url = Url::parse(argument("url")?).ok()?;
             let path = url.path().to_ascii_lowercase();
-            // Some servers decode these and end up outside the granted prefix.
-            let clear = !["%2f", "%5c", "%2e", "%25", "//"].iter().any(|code| path.contains(code));
+            // Some servers read these as a way out of the granted prefix.
+            let clear =
+                !["%2f", "%5c", "%2e", "%25", "//", "..;"].iter().any(|code| path.contains(code));
             (clear && url.username().is_empty() && url.password().is_none()).then(|| url.into())
         }
         OperationKind::FileOpen | OperationKind::FileWrite => argument("path").map(str::to_owned),

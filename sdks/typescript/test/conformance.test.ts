@@ -56,6 +56,7 @@ test("the whole corpus is covered", () => {
   assert.deepEqual(readdirSync(FIXTURES).sort(), [
     "audit_tamper.json",
     "benign.json",
+    "bypass_challenge.json",
     "contracts.json",
     "fail_closed.json",
     "partial_argument.json",
@@ -141,7 +142,8 @@ async function decide(gateway: Gateway, action: Any): Promise<Verdict> {
 }
 
 describe("decisions", { concurrency: 4 }, () => {
-  const cases = ["partial_argument.json", "benign.json"].flatMap((name) => fixture(name).cases);
+  const files = ["partial_argument.json", "bypass_challenge.json", "benign.json"];
+  const cases = files.flatMap((name) => fixture(name).cases);
   for (const action of cases)
     for (const [i, preset] of PRESETS.entries())
       test(`${action.name} (${preset})`, async (t) => {

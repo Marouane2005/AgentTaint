@@ -8,6 +8,7 @@ What the installed programs do not offer, such as labels of single pieces or bro
 |---|---|
 | `fixtures/taint_propagation.json` | The label and taint of individual sub-spans. |
 | `fixtures/partial_argument.json` | Attacks that control one part of an argument. |
+| `fixtures/bypass_challenge.json` | Attempts to get past the checks, most of which once succeeded. [Try to add one](../docs/SECURITY_REVIEW.md#the-bypass-challenge). |
 | `fixtures/benign.json` | Ordinary work that must stay possible. |
 | `fixtures/fail_closed.json` | Broken components and unreadable input. |
 | `fixtures/audit_tamper.json` | Edits to a stored audit log. |

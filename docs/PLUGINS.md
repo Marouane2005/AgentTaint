@@ -42,7 +42,7 @@ A Unix socket; one connection per request; one JSON object on one line; one JSON
 | `{"decide": {"operation", "target", "arguments", "kinds"}}` | `{"allowed": {"id", "operation", "target", "arguments"}}` or `{"refused": {"id", "verdict", "reason", "explanation"}}` |
 | `{"observe": {"origin", "content"}}` | `{"span": id}` |
 
-- `operation` is one of `mcp_tool` (any named operation), `http_request`, `shell_exec`, `file_open`, `file_write`, `ipc_send` and `agent_spawn`. Policies and capabilities refer to it and to `target`.
+- `operation` is one of `mcp_tool` (any named operation), `http_request`, `shell_exec`, `file_open`, `file_write`, `ipc_send` and `agent_spawn`. Policies and capabilities refer to it and to `target`. The target `workspace` is the gateway's own and is refused here.
 - `kinds` is optional and names arguments that are more sensitive than they look: `url`, `host`, `path`, `command`, `recipient` or `opaque`. The operator can set kinds and a risk for a target under `tools` in the configuration, which has the last word. An unknown target has the risk `default_risk`.
 - With `verdict` `CONFIRM`, a person can approve the action. Repeat exactly the same request afterwards.
 - A `capability` next to `decide` says which agent acts, if agents have their own.

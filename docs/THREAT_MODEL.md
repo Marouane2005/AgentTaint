@@ -1,5 +1,7 @@
 # Threat model
 
+What an internal review tried, found and left open is in [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
+
 Covers what is in this repository today: the AgentTaint Gateway and the crates it is built from. The control plane is the local dashboard, and the fleet page for many gateways.
 
 ## Assets
@@ -63,11 +65,11 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 
 | # | Invariant | Enforced by | Tested by |
 |---|---|---|---|
-| 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (3) |
+| 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (7) |
 | 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. A policy in the kernel can only refuse, and refuses what it has no answer for. | `policy-engine`: `invariant_02_*` (3); `policy-dsl` and `policy-backend-ebpf`: `invariant_02_*`; `sandbox-ebpf`: `invariant_02_*` (need root); `gateway`: `invariant_02_*` (4), `fail_closed.json` |
 | 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. A rule in the policy language that lets one pass has to say so. | `taint-engine` and `policy-dsl`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
-| 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json` |
+| 5 | **Partial control** | `guard-critical-sub-span` is a `forbid`, so no added policy overrides it. Only a valid approval lifts it. | `policy-engine` and `gateway`: `invariant_05_*`; `partial_argument.json`, `bypass_challenge.json` |
 | 6 | **Write-ahead audit** | The decision is synced to disk before the `Permit` is returned. A failed append blocks, and so does a failed recording. | `gateway`: `invariant_06_*` (3); `audit-log`: `invariant_06_*` |
 | 7 | **Tamper evidence** | Hash chain, signed head, signed Merkle checkpoints, external anchors. The collector keeps copies on another machine that only take a log which continues them. An exported bundle is signed as a whole, and everything in it that is not a log is derived again to verify it. | `audit-log`: `invariant_07_*` (7); `compliance-export` and `log-collector`: `invariant_07_*`; `audit_tamper.json` |
 | 8 | **Single-use approvals** | A signature over decision, action digest, session and expiry. Use is logged before release and read back after a restart. | `audit-log` and `gateway`: `invariant_08_*` (4) |

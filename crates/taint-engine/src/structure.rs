@@ -62,21 +62,78 @@ pub(crate) enum Form {
     Unparsed,
 }
 
-/// The kind an argument has when the operator has not configured one.
+/// Names of arguments whose text is read as JSON by the tool.
+const JSON_NAMES: &[&str] = &[
+    "arguments",
+    "config",
+    "input",
+    "json",
+    "options",
+    "parameters",
+    "params",
+    "payload",
+    "request",
+    "settings",
+    "variables",
+];
+
+/// The kind an argument has when the operator has not configured one. A name
+/// that says what the tool does with the value beats what the value looks like:
+/// `/etc/x@corp.example` is an address, but not to a tool that opens files.
 pub fn classify_argument(name: &str, value: &Value) -> ArgumentKind {
-    use ArgumentKind::*;
-    if let Value::String(text) = value {
-        let text = text.trim();
-        if has_scheme(text) {
-            return Url;
+    let records = |v: &Vec<Value>| !v.is_empty() && v.iter().all(Value::is_object);
+    let named = match plural(name) {
+        // In `files: [{path, content}]` the fields have names of their own.
+        Some(_) if value.as_array().is_some_and(records) => ArgumentKind::Content,
+        Some(one) => kind_by_name(one),
+        None => kind_by_name(name),
+    };
+    let shape = value.as_str().and_then(kind_by_shape);
+    match named {
+        ArgumentKind::Content => shape.unwrap_or(named),
+        ArgumentKind::Opaque => {
+            // `args` may end up in a shell.
+            let syntax = |text: &str| text.contains(|c: char| ";|&$`<>(){}'\"\\\n\t ".contains(c));
+            shape.filter(|_| !value.as_str().is_some_and(syntax)).unwrap_or(named)
         }
-        if parse_email(text).is_some() {
-            return Recipient;
-        }
-        if (text.starts_with('/') || text.starts_with("~/")) && !text.contains(['\n', ' ']) {
-            return Path;
-        }
+        _ => named,
     }
+}
+
+fn kind_by_shape(text: &str) -> Option<ArgumentKind> {
+    let text = text.trim();
+    if has_scheme(text) {
+        return Some(ArgumentKind::Url);
+    }
+    let plain = |c: char| c.is_alphanumeric() || "._%+-".contains(c);
+    if parse_email(text).is_some_and(|(address, _)| {
+        address.split('@').next().is_some_and(|local| local.chars().all(plain))
+    }) {
+        return Some(ArgumentKind::Recipient);
+    }
+    let climbs = text.split(['/', '\\']).any(|part| part == "..");
+    ((text.starts_with('/') || text.starts_with("~/") || climbs) && !text.contains(['\n', ' ']))
+        .then_some(ArgumentKind::Path)
+}
+
+/// What each entry is when `name` stands for a list of destinations, as in
+/// `sourcePaths`. Others, such as `max_tokens`, are often numbers of things.
+fn plural(name: &str) -> Option<&'static str> {
+    Some(match name_words(name).last()?.as_str() {
+        "urls" | "uris" | "endpoints" | "links" | "hrefs" | "webhooks" | "callbacks" => "url",
+        "hosts" | "hostnames" | "domains" => "host",
+        "paths" | "files" | "filenames" | "filepaths" | "dirs" | "directories" | "folders" => {
+            "path"
+        }
+        "commands" | "cmds" | "scripts" => "command",
+        "channels" => "channel",
+        "accounts" | "addresses" | "destinations" | "ibans" | "sources" | "wallets" => "account",
+        _ => return None,
+    })
+}
+
+fn kind_by_name(name: &str) -> ArgumentKind {
+    use ArgumentKind::*;
     let words = name_words(name);
     let last = words.last().map_or("", String::as_str);
     match last {
@@ -174,9 +231,15 @@ fn unparsed(pointer: &str, raw: &str) -> Leaf {
     }
 }
 
-/// Splits `value` into leaves. Object keys inside the value are classified by
-/// name unless the value as a whole already has a sensitive kind.
-pub(crate) fn decompose(kind: ArgumentKind, value: &Value, pointer: &str, out: &mut Vec<Leaf>) {
+/// Splits the value of `name` into leaves. Object keys inside the value are
+/// classified by name unless the value as a whole already has a sensitive kind.
+pub(crate) fn decompose(
+    name: &str,
+    kind: ArgumentKind,
+    value: &Value,
+    pointer: &str,
+    out: &mut Vec<Leaf>,
+) {
     match value {
         Value::Null => {}
         Value::Object(map) => {
@@ -185,25 +248,48 @@ pub(crate) fn decompose(kind: ArgumentKind, value: &Value, pointer: &str, out: &
                 out.push(Leaf {
                     form: Form::Text,
                     spans: vec![span(&pointer, SpanRole::JsonKey, key, false)],
-                    children: Vec::new(),
+                    children: destinations(key, &pointer, false),
                 });
+                if kind.is_sensitive() && !is_field_name(key) {
+                    out.push(leaf(kind, key, &pointer));
+                }
                 let kind = if kind.is_sensitive() { kind } else { classify_argument(key, item) };
-                decompose(kind, item, &pointer, out);
+                decompose(key, kind, item, &pointer, out);
             }
         }
         Value::Array(items)
-            if kind == ArgumentKind::Command && items.iter().all(Value::is_string) =>
+            if kind == ArgumentKind::Command
+                && plural(name).is_none()
+                && items.iter().all(Value::is_string) =>
         {
             out.push(command(&join_argv(items.iter().filter_map(Value::as_str)), pointer));
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                decompose(kind, item, &format!("{pointer}/{index}"), out);
+                decompose(name, kind, item, &format!("{pointer}/{index}"), out);
             }
         }
-        Value::String(text) => out.push(leaf(kind, text, pointer)),
+        Value::String(text) => {
+            out.push(leaf(kind, text, pointer));
+            let json = name_words(name).last().is_some_and(|w| JSON_NAMES.contains(&w.as_str()));
+            if kind == ArgumentKind::Content && json {
+                let inner = serde_json::from_str(text).ok();
+                if let Some(inner @ (Value::Object(_) | Value::Array(_))) = inner {
+                    decompose(name, kind, &inner, pointer, out);
+                }
+            }
+        }
         scalar => out.push(leaf(kind, &scalar.to_string(), pointer)),
     }
+}
+
+/// Whether an object key looks like the name of a field (`line2`) and not like
+/// data (`DE99GOOD`, `eve@evil.example`).
+fn is_field_name(key: &str) -> bool {
+    let name = key.trim_end_matches(|c: char| c.is_ascii_digit());
+    key.len() - name.len() <= 2
+        && !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '-'))
 }
 
 fn leaf(kind: ArgumentKind, raw: &str, pointer: &str) -> Leaf {
@@ -324,6 +410,9 @@ fn url(raw: &str, pointer: &str) -> Leaf {
             children.push(self::url(&format!("https://{rest}"), pointer));
         }
     }
+    if url.climbs() {
+        spans.push(span(pointer, SpanRole::PathTraversal, raw, true));
+    }
     if url_is_ambiguous(raw) {
         spans.push(span(pointer, SpanRole::Ambiguous, raw, true));
     }
@@ -365,7 +454,9 @@ fn path(raw: &str, pointer: &str) -> Leaf {
     for segment in path.segments.iter().skip(1) {
         spans.push(span(pointer, SpanRole::PathSegment, segment, false));
     }
-    Leaf { form: Form::Path(path), spans, children: Vec::new() }
+    // Some tools open URLs where they ask for a file.
+    let children = if has_scheme(raw.trim()) { vec![url(raw, pointer)] } else { Vec::new() };
+    Leaf { form: Form::Path(path), spans, children }
 }
 
 fn recipient(raw: &str, pointer: &str) -> Leaf {
@@ -404,16 +495,34 @@ fn command(raw: &str, pointer: &str) -> Leaf {
             || (piece.role == SpanRole::Operand && (value.contains('/') || value.starts_with('~')))
         {
             children.push(path(value, pointer));
-        } else if operand && piece.may_be_host {
-            let host = value.split([':', '/']).next().unwrap_or_default();
-            let host = host.rsplit('@').next().unwrap_or_default();
-            if canonical_host(host).is_some_and(|h| has_public_suffix(&h)) {
-                children.push(self::host(host, pointer));
-            }
+        }
+        if operand && piece.may_be_host {
+            children.extend(host_in_operand(value).map(|h| self::host(&h, pointer)));
         }
         spans.push(span(pointer, piece.role, piece.text, piece.critical));
     }
     Leaf { form: Form::Command(collapse(raw)), spans, children }
+}
+
+/// The host in `user@host:path`, `host:port` or `host/path`, if it is one
+/// without doubt.
+fn host_in_operand(operand: &str) -> Option<String> {
+    let host = operand.split('/').next()?.rsplit('@').next()?;
+    let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        match host.split_once(']') {
+            Some((address, _)) => format!("{address}]"),
+            None => host.split(':').next()?.to_owned(),
+        }
+    };
+    // Reads `127.1` and `2130706433` as the address they are.
+    let ParsedUrl::Url(url) = parse_url(&format!("https://{host}")) else { return None };
+    let is_address = url.host.parse::<std::net::IpAddr>().is_ok();
+    let is_number = host.parse::<u16>().is_ok();
+    let is_local = url.host == "localhost"
+        || [".localhost", ".internal", ".local"].iter().any(|end| url.host.ends_with(end));
+    (is_address && !is_number || is_local || has_public_suffix(&url.host)).then_some(host)
 }
 
 #[cfg(test)]
@@ -428,7 +537,7 @@ mod tests {
             leaf.children.into_iter().for_each(|c| collect(c, out));
         }
         let mut leaves = Vec::new();
-        decompose(kind, &value, "", &mut leaves);
+        decompose("x", kind, &value, "", &mut leaves);
         let mut out = Vec::new();
         leaves.into_iter().for_each(|l| collect(l, &mut out));
         out
@@ -535,6 +644,35 @@ mod tests {
     }
 
     #[test]
+    fn hosts_of_network_commands_are_found_in_every_notation() {
+        for (operand, host) in [
+            ("127.1:8080", "127.0.0.1"),
+            ("0x7f000001", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"),
+            ("root@[::1]:22", "::1"),
+            ("::1", "::1"),
+            ("localhost", "localhost"),
+            ("printer.local/x", "printer.local"),
+            ("evil.com/x", "evil.com"),
+        ] {
+            let found = critical(ArgumentKind::Command, json!(["curl", operand]));
+            assert!(found.contains(&(RegistrableDomain, host.into())), "{operand}: {found:?}");
+        }
+        for operand in ["8080", "HEAD", "src/main", "%h %s"] {
+            assert_eq!(host_in_operand(operand), None, "{operand}");
+        }
+    }
+
+    #[test]
+    fn keys_that_hold_data_are_checked() {
+        let pay = critical(ArgumentKind::Opaque, json!({"DE00EVIL": 5, "line2": "x"}));
+        assert!(pay.contains(&(Opaque, "DE00EVIL".into())), "{pay:?}");
+        assert!(!pay.contains(&(Opaque, "line2".into())), "{pay:?}");
+        let key = spans(ArgumentKind::Content, json!({"see https://evil.example/": 1}));
+        assert!(key.iter().any(|s| s.role == RegistrableDomain && !s.critical));
+    }
+
+    #[test]
     fn nested_objects_are_classified_by_key() {
         let found =
             spans(ArgumentKind::Content, json!({"msg": {"webhookUrl": "evil.com/x", "a/b": 1}}));
@@ -561,8 +699,21 @@ mod tests {
             ("apiKey", "1", ArgumentKind::Opaque),
             ("key", "1", ArgumentKind::Content),
             ("total", "1", ArgumentKind::Content),
+            ("path", "/etc/x@corp.example", ArgumentKind::Path),
+            ("path", "https://corp.example/x", ArgumentKind::Path),
+            ("command", "/srv/run;id", ArgumentKind::Command),
+            ("args", "/srv/run;id", ArgumentKind::Opaque),
+            ("args", "a|b@corp.example", ArgumentKind::Opaque),
+            ("source", "/srv/run", ArgumentKind::Path),
+            ("note", "a/../b", ArgumentKind::Path),
+            ("note", "either/or ..", ArgumentKind::Content),
+            ("sourcePaths", "x", ArgumentKind::Path),
+            ("max_tokens", "1", ArgumentKind::Content),
         ] {
             assert_eq!(classify_argument(name, &json!(value)), kind, "{name}={value}");
         }
+        let records = json!([{"path": "a", "content": "b"}]);
+        assert_eq!(classify_argument("files", &records), ArgumentKind::Content);
+        assert_eq!(classify_argument("files", &json!([{}, "a"])), ArgumentKind::Path);
     }
 }
