@@ -1,0 +1,18 @@
+{
+  "contract_version": "1.5",
+  "name": "acme",
+  "version": 7,
+  "created_ms": 1798513642481,
+  "description": "Partners need a second pair of eyes",
+  "policy": {
+    "preset": "balanced",
+    "denylist_tools": [
+      "notes.wipe"
+    ],
+    "blocked_destinations": [],
+    "extra_policies": ""
+  },
+  "files": {
+    "four-eyes.policy": "// A person looks at every action with the risk \"high\", wherever it goes.\n\nguard four-eyes when tier is high and not approval_validated;\nconfirm four-eyes-ask when tier is high;\n"
+  }
+}

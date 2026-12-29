@@ -6,7 +6,7 @@
  * with another major version is refused.
  */
 
-export const CONTRACT_VERSION = "1.6";
+export const CONTRACT_VERSION = "1.7";
 
 /** A message is malformed or of a version this package does not know. */
 export class ContractError extends Error {
@@ -163,7 +163,7 @@ const SpanRole = oneOf(
 const EventKind = oneOf(
   "decision", "input_observed", "approval_consumed", "approval_granted", "approval_denied",
   "capability_revoked", "capability_presented", "agent_spawned", "sandbox_ran", "session_stopped",
-  "role_changed", "control_action", "log_recovered",
+  "role_changed", "control_action", "policy_activated", "log_recovered",
 );
 const SealKind = oneOf("head", "checkpoint");
 const closed = { closed: true };

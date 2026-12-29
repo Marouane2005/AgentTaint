@@ -1,4 +1,5 @@
 use crate::Role;
+use crate::policy_bundle::{Activation, BundleError, PolicyBundleConfig};
 use agent_os_audit_log::{
     KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
 };
@@ -31,6 +32,14 @@ pub enum ConfigError {
     AgentsWithoutCapabilities,
     #[error("{0} is not valid:\n{1}")]
     Policy(PathBuf, String),
+    #[error("the policy bundle is refused: {0}")]
+    Bundle(#[from] BundleError),
+    #[error(
+        "`policy` and `policy_file` are not signed, so they cannot be used with `policy_bundle`"
+    )]
+    UnsignedPolicy,
+    #[error("the policy of this configuration was not loaded")]
+    PolicyNotLoaded,
     #[error("the issuer {0:?} must be an https:// address without query or credentials")]
     Issuer(String),
     #[error(transparent)]
@@ -206,6 +215,13 @@ pub struct Config {
     /// [`Self::load`].
     #[serde(skip)]
     pub policy_source: Option<(PathBuf, String)>,
+    /// Takes the whole policy from a signed bundle instead. Without it, the
+    /// policy is what the two above say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_bundle: Option<PolicyBundleConfig>,
+    /// The bundle that `policy` came from. Set by [`Self::load`].
+    #[serde(skip)]
+    pub bundle: Option<Activation>,
     /// Values and scopes trusted in every session: `*@corp.example`,
     /// `https://api.example/v1/`, `/workspace/`, or an exact value.
     #[serde(default)]
@@ -264,6 +280,11 @@ fn decision_timeout_ms() -> u64 {
     2_000
 }
 
+fn read(path: &Path) -> Result<String, ConfigError> {
+    std::fs::read_to_string(path)
+        .map_err(|source| ConfigError::Io { path: path.to_owned(), source })
+}
+
 /// Policies in Cedar, with those that `text` of the file `path` adds.
 pub(crate) fn with_file(policies: &str, path: &Path, text: &str) -> Result<String, String> {
     let added = match path.extension().is_some_and(|e| e == "policy") {
@@ -317,6 +338,8 @@ impl Config {
             policy: PolicyConfig::default(),
             policy_file: None,
             policy_source: None,
+            policy_bundle: None,
+            bundle: None,
             allowlist: Vec::new(),
             tools: tools.map(|(name, risk)| (name.to_owned(), tool(risk))).into(),
             default_risk: high(),
@@ -338,10 +361,26 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let read = |path: &Path| {
-            std::fs::read_to_string(path)
-                .map_err(|source| ConfigError::Io { path: path.to_owned(), source })
-        };
+        let mut config = Self::load_without_policy(path)?;
+        if let Some(bundle) = &config.policy_bundle {
+            if config.policy_file.is_some() || config.policy != PolicyConfig::default() {
+                return Err(ConfigError::UnsignedPolicy);
+            }
+            let (policy, activation) = bundle.open(&read(&bundle.file)?)?;
+            (config.policy, config.bundle) = (policy, Some(activation));
+        }
+        if let Some(path) = config.policy_file.take() {
+            let policies = with_file(&config.policy.extra_policies, &path, &read(&path)?)
+                .map_err(|e| ConfigError::Policy(path.clone(), e))?;
+            let before = std::mem::replace(&mut config.policy.extra_policies, policies);
+            config.policy_source = Some((path, before));
+        }
+        Ok(config)
+    }
+
+    /// For what decides nothing, and has to work while the policy cannot be
+    /// loaded. A gateway does not open with it.
+    pub fn load_without_policy(path: &Path) -> Result<Self, ConfigError> {
         let mut config: Self = serde_json::from_str(&read(path)?)
             .map_err(|source| ConfigError::Syntax { path: path.to_owned(), source })?;
         if config.version != CONFIG_VERSION {
@@ -357,6 +396,13 @@ impl Config {
             *file = base.join(&*file);
         }
         config.recording = config.recording.take().map(|file| base.join(file));
+        config.policy_file = config.policy_file.take().map(|file| base.join(file));
+        if let Some(bundle) = &mut config.policy_bundle {
+            bundle.file = base.join(&bundle.file);
+            for key in &mut bundle.publisher_public_keys {
+                *key = base.join(&*key);
+            }
+        }
         if let Some(sign_in) = &mut config.sign_in {
             sign_in.settle(base)?;
         }
@@ -402,13 +448,15 @@ impl Config {
             let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
             let client_secret = config.sign_in.iter().filter_map(|s| s.client_secret_file.as_ref());
             let fleet_key = config.fleet.iter().map(|f| &f.public_key);
-            let policy_file = config.policy_file.as_ref().map(|file| base.join(file));
+            let bundle = config.policy_bundle.iter();
+            let bundle = bundle.flat_map(|b| b.publisher_public_keys.iter().chain([&b.file]));
             let more = of_capabilities
                 .chain(issuer_key)
                 .chain(client_secret)
                 .chain(fleet_key)
                 .chain(&config.recording)
-                .chain(&policy_file)
+                .chain(&config.policy_file)
+                .chain(bundle)
                 .map(PathBuf::as_path);
             // Nor may a command replace the sandbox of the next one.
             let sandbox = has_folder.then_some(workspace.sandbox.as_path());
@@ -420,14 +468,14 @@ impl Config {
                 }
             }
         }
-        if let Some(file) = config.policy_file.take() {
-            let path = base.join(file);
-            let policies = with_file(&config.policy.extra_policies, &path, &read(&path)?)
-                .map_err(|e| ConfigError::Policy(path.clone(), e))?;
-            let before = std::mem::replace(&mut config.policy.extra_policies, policies);
-            config.policy_source = Some((path, before));
-        }
         Ok(config)
+    }
+
+    /// Without this, a policy that is still to be loaded would count as none.
+    pub(crate) fn demand_policy(&self) -> Result<(), ConfigError> {
+        let is_loaded =
+            self.policy_file.is_none() && self.policy_bundle.is_some() == self.bundle.is_some();
+        if is_loaded { Ok(()) } else { Err(ConfigError::PolicyNotLoaded) }
     }
 
     /// The sandbox program for commands. `gateway` is the gateway's own.

@@ -12,15 +12,18 @@ use agent_os_gateway::egress::Egress;
 use agent_os_gateway::fleet::{self, Fleet};
 use agent_os_gateway::interceptors::Interceptors;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
+use agent_os_gateway::policy_bundle::{BundleFile, PolicyBundle, install};
 use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
     Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, apply, explain,
     system_clock,
 };
+use agent_os_policy_engine::{PolicyConfig, Preset};
 use clap::{Args, Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::SocketAddr;
@@ -32,8 +35,9 @@ use url::Url;
 
 /// Longer messages end the session instead of being buffered without limit.
 const MAX_MESSAGE_BYTES: u64 = 16 << 20;
-/// A request of the fleet page that is longer does not verify.
-const MAX_REQUEST_BYTES: u64 = 128 << 10;
+/// A request of the fleet page that is longer does not verify. The longest has a
+/// policy bundle in it.
+const MAX_REQUEST_BYTES: u64 = 4 << 20;
 
 type Failure = Box<dyn Error + Send + Sync>;
 
@@ -221,6 +225,12 @@ enum Command {
         #[command(subcommand)]
         action: FleetAction,
     },
+    /// Make and check signed policy bundles, for gateways that take their policy
+    /// from one publisher.
+    PolicyBundle {
+        #[command(subcommand)]
+        action: BundleAction,
+    },
     /// Say what an agent may do: issue, delegate or revoke a capability.
     Capability {
         #[command(subcommand)]
@@ -288,6 +298,82 @@ enum FleetAction {
         #[arg(long, default_value_t = 10)]
         minutes: u64,
     },
+    /// Hand a signed policy bundle to the gateways that can be reached from
+    /// here. Each checks it like `policy-bundle install`. Exits with 1 if any
+    /// did not take it.
+    Push {
+        #[arg(long)]
+        config: PathBuf,
+        /// The page's private key.
+        #[arg(long)]
+        key: PathBuf,
+        /// Recorded on both sides. The gateways have to list this name as an
+        /// admin or reviewer.
+        #[arg(long)]
+        operator: String,
+        /// Only to the gateways of this tenant.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// Only to this gateway.
+        #[arg(long)]
+        gateway: Option<String>,
+        bundle: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum BundleAction {
+    /// Create the publisher's keys, `publisher.key` and `publisher.pub`.
+    Init { dir: PathBuf },
+    /// Print an unsigned bundle. Fails if a gateway could not load it.
+    Create {
+        /// Gateways take only the bundle with the name in their configuration.
+        #[arg(long)]
+        name: String,
+        /// Has to be higher than that of every bundle before.
+        #[arg(long)]
+        version: u64,
+        #[arg(long, default_value = "")]
+        description: String,
+        /// `strict`, `balanced` or `permissive`.
+        #[arg(long, default_value = "balanced", value_parser = preset)]
+        preset: Preset,
+        /// A tool that is never allowed. Can be repeated.
+        #[arg(long = "deny-tool")]
+        denied_tools: Vec<String>,
+        /// A domain or address that is never allowed. Can be repeated.
+        #[arg(long = "block-destination")]
+        blocked_destinations: Vec<String>,
+        /// The oldest contract version of the gateways it is for.
+        #[arg(long, default_value_t = ContractVersion::CURRENT)]
+        contract_version: ContractVersion,
+        /// Rules: `.policy` files in the policy language, any other in Cedar.
+        files: Vec<PathBuf>,
+    },
+    /// Print the bundle with a signature.
+    Sign {
+        /// The publisher's private key.
+        #[arg(long)]
+        key: PathBuf,
+        bundle: PathBuf,
+    },
+    /// Check a bundle as a gateway does, except for its name and whether a newer
+    /// one is active. Exits with 1 if it would be refused.
+    Verify {
+        /// Of a publisher that is trusted. Can be repeated.
+        #[arg(long = "public-key", required = true)]
+        public_keys: Vec<PathBuf>,
+        bundle: PathBuf,
+    },
+    /// Print what is in a bundle, whoever made it. Does not check the signature.
+    Inspect { bundle: PathBuf },
+    /// Check a bundle and put it where the gateway loads it from its next start
+    /// on. If it is refused, the one before stays.
+    Install {
+        #[arg(long)]
+        config: PathBuf,
+        bundle: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -353,6 +439,10 @@ struct Grant {
 
 fn operation(name: &str) -> Result<OperationKind, String> {
     serde_json::from_value(name.into()).map_err(|_| "unknown operation".to_owned())
+}
+
+fn preset(name: &str) -> Result<Preset, String> {
+    serde_json::from_value(name.into()).map_err(|_| "unknown preset".to_owned())
 }
 
 /// Other ways to act that count as part of the same session.
@@ -494,6 +584,10 @@ fn run() -> ExitCode {
             approver_for(&config, &key, &log_public_key, &approver)
                 .and_then(|approver| export(&approver, &folder))
         }
+        Command::Fleet {
+            action: FleetAction::Push { config, key, operator, tenant, gateway, bundle },
+        } => push(&config, &key, &operator, (tenant.as_deref(), gateway.as_deref()), &bundle),
+        Command::PolicyBundle { action } => policy_bundle(action),
         Command::Capability { action } => capability(action),
         Command::Verify { log, public_key } => verify(&log, &public_key),
     };
@@ -522,8 +616,12 @@ fn random_id() -> Result<String, Failure> {
     Ok(hex::encode(bytes))
 }
 
+fn read_text(path: &Path) -> Result<String, Failure> {
+    Ok(std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)
+}
+
 fn read_chain(path: &Path) -> Result<Chain, Failure> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = read_text(path)?;
     Ok(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?)
 }
 
@@ -569,6 +667,84 @@ fn capability(action: CapabilityAction) -> Result<ExitCode, Failure> {
         }
     };
     println!("{}", serde_json::to_string(&chain)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn policy_bundle(action: BundleAction) -> Result<ExitCode, Failure> {
+    let read = |path: &Path| -> Result<BundleFile, Failure> {
+        let file = BundleFile::parse(&read_text(path)?);
+        Ok(file.map_err(|e| format!("{}: {e}", path.display()))?)
+    };
+    let shown = match action {
+        BundleAction::Init { dir } => {
+            std::fs::create_dir_all(&dir)?;
+            generate_key_pair(&dir, "publisher")?;
+            println!("Keep publisher.key away from the gateways. They need publisher.pub.");
+            return Ok(ExitCode::SUCCESS);
+        }
+        BundleAction::Create {
+            name,
+            version,
+            description,
+            preset,
+            denied_tools,
+            blocked_destinations,
+            contract_version,
+            files,
+        } => {
+            let mut rules = BTreeMap::new();
+            for path in files {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if rules.insert(name.clone(), read_text(&path)?).is_some() {
+                    return Err(format!("there are two files called {name}").into());
+                }
+            }
+            // Not as a `Value`, which would change the bytes that the hash is over.
+            serde_json::to_string_pretty(&BundleFile::new(&PolicyBundle {
+                contract_version,
+                name,
+                version,
+                created_ms: system_clock(),
+                description,
+                policy: PolicyConfig {
+                    preset,
+                    denylist_tools: denied_tools,
+                    blocked_destinations,
+                    extra_policies: String::new(),
+                },
+                files: rules,
+            })?)?
+        }
+        BundleAction::Sign { key, bundle } => {
+            serde_json::to_string_pretty(&read(&bundle)?.sign(&read_signing_key(&key)?)?)?
+        }
+        BundleAction::Verify { public_keys, bundle } => {
+            let keys = public_keys.iter().map(|path| read_verifying_key(path));
+            let keys = keys.collect::<Result<Vec<_>, _>>()?;
+            match BundleFile::parse(&read_text(&bundle)?).and_then(|file| file.verify(&keys)) {
+                Ok((_, found)) => serde_json::to_string_pretty(&found)?,
+                Err(error) => {
+                    eprintln!("NOT VALID: {error}");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        BundleAction::Inspect { bundle } => {
+            let file = read(&bundle)?;
+            eprintln!("The signature was not checked.");
+            let (digest, problem) = match file.contents() {
+                Ok((_, found)) => (Some(found.policy_digest), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let shown = json!({ "file": file, "policy_digest": digest, "problem": problem });
+            serde_json::to_string_pretty(&shown)?
+        }
+        BundleAction::Install { config, bundle } => {
+            let config = Config::load_without_policy(&config)?;
+            serde_json::to_string_pretty(&install(&config, &read_text(&bundle)?)?)?
+        }
+    };
+    println!("{shown}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -823,14 +999,14 @@ fn approver_for(
     name: &str,
 ) -> Result<Approver, Failure> {
     let log_key = read_verifying_key(log_public_key)?;
-    Ok(Approver::new(&Config::load(config)?, read_signing_key(key)?, log_key, name))
+    Ok(Approver::new(&Config::load_without_policy(config)?, read_signing_key(key)?, log_key, name))
 }
 
 fn stop(config: &Path, session: &str, key: &Path, name: &str) -> Result<ExitCode, Failure> {
     let key = read_signing_key(key)?;
     let log_key = key.verifying_key();
     // Only the approver's own log is used here.
-    Approver::new(&Config::load(config)?, key, log_key, name).stop(session)?;
+    Approver::new(&Config::load_without_policy(config)?, key, log_key, name).stop(session)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -921,8 +1097,26 @@ fn apply_for_fleet(
 ) -> Result<ExitCode, Failure> {
     let mut request = String::new();
     io::stdin().lock().take(MAX_REQUEST_BYTES).read_line(&mut request)?;
-    respond(&apply(&Config::load(config)?, approver, valid_for, &request)?)?;
+    // A bundle has to get in while there is none, or a bad one.
+    let config = Config::load_without_policy(config)?;
+    respond(&apply(&config, approver, valid_for, &request)?)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn push(
+    config: &Path,
+    key: &Path,
+    operator: &str,
+    to: (Option<&str>, Option<&str>),
+    bundle: &Path,
+) -> Result<ExitCode, Failure> {
+    let results = fleet::push(config, read_signing_key(key)?, operator, to, &read_text(bundle)?)?;
+    let mut all_took_it = true;
+    for (gateway, result) in results {
+        all_took_it &= result.is_ok();
+        println!("{gateway}: {}", result.err().unwrap_or_else(|| "installed".to_owned()));
+    }
+    Ok(if all_took_it { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn verify(log: &Path, public_key: &Path) -> Result<ExitCode, Failure> {

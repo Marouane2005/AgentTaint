@@ -2,11 +2,10 @@
 //! provider, and that whatever they do there is recorded first. The dashboard
 //! and the fleet page share it.
 
-use crate::Approver;
 use crate::oidc::{Flow, Provider, Reason};
 use crate::roles::{PROVIDER, People, Person, Right, Role, RoleChange};
-use crate::system_clock;
 use crate::wire::{Headers, Reply};
+use crate::{Approver, ResolveError, system_clock};
 use agent_os_contracts::{EventKind, sha256_hex};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -149,6 +148,18 @@ pub(crate) fn protected(reply: Reply) -> Reply {
 
 /// Reads who has a role now.
 type Roles<'a> = &'a dyn Fn() -> Result<People, Reply>;
+
+/// Records in the log of `operator` what somebody does.
+pub(crate) fn note_deed(
+    operator: &Approver,
+    name: Option<&str>,
+    role: Option<Role>,
+    action: &str,
+    detail: &Value,
+) -> Result<(), ResolveError> {
+    let payload = json!({ "person": name, "role": role, "action": action, "detail": detail });
+    operator.note(EventKind::ControlAction, &payload)
+}
 
 impl Access {
     /// Returns it with the URL that lets the operator in, or that only opens
@@ -428,9 +439,7 @@ impl Access {
         action: &str,
         detail: &Value,
     ) -> Result<(), Reply> {
-        let payload = json!({ "person": name, "role": role, "action": action, "detail": detail });
-        let noted = self.operator.note(EventKind::ControlAction, &payload);
-        noted.map_err(|e| failure(500, e))
+        note_deed(&self.operator, name, role, action, detail).map_err(|e| failure(500, e))
     }
 
     fn record_role(&self, change: &RoleChange) -> Result<(), Reply> {

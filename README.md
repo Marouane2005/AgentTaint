@@ -219,6 +219,49 @@ agenttaint-policy check demo/team.policy    # then set "policy_file": "team.poli
 
 [`policies/`](policies) has ready-made ones to start from. The compiler refuses a rule that would let untrusted input through without saying so. [Its README](crates/policy-dsl/README.md) has the whole language, the language server for editors and the tool that converts Cedar policies.
 
+### Signed policy bundles
+
+For many gateways with one policy. A publisher signs it, and the gateways load nothing else:
+
+```sh
+agenttaint-gateway policy-bundle init publisher          # publisher.key and publisher.pub
+agenttaint-gateway policy-bundle create --name acme --version 1 --preset strict \
+  --deny-tool shell.execute policies/four-eyes.policy > draft.json
+agenttaint-gateway policy-bundle sign --key publisher/publisher.key draft.json > acme-1.json
+agenttaint-gateway policy-bundle verify --public-key publisher/publisher.pub acme-1.json
+agenttaint-gateway policy-bundle inspect acme-1.json     # what is in it, whoever made it
+```
+
+On each gateway, in `agenttaint.json`, with a copy of `publisher.pub`:
+
+```json
+"policy_bundle": {
+  "file": "policy.bundle",
+  "name": "acme",
+  "publisher_public_keys": ["publisher.pub"]
+}
+```
+
+`agenttaint-gateway policy-bundle install --config agenttaint.json acme-1.json` checks a bundle and puts it in that place. You can also copy the file there yourself: the gateway checks it at every start.
+
+A bundle is a JSON file with the preset, denied tools, blocked destinations and rules in the policy language or Cedar, a name, a version, the contract version it was written for, and the SHA-256 of all that, which is what the signature covers. Reformatting the file breaks it.
+
+- **Refused** are bundles that are unsigned, changed, cut short, signed by anybody else, called something else, or written for a newer or unknown contract version, and those whose rules do not compile. So is a version older than the active one, and other content under the same version.
+- **After a refusal**, `install` leaves the bundle that was there. A gateway that finds a bad bundle, or none, does not start. It never falls back to another policy.
+- **The log** has a `policy_activated` event with the bundle's name, version, hash and publisher whenever a gateway starts with another bundle. Its `policy_digest` is the one in every decision made under it.
+- **Going back** to an older version takes `"allow_rollback_to": 3` in `policy_bundle`, with exactly that version. Remove it afterwards.
+- `policy` and `policy_file` are not signed, so they cannot be set as well. Without `policy_bundle`, both work as ever, without a signature.
+
+Running gateways keep their policy until they are started again. Which version is active is read from the audit log, so a gateway with a new log takes any version first. A bundle does not expire: a gateway that never gets the next one does not know. `allowlist`, `tools` and the rest of the configuration are not part of it.
+
+Gateways that take requests from a [fleet page](#answer-and-stop-from-the-fleet-page) can get it from there:
+
+```sh
+agenttaint-gateway fleet push --config fleet/fleet.json --key fleet/fleet.key --operator dana acme-2.json
+```
+
+This goes to every gateway in `fleet.json`, or to those that `--tenant` and `--gateway` name, and prints what each made of it. The gateway has to list `dana` as an admin or reviewer, and the user who runs `fleet apply` there needs to write to the folder of the bundle. The request is recorded on both sides. The fleet's key cannot sign a policy: each gateway checks the publisher's signature itself.
+
 ### Dashboard
 
 ```sh
@@ -400,7 +443,7 @@ On the fleet's machine, in `fleet.json`, for each gateway that can be reached. I
 - Held actions show here once they were collected, so collect often. `--every 5` is fine. **Waiting** lists all of them, whatever time is chosen.
 - An approver's log begins with their first answer. Until then the collector cannot fetch it and the gateway shows as "Nothing collected yet", but its held actions can be answered.
 
-**What this trusts.** The gateway believes the page about who somebody is. Whoever takes over the fleet's machine, or has `fleet.key` and the SSH key, can approve held actions and stop sessions in the name of everybody in `people`, until you remove `fleet` from `agenttaint.json` or the line from `authorized_keys`. They cannot release what is blocked, act on gateways that did not agree, or sign anything as the approver themselves. An admin on the page can also give a listed name to somebody else. List few people, and leave out gateways where this is too much.
+**What this trusts.** The gateway believes the page about who somebody is. Whoever takes over the fleet's machine, or has `fleet.key` and the SSH key, can approve held actions and stop sessions in the name of everybody in `people`, until you remove `fleet` from `agenttaint.json` or the line from `authorized_keys`. They cannot release what is blocked, act on gateways that did not agree, or sign anything as the approver themselves. With `policy_bundle`, they can also hand over a newer bundle that the publisher signed, but not one of their own. An admin on the page can also give a listed name to somebody else. List few people, and leave out gateways where this is too much.
 
 ### Export for an audit or a SIEM
 
@@ -435,6 +478,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 |---|---|
 | `policy.preset` | `strict`, `balanced` (default) or `permissive`. |
 | `policy_file` | Extra policies, in [the language for them](crates/policy-dsl) if the file ends in `.policy`, and in Cedar otherwise. They cannot lift the rule on critical parts. |
+| `policy_bundle` | Takes the policy from a [signed bundle](#signed-policy-bundles) and nowhere else: `file`, `name`, `publisher_public_keys` and `allow_rollback_to`. |
 | `allowlist` | Trusted in every session: `*@corp.example`, `https://api.example/v1/`, `/workspace/` or an exact value. |
 | `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. Tools, HTTP methods and GraphQL fields; domains and recipients. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
@@ -443,7 +487,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
 | `sign_in` | Lets people [sign in to the dashboard](#sign-in-with-an-identity-provider) at an OpenID Connect provider. |
-| `fleet` | Lets people [answer and stop from a fleet page](#answer-and-stop-from-the-fleet-page). Off if left out. |
+| `fleet` | Lets people [answer and stop from a fleet page](#answer-and-stop-from-the-fleet-page), and hand over policy bundles. Off if left out. |
 | `default_risk` | For tools not listed. `high` by default. |
 | `egress_allow_internal` | Internal addresses the egress proxy may connect to, as `host:port`. They must be trusted as well. |
 

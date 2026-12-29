@@ -15,7 +15,7 @@ import (
 )
 
 // ContractVersion is the version of the contracts below.
-const ContractVersion Version = "1.6"
+const ContractVersion Version = "1.7"
 
 // ErrContract says that a message is malformed or of a version this package
 // does not know.
@@ -124,7 +124,7 @@ var allowed = map[reflect.Type][]string{
 		"decision", "input_observed", "approval_consumed", "approval_granted",
 		"approval_denied", "capability_revoked", "capability_presented", "agent_spawned",
 		"sandbox_ran", "session_stopped", "role_changed", "control_action",
-		"log_recovered",
+		"policy_activated", "log_recovered",
 	},
 	reflect.TypeFor[SealKind](): {"head", "checkpoint"},
 }

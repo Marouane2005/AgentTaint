@@ -24,6 +24,7 @@ mod oidc;
 #[cfg(fuzzing)]
 pub mod oidc;
 mod policies;
+pub mod policy_bundle;
 pub mod replay;
 mod roles;
 #[cfg(not(fuzzing))]
@@ -171,6 +172,8 @@ struct Memory {
     rights: Option<Rights>,
     swarms: Option<Swarms>,
     observed: HashMap<String, Vec<SpanId>>,
+    /// What the log says about policy bundles, oldest first.
+    activations: Vec<String>,
 }
 
 impl Memory {
@@ -188,7 +191,8 @@ impl Memory {
             });
         let swarms = config.agents.as_ref().map(Swarms::new).transpose()?;
         let approvals = ApprovalLedger::new(approver);
-        Ok(Self { approvals, rights, swarms, observed: HashMap::new() })
+        let (observed, activations) = (HashMap::new(), Vec::new());
+        Ok(Self { approvals, rights, swarms, observed, activations })
     }
 
     /// Replays one verified audit record.
@@ -199,6 +203,9 @@ impl Memory {
         }
         if let Some(swarms) = &mut self.swarms {
             swarms.restore(record);
+        }
+        if record.event.kind == EventKind::PolicyActivated {
+            self.activations.push(record.payload.get().to_owned());
         }
         if record.event.kind == EventKind::InputObserved {
             let payload: Option<Value> = serde_json::from_str(record.payload.get()).ok();
@@ -222,18 +229,21 @@ impl Gateway {
     }
 
     /// Builds a gateway from configuration. Fails if the policy does not load
-    /// or the existing audit log does not verify.
+    /// or is older than the one before, or the existing audit log does not
+    /// verify.
     pub fn open(config: &Config) -> Result<Self, StartError> {
+        config.demand_policy()?;
         let policy = Box::new(CedarPolicyEngine::new(config.policy.clone())?);
         let taint = Box::new(taint_engine(config)?);
         let approver = config.approver_key()?;
         let issuer = config.capabilities.as_ref().map(CapabilityConfig::issuer_key).transpose()?;
         let mut memory = Memory::new(config, approver, issuer)?;
         let (key, now) = (config.log_key()?, system_clock());
-        let audit =
+        let mut audit =
             AuditLog::open(&config.audit_log, key, config.checkpoint_every, now, |record| {
                 memory.restore(record);
             })?;
+        policy_bundle::activate(config, &memory.activations, &mut audit, now)?;
         let mut world = World::Live;
         if let Some(path) = &config.recording {
             let mut recorder = Recorder::open(path)?;

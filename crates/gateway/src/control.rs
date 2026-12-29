@@ -1,14 +1,16 @@
-//! Answers and stops that the fleet page passes on to a gateway.
+//! Answers, stops and policy bundles that the fleet page passes on to a gateway.
 //!
 //! The page has no approver's key. It signs what somebody asks for with its
 //! own, and a command of the operator's, usually `ssh`, takes that to the
 //! gateway's machine. There [`apply`] checks it against what the gateway's
 //! configuration lets this page and this person do, and only then answers or
-//! stops, with the approver's key, which never leaves. The page takes nothing
-//! but an answer signed with that key for a success.
+//! stops, with the approver's key, which never leaves. A policy bundle also has
+//! to be signed by a publisher that the gateway knows, which the page is not. The
+//! page takes nothing but an answer signed with the approver's key for a success.
 
 use crate::config::FleetAccess;
-use crate::{Approver, Config, Resolution, ResolveError, Right, Role, system_clock};
+use crate::policy_bundle::{BundleFile, install};
+use crate::{Approver, Config, ConfigError, Resolution, ResolveError, Right, Role, system_clock};
 use agent_os_audit_log::{VerifyingKey, open_statement, read_verifying_key};
 use agent_os_contracts::{ContractVersion, EventKind};
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,8 @@ const ANSWER: &str = "agent-os/fleet-answer/v1\n";
 const MAX_AHEAD_MS: u64 = 120_000;
 const MAX_WAIT_SECONDS: u64 = 60;
 const MAX_ANSWER: u64 = 16 << 10;
+/// In characters.
+const MAX_REASON: usize = 1000;
 
 /// How the fleet page reaches a gateway, in `fleet.json`. Without it, the page
 /// only looks.
@@ -45,6 +49,8 @@ fn twenty() -> u64 {
     20
 }
 
+type Failure = Box<dyn Error + Send + Sync>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Choice {
@@ -55,8 +61,19 @@ pub(crate) enum Choice {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Deed {
-    Answer { answer: Choice, decision_id: String, action_digest: String, session: String },
-    Stop { session: String },
+    Answer {
+        answer: Choice,
+        decision_id: String,
+        action_digest: String,
+        session: String,
+    },
+    Stop {
+        session: String,
+    },
+    /// The text of a policy bundle.
+    InstallPolicy {
+        bundle: String,
+    },
 }
 
 impl Deed {
@@ -65,6 +82,7 @@ impl Deed {
             Self::Answer { answer: Choice::Approve, .. } => "approve",
             Self::Answer { answer: Choice::Deny, .. } => "deny",
             Self::Stop { .. } => "stop",
+            Self::InstallPolicy { .. } => "install_policy",
         }
     }
 
@@ -72,6 +90,7 @@ impl Deed {
         match self {
             Self::Answer { .. } => Right::Answer,
             Self::Stop { .. } => Right::Stop,
+            Self::InstallPolicy { .. } => Right::EditPolicy,
         }
     }
 }
@@ -95,6 +114,10 @@ pub(crate) struct Request {
 impl Request {
     /// For the logs on both sides, with what came of it.
     pub fn detail(&self, outcome: &[(&str, &str)]) -> Value {
+        let bundle = match &self.deed {
+            Deed::InstallPolicy { bundle } => BundleFile::parse(bundle).ok(),
+            _ => None,
+        };
         let mut detail = vec![
             ("request", self.id.as_str()),
             ("tenant", &self.tenant),
@@ -108,6 +131,9 @@ impl Request {
                 ("session", session),
             ]),
             Deed::Stop { session } => detail.push(("session", session)),
+            Deed::InstallPolicy { .. } => {
+                detail.push(("bundle", bundle.as_ref().map_or("unreadable", BundleFile::sha256)));
+            }
         }
         detail.extend(outcome);
         detail.into_iter().map(|(name, value)| (name.to_owned(), json!(value))).collect()
@@ -159,22 +185,23 @@ pub fn apply(
     approver: &Approver,
     valid_for: Duration,
     text: &str,
-) -> Result<String, Box<dyn Error + Send + Sync>> {
+) -> Result<String, Failure> {
     let access = config.fleet.as_ref().ok_or("the configuration has no `fleet`")?;
     let key = read_verifying_key(&access.public_key)?;
     let request: Request = open_statement(REQUEST, text.trim(), &key)
         .ok_or("the request is malformed, or not signed by the fleet page")?;
-    let outcome = carry_out(access, approver, valid_for, &request)?;
+    let outcome = carry_out(config, access, approver, valid_for, &request)?;
     let contract_version = ContractVersion::CURRENT;
     Ok(approver.sign(ANSWER, &Answer { contract_version, request: request.id, outcome })?)
 }
 
 fn carry_out(
+    config: &Config,
     access: &FleetAccess,
     approver: &Approver,
     valid_for: Duration,
     request: &Request,
-) -> Result<Outcome, ResolveError> {
+) -> Result<Outcome, Failure> {
     let record = |reason: Option<&str>| {
         let (action, outcome) = match reason {
             Some(reason) => ("refused".to_owned(), vec![("reason", reason)]),
@@ -203,6 +230,16 @@ fn carry_out(
             approver.stop(session)?;
             return Ok(Outcome::Done { minutes: None });
         }
+        Deed::InstallPolicy { bundle } => {
+            return match install(config, bundle) {
+                Ok(_) => Ok(Outcome::Done { minutes: None }),
+                // A compiler can say more than fits into an answer.
+                Err(ConfigError::Bundle(why)) => {
+                    refused(&why.to_string().chars().take(MAX_REASON).collect::<String>())
+                }
+                Err(error) => Err(error.into()),
+            };
+        }
         Deed::Answer { answer, decision_id, action_digest, session } => {
             (answer, decision_id, action_digest, session)
         }
@@ -222,7 +259,7 @@ fn carry_out(
         Ok(_) => Ok(Outcome::Done { minutes }),
         Err(ResolveError::NotHeld) => refused("not-held"),
         Err(ResolveError::AlreadyResolved) => refused("already-answered"),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 

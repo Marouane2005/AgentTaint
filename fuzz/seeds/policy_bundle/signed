@@ -1,0 +1,23 @@
+{
+  "bundle": {
+  "contract_version": "1.5",
+  "name": "acme",
+  "version": 7,
+  "created_ms": 1798513642481,
+  "description": "Partners need a second pair of eyes",
+  "policy": {
+    "preset": "balanced",
+    "denylist_tools": [
+      "notes.wipe"
+    ],
+    "blocked_destinations": [],
+    "extra_policies": ""
+  },
+  "files": {
+    "four-eyes.policy": "// A person looks at every action with the risk \"high\", wherever it goes.\n\nguard four-eyes when tier is high and not approval_validated;\nconfirm four-eyes-ask when tier is high;\n"
+  }
+},
+  "sha256": "33983aaf7091810add207595d4e35da027ed093c54c73ad392d08a05bd3fb3f5",
+  "publisher": "4fcb6dd489d41d5b1b53d90beb5193eb542b8c742f8c107527dd629f464cae0e",
+  "signature": "IjMzOTgzYWFmNzA5MTgxMGFkZDIwNzU5NWQ0ZTM1ZGEwMjdlZDA5M2M1NGM3M2FkMzkyZDA4YTA1YmQzZmIzZjUi.7Cdwwoh8XO9Bz-ieez9jyfmWB8aepD53GSykpuD3Mb_B62CGZnvAbXvDCHvET-QBIHkAdNANq7gbU-2EJ_EGBA"
+}

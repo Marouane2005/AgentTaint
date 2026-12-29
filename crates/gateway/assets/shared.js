@@ -226,6 +226,12 @@ function describe(event) {
       inside: [facts({ Name: payload.name, Role: payload.role ?? "none", By: payload.person, Event: event.sequence })],
     };
   }
+  if (kind === "policy_activated") {
+    return {
+      type: "read", word: "Policy", name: payload.name, gist: `version ${payload.version}`, reason: "signed bundle",
+      inside: [facts({ Name: payload.name, Version: payload.version, "SHA-256": payload.sha256, Publisher: payload.publisher, "Policy digest": payload.policy_digest, Contract: payload.contract_version, Event: event.sequence })],
+    };
+  }
   if (kind === "control_action") {
     const { right, reason, asked } = payload.detail;
     const isRefused = payload.action === "refused" || Boolean(reason);

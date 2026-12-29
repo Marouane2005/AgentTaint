@@ -12,11 +12,13 @@
 //! them.
 
 use crate::access::{
-    Access, ICON, STYLE, Visit, demand_origin, failure, json_reply, parse, protected, secret,
+    Access, ICON, STYLE, Visit, demand_origin, failure, json_reply, note_deed, parse, protected,
+    secret,
 };
 use crate::collected::{Gateway, Place, Query, Source, Tally, search};
 use crate::control::{Choice, ControlConfig, Deed, Line, NoAnswer, Outcome, Request};
 use crate::oidc::Provider;
+use crate::policy_bundle::BundleFile;
 use crate::replay::Replay;
 use crate::roles::{People, Person, Right, Role};
 use crate::wire::{self, Reply, allow_body, finish, read_request};
@@ -114,6 +116,79 @@ pub fn init(dir: &Path) -> Result<(), Failure> {
     };
     let mut file = std::fs::File::create_new(dir.join("fleet.json"))?;
     Ok(writeln!(file, "{}", serde_json::to_string_pretty(&config)?)?)
+}
+
+/// The configuration, and the gateways it lists.
+fn read_config(path: &Path) -> Result<(FleetConfig, Vec<Arc<Gateway>>), Failure> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let config: FleetConfig =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let base = path.parent().unwrap_or(Path::new("."));
+    let store = base.join(&config.store);
+    let mut logs = HashSet::new();
+    let mut source = |name: &str, key: &Path| -> Result<Source, Failure> {
+        // It is the name of a folder.
+        if !is_id(name) {
+            return Err(format!("{name:?} is no name: only letters, digits, - and _").into());
+        }
+        // Otherwise one tenant could see what belongs to another.
+        if !logs.insert(name.to_owned()) {
+            return Err(format!("the log {name} is listed twice").into());
+        }
+        Ok(Source::new(&store, name, read_verifying_key(&base.join(key))?))
+    };
+    let mut gateways = Vec::new();
+    for (tenant, listed) in &config.tenants {
+        if !is_id(tenant) {
+            return Err(format!("{tenant:?} is no name: only letters, digits, - and _").into());
+        }
+        for (name, about) in listed {
+            let approver = about.approver.as_ref();
+            let approver = approver.map(|a| source(&a.log, &a.public_key)).transpose()?;
+            let control = about.control.clone().map(|control| {
+                let approver = approver.as_ref().ok_or("`control` needs `approver`")?;
+                Line::new(control, approver.key())
+            });
+            gateways.push(Arc::new(Gateway {
+                tenant: tenant.clone(),
+                log: source(name, &about.public_key)?,
+                approver,
+                recording: about.recording.as_ref().map(|file| base.join(file)),
+                control: control.transpose().map_err(|e| format!("{name}: {e}"))?,
+            }));
+        }
+    }
+    Ok((config, gateways))
+}
+
+/// A gateway, as `tenant/name`, and why it did not take a bundle if it did not.
+pub type Delivery = (String, Result<(), String>);
+
+/// Hands a policy bundle to every gateway of `tenant` with the name `gateway`,
+/// or to all if neither is given, and says what came of it. Each gateway checks
+/// the bundle itself, against the publishers that its own configuration names.
+pub fn push(
+    path: &Path,
+    key: SigningKey,
+    operator: &str,
+    (tenant, gateway): (Option<&str>, Option<&str>),
+    bundle: &str,
+) -> Result<Vec<Delivery>, Failure> {
+    let (_, gateways) = read_config(path)?;
+    BundleFile::parse(bundle)?;
+    let operator = Approver::recording(key, operator, path.parent().unwrap_or(Path::new(".")));
+    let wanted = |g: &&Arc<Gateway>| g.is_called(tenant, gateway);
+    let results = gateways.iter().filter(wanted).map(|gateway| {
+        let deed = Deed::InstallPolicy { bundle: bundle.to_owned() };
+        let result = deliver(&operator, operator.name(), Role::Admin, gateway, deed);
+        let name = format!("{}/{}", gateway.tenant, gateway.name());
+        (name, result.map(|_| ()).map_err(|(_, why)| why))
+    });
+    let results: Vec<_> = results.collect();
+    if results.is_empty() {
+        return Err("there is no such gateway".into());
+    }
+    Ok(results)
 }
 
 /// What the page's own log says about who may look.
@@ -218,44 +293,8 @@ impl Fleet {
         key: SigningKey,
         operator: &str,
     ) -> Result<(Self, String), Failure> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut config: FleetConfig =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let base = path.parent().unwrap_or(Path::new("."));
-        let store = base.join(&config.store);
-        let mut logs = HashSet::new();
-        let mut source = |name: &str, key: &Path| -> Result<Source, Failure> {
-            // It is the name of a folder.
-            if !is_id(name) {
-                return Err(format!("{name:?} is no name: only letters, digits, - and _").into());
-            }
-            // Otherwise one tenant could see what belongs to another.
-            if !logs.insert(name.to_owned()) {
-                return Err(format!("the log {name} is listed twice").into());
-            }
-            Ok(Source::new(&store, name, read_verifying_key(&base.join(key))?))
-        };
-        let mut gateways = Vec::new();
-        for (tenant, listed) in &config.tenants {
-            if !is_id(tenant) {
-                return Err(format!("{tenant:?} is no name: only letters, digits, - and _").into());
-            }
-            for (name, about) in listed {
-                let approver = about.approver.as_ref();
-                let approver = approver.map(|a| source(&a.log, &a.public_key)).transpose()?;
-                let control = about.control.clone().map(|control| {
-                    let approver = approver.as_ref().ok_or("`control` needs `approver`")?;
-                    Line::new(control, approver.key())
-                });
-                gateways.push(Arc::new(Gateway {
-                    tenant: tenant.clone(),
-                    log: source(name, &about.public_key)?,
-                    approver,
-                    recording: about.recording.as_ref().map(|file| base.join(file)),
-                    control: control.transpose().map_err(|e| format!("{name}: {e}"))?,
-                }));
-            }
-        }
+        let (mut config, gateways) = read_config(path)?;
         let mut named = config.group_tenants.values().flatten();
         if let Some(tenant) = named.find(|tenant| !config.tenants.contains_key(*tenant)) {
             return Err(format!("group_tenants has {tenant:?}, which is no tenant").into());
@@ -430,9 +469,7 @@ impl Fleet {
         tenant: Option<&str>,
         gateway: Option<&str>,
     ) -> Result<Vec<&Gateway>, Reply> {
-        let wanted = |g: &&Gateway| {
-            tenant.is_none_or(|t| g.tenant == t) && gateway.is_none_or(|name| g.name() == name)
-        };
+        let wanted = |g: &&Gateway| g.is_called(tenant, gateway);
         let found: Vec<_> = self.visible(person).filter(wanted).collect();
         if found.is_empty() && (tenant.is_some() || gateway.is_some()) {
             return Err(self.refuse(person, tenant, gateway));
@@ -562,55 +599,11 @@ impl Fleet {
         Ok(reply)
     }
 
-    /// Records what somebody asks of a gateway, sends it there, and records what
-    /// came of it. Only what the gateway says it did is a success.
+    /// [`deliver`] for somebody on the page.
     fn pass_on(&self, person: &Person, gateway: &Gateway, deed: Deed) -> Result<Reply, Reply> {
-        let Some(line) = &gateway.control else {
-            return Err(failure(409, "this gateway can only be looked at from here"));
-        };
-        let _one = match line.busy.try_lock() {
-            Err(TryLockError::WouldBlock) => {
-                return Err(failure(503, "another request to it is under way; try again"));
-            }
-            // It holds nothing that a panic could have left half done.
-            Err(TryLockError::Poisoned(lock)) => lock.into_inner(),
-            Ok(lock) => lock,
-        };
-        let request = Request {
-            contract_version: ContractVersion::CURRENT,
-            id: secret().map_err(|e| failure(500, e))?,
-            tenant: gateway.tenant.clone(),
-            gateway: gateway.name().to_owned(),
-            person: person.approver.name().to_owned(),
-            role: person.role,
-            deed,
-            expires_at_ms: line.expiry(),
-        };
-        self.access.note(person, request.deed.name(), &request.detail(&[]))?;
-        let (outcome, reason, reply) = match line.send(&request, &self.operator) {
-            Ok(Outcome::Done { minutes }) => {
-                ("done", None, Ok(json_reply(200, &json!({ "minutes": minutes }))))
-            }
-            Ok(Outcome::Refused { reason }) => {
-                let text = format!("the gateway refused: {}", reason.replace('-', " "));
-                ("refused", Some(reason), Err(failure(409, text)))
-            }
-            Err(NoAnswer::NotSent(why)) => {
-                let text = "the gateway cannot be reached, and nothing was done";
-                ("not_sent", Some(why), Err(failure(502, text)))
-            }
-            Err(NoAnswer::Unconfirmed(why)) => {
-                let text = format!("{why}. It may have been done all the same; see its own log");
-                ("unknown", Some(why.to_owned()), Err(failure(502, text)))
-            }
-        };
-        let mut came = vec![("outcome", outcome)];
-        came.extend(reason.as_deref().map(|reason| ("reason", reason)));
-        let detail = request.detail(&came);
-        self.access.note(person, "control_outcome", &detail).map_err(|_| {
-            failure(500, format!("the outcome is \"{outcome}\", but could not be recorded"))
-        })?;
-        reply
+        deliver(&self.operator, person.approver.name(), person.role, gateway, deed)
+            .map(|minutes| json_reply(200, &json!({ "minutes": minutes })))
+            .map_err(|(code, why)| failure(code, why))
     }
 
     /// Those who see nothing that the person does not see.
@@ -655,6 +648,64 @@ impl Fleet {
         let tenants = new.role.map(|_| new.tenants.clone()).unwrap_or_default();
         self.access.change_role(person, &roles, &new.name, new.role, tenants)
     }
+}
+
+/// Records what somebody asks of a gateway, sends it there, and records what
+/// came of it. Only what the gateway says it did is a success. An error has a
+/// status and says why.
+fn deliver(
+    operator: &Approver,
+    person: &str,
+    role: Role,
+    gateway: &Gateway,
+    deed: Deed,
+) -> Result<Option<u64>, (u16, String)> {
+    let Some(line) = &gateway.control else {
+        return Err((409, "this gateway can only be looked at from here".into()));
+    };
+    let _one = match line.busy.try_lock() {
+        Err(TryLockError::WouldBlock) => {
+            return Err((503, "another request to it is under way; try again".into()));
+        }
+        // It holds nothing that a panic could have left half done.
+        Err(TryLockError::Poisoned(lock)) => lock.into_inner(),
+        Ok(lock) => lock,
+    };
+    let request = Request {
+        contract_version: ContractVersion::CURRENT,
+        id: secret().map_err(|e| (500, e.to_string()))?,
+        tenant: gateway.tenant.clone(),
+        gateway: gateway.name().to_owned(),
+        person: person.to_owned(),
+        role,
+        deed,
+        expires_at_ms: line.expiry(),
+    };
+    let note = |action: &str, outcome: &[(&str, &str)]| {
+        note_deed(operator, Some(person), Some(role), action, &request.detail(outcome))
+    };
+    note(request.deed.name(), &[]).map_err(|e| (500, e.to_string()))?;
+    let (outcome, reason, result) = match line.send(&request, operator) {
+        Ok(Outcome::Done { minutes }) => ("done", None, Ok(minutes)),
+        Ok(Outcome::Refused { reason }) => {
+            // Some reasons are codes, others are sentences.
+            let why = if is_id(&reason) { reason.replace('-', " ") } else { reason.clone() };
+            ("refused", Some(reason), Err((409, format!("the gateway refused: {why}"))))
+        }
+        Err(NoAnswer::NotSent(why)) => {
+            let text = "the gateway cannot be reached, and nothing was done";
+            ("not_sent", Some(why), Err((502, text.to_owned())))
+        }
+        Err(NoAnswer::Unconfirmed(why)) => {
+            let text = format!("{why}. It may have been done all the same; see its own log");
+            ("unknown", Some(why.to_owned()), Err((502, text)))
+        }
+    };
+    let mut came = vec![("outcome", outcome)];
+    came.extend(reason.as_deref().map(|reason| ("reason", reason)));
+    note("control_outcome", &came)
+        .map_err(|_| (500, format!("the outcome is \"{outcome}\", but could not be recorded")))?;
+    result
 }
 
 /// Where a time range begins.

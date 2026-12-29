@@ -137,6 +137,7 @@ impl View {
             | EventKind::SandboxRan
             | EventKind::RoleChanged
             | EventKind::ControlAction
+            | EventKind::PolicyActivated
             | EventKind::LogRecovered => {}
         }
         if let Value::Object(payload) = &mut payload {
@@ -551,6 +552,7 @@ impl Dashboard {
                 "file": self.policy.path(),
                 "can_save": self.policy.can_save(),
                 "preset": self.config.policy.preset,
+                "bundle": self.config.bundle,
                 "sha256": sha256_hex(&text),
                 "check": self.findings(&text),
                 "text": text,
