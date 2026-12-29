@@ -33,6 +33,8 @@ pub enum EventKind {
     /// Somebody did something else in the control plane, or tried to. Kept in
     /// the approver's log.
     ControlAction,
+    /// A gateway began to decide under another signed policy bundle.
+    PolicyActivated,
     /// Bytes past the signed head were discarded after an interrupted append.
     LogRecovered,
 }

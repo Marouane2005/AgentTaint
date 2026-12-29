@@ -253,6 +253,7 @@ class EventKind(str, Enum):
     SESSION_STOPPED = "session_stopped"
     ROLE_CHANGED = "role_changed"
     CONTROL_ACTION = "control_action"
+    POLICY_ACTIVATED = "policy_activated"
     LOG_RECOVERED = "log_recovered"
 
 

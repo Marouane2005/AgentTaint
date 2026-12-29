@@ -284,7 +284,7 @@ async function loadPolicy() {
   }
   if (loaded && isDraft()) return;
   loaded = found;
-  $("policy-file").textContent = loaded.can_save ? `${loaded.file}, added to the ${loaded.preset} rules` : `No policy_file is configured, so this can only be tried out`;
+  $("policy-file").textContent = loaded.can_save ? `${loaded.file}, added to the ${loaded.preset} rules` : loaded.bundle ? `The policy is the signed bundle ${loaded.bundle.name}, version ${loaded.bundle.version}. Rules here can only be tried out on top of it` : `No policy_file is configured, so this can only be tried out`;
   $("source").value = loaded.text;
   $("source").readOnly = !may("simulate");
   showFindings(loaded.check);

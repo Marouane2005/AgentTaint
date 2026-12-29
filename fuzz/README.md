@@ -13,6 +13,7 @@ One for every place where the platform reads something that an attacker, or a br
 | `machine` | The files a microVM sends back | Nothing outside the writable folder changes. |
 | `mcp` | JSON-RPC from both sides | No call is passed on without an event. |
 | `policy` | Policies in both languages | Cedar accepts whatever the checker accepts. |
+| `policy_bundle` | Signed policy bundles, and their content once it is signed | Nothing unsigned is accepted. What can be signed can be loaded, and only with the right key. |
 | `recording` | The file a replay reads | |
 | `sandbox_spec` | Sandbox specs | No accepted spec grants `/` or climbs with `..`. |
 | `tokens` | Approvals, stops, capabilities, ID tokens | Nothing unsigned is accepted. |

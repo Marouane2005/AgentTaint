@@ -81,12 +81,22 @@ fn facts(record: &Record) -> Facts {
                     "sign_in" => (3, Some("success"), Some("authentication"), &["start"]),
                     "sign_in_failed" => (6, Some("failure"), Some("authentication"), &["start"]),
                     "sign_out" => (3, Some("success"), Some("authentication"), &["end"]),
-                    "save_policy" => (6, None, Some("configuration"), &["change"]),
+                    "save_policy" | "fleet_install_policy" => {
+                        (6, None, Some("configuration"), &["change"])
+                    }
                     _ => (3, None, Some("configuration"), &["access"]),
                 };
             facts.is_alert = matches!(facts.action.as_str(), "refused" | "sign_in_failed");
             facts.reason = text("/detail/reason");
             facts.target = text("/detail/right");
+        }
+        EventKind::PolicyActivated => {
+            facts.policy = text("/policy_digest");
+            facts.target = text("/name")
+                .zip(payload.get("version"))
+                .map(|(name, version)| format!("{name} version {version}"));
+            (facts.severity, facts.category) = (6, Some("configuration"));
+            facts.types = &["change"];
         }
         EventKind::LogRecovered => (facts.severity, facts.is_alert) = (7, true),
         EventKind::InputObserved | EventKind::CapabilityPresented | EventKind::AgentSpawned => {}

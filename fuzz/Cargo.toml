@@ -96,6 +96,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "policy_bundle"
+path = "fuzz_targets/policy_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recording"
 path = "fuzz_targets/recording.rs"
 test = false

@@ -162,6 +162,7 @@ impl Known {
             | EventKind::SandboxRan
             | EventKind::RoleChanged
             | EventKind::ControlAction
+            | EventKind::PolicyActivated
             | EventKind::LogRecovered => {}
         }
         self.rows.push(row);
@@ -331,6 +332,11 @@ pub(crate) struct Gateway {
 impl Gateway {
     pub fn name(&self) -> &str {
         &self.log.name
+    }
+
+    /// Whether it is one of those meant. None means any.
+    pub fn is_called(&self, tenant: Option<&str>, name: Option<&str>) -> bool {
+        tenant.is_none_or(|t| self.tenant == t) && name.is_none_or(|n| self.name() == n)
     }
 
     fn sources(&self) -> impl Iterator<Item = &Source> {

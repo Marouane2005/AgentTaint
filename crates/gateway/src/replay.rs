@@ -299,11 +299,13 @@ impl Replay {
     }
 
     /// Between two runs, a gateway that starts can only record that it repaired
-    /// the log.
+    /// the log and which policy it loaded.
     fn covered(&self, from: u64, to: u64) -> Result<(), ReplayError> {
-        let is_repair = |r: &&Record| r.event.kind == EventKind::LogRecovered;
+        let is_start = |r: &&Record| {
+            matches!(r.event.kind, EventKind::LogRecovered | EventKind::PolicyActivated)
+        };
         let between = self.log.iter().filter(|r| (from..to).contains(&r.event.sequence));
-        match between.filter(|r| !is_repair(r)).map(|r| r.event.sequence).next() {
+        match between.filter(|r| !is_start(r)).map(|r| r.event.sequence).next() {
             Some(sequence) => Err(ReplayError::Unrecorded(sequence)),
             None => Ok(()),
         }

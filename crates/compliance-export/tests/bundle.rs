@@ -216,6 +216,24 @@ fn siem_files_tell_sign_ins_apart() {
 }
 
 #[test]
+fn a_new_policy_bundle_shows_as_a_change_of_the_configuration() {
+    let office = Office::new();
+    {
+        let mut log = office.open("audit.log", &office.log);
+        let payload = json!({"name": "acme", "version": 7, "policy_digest": "p2"});
+        log.append("", EventKind::PolicyActivated, &payload, None, 300).unwrap();
+    }
+    office.export().unwrap();
+    let ecs = fs::read_to_string(office.path("bundle/events.ndjson")).unwrap();
+    let events: Vec<Value> = ecs.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let event = events.iter().find(|e| e["event"]["action"] == "policy_activated").unwrap();
+    assert_eq!(event["event"]["category"], json!(["configuration"]));
+    assert_eq!(event["agenttaint"]["policy"], "p2");
+    let cef = fs::read_to_string(office.path("bundle/events.cef")).unwrap();
+    assert!(cef.contains("cs2Label=target cs2=acme version 7 "), "{cef}");
+}
+
+#[test]
 fn siem_files_have_every_event() {
     let office = Office::new();
     office.export().unwrap();

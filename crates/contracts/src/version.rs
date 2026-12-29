@@ -4,7 +4,7 @@ use std::{fmt, str::FromStr};
 /// `major.minor` contract version. Values can only be obtained through
 /// [`ContractVersion::CURRENT`] or by parsing, and parsing rejects any major
 /// version this build does not understand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ContractVersion {
     major: u16,

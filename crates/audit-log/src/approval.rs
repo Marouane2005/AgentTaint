@@ -114,6 +114,7 @@ impl ApprovalLedger {
             | EventKind::RoleChanged
             | EventKind::ControlAction
             | EventKind::CapabilityRevoked
+            | EventKind::PolicyActivated
             | EventKind::LogRecovered => {}
         }
     }

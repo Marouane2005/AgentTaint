@@ -128,6 +128,7 @@ impl Approver {
                     | EventKind::ControlAction
                     | EventKind::SessionStopped
                     | EventKind::CapabilityRevoked
+                    | EventKind::PolicyActivated
                     | EventKind::LogRecovered => {}
                 }
             }

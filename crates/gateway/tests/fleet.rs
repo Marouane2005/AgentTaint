@@ -9,9 +9,11 @@ use agent_os_audit_log::{
     AuditLog, SigningKey, open_statement, read_verifying_key, sign_statement, verify_log,
 };
 use agent_os_contracts::*;
-use agent_os_gateway::fleet::{Fleet, init};
+use agent_os_gateway::fleet::{Fleet, init, push};
 use agent_os_gateway::mcp_http::bind;
+use agent_os_gateway::policy_bundle::{BundleFile, PolicyBundle};
 use agent_os_gateway::{Approver, Config, McpFirewall, Route, apply, system_clock};
+use agent_os_policy_engine::PolicyConfig;
 use serde_json::{Value, json};
 use std::fs;
 use std::net::SocketAddr;
@@ -1297,5 +1299,116 @@ fn a_way_to_a_gateway_needs_the_key_that_answers() {
         yard.write_config();
         let error = yard.start().unwrap_err();
         assert!(error.contains(why), "{error}");
+    }
+}
+
+/// A bundle that `publisher` signed, large enough to be a real one.
+fn policy_bundle(version: u64, publisher: &SigningKey) -> String {
+    let bundle = PolicyBundle {
+        contract_version: ContractVersion::CURRENT,
+        name: "acme".into(),
+        version,
+        created_ms: 1,
+        description: "\"\n".repeat(100_000),
+        policy: PolicyConfig::default(),
+        files: Default::default(),
+    };
+    let file = BundleFile::new(&bundle).unwrap().sign(publisher).unwrap();
+    serde_json::to_string(&file).unwrap()
+}
+
+#[test]
+fn invariant_15_a_policy_bundle_reaches_the_gateways_that_want_it() {
+    let mut yard = Yard::new();
+    let people = json!({"dana": "admin", "sam": "approver", "kim": "reviewer"});
+    let publisher = log_key("publisher");
+    let [berlin, lagos] =
+        ["berlin", "lagos"].map(|name| Post::new(&mut yard, "acme", name, &people));
+    let closed = Post::new(&mut yard, "globex", "osaka", &people);
+    let nobody = Post::new(&mut yard, "globex", "quito", &json!({"sam": "admin"}));
+    yard.gateway("globex", "tokyo", &[]);
+    for post in [&berlin, &lagos, &nobody] {
+        let path = post.office.path("agenttaint.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["policy_bundle"] = json!({
+            "file": "acme.bundle", "name": "acme", "publisher_public_keys": ["publisher.pub"],
+        });
+        fs::write(path, config.to_string()).unwrap();
+        fs::copy(yard.path(&yard.public_key("publisher")), post.office.path("publisher.pub"))
+            .unwrap();
+    }
+    yard.write_config();
+    let hand_over = |to, bundle: &str| {
+        let key = agent_os_audit_log::read_signing_key(&yard.path("fleet.key")).unwrap();
+        push(&yard.path("fleet.json"), key, "dana", to, bundle).map_err(|e| e.to_string())
+    };
+    let installed = |post: &Post| fs::read_to_string(post.office.path("acme.bundle")).ok();
+
+    // Every gateway is named, also those that did not take it.
+    let good = policy_bundle(2, &publisher);
+    let results = hand_over((None, None), &good).unwrap();
+    let expected = [
+        ("acme/berlin", None),
+        ("acme/lagos", None),
+        ("globex/osaka", Some("the gateway refused: the configuration has no `policy_bundle`")),
+        ("globex/quito", Some("the gateway refused: not allowed for this person")),
+        ("globex/tokyo", Some("this gateway can only be looked at from here")),
+    ];
+    let expected =
+        expected.map(|(name, why)| (name.to_owned(), why.map_or(Ok(()), |w| Err(w.to_owned()))));
+    assert_eq!(results, expected);
+    for post in [&berlin, &lagos] {
+        assert_eq!(installed(post).as_ref(), Some(&good));
+        drop(McpFirewall::open(&post.config(), SESSION).unwrap());
+    }
+    assert_eq!((installed(&closed), installed(&nobody)), (None, None));
+
+    // The page's key is not a publisher's, and an old bundle stays old.
+    let page = agent_os_audit_log::read_signing_key(&yard.path("fleet.key")).unwrap();
+    let to = (Some("acme"), Some("berlin"));
+    for (bundle, why) in [
+        (policy_bundle(3, &page), "is not one of `publisher_public_keys`"),
+        (policy_bundle(1, &publisher), "version 1 is older than version 2"),
+    ] {
+        let results = hand_over(to, &bundle).unwrap();
+        assert!(results.len() == 1 && results[0].1.as_ref().unwrap_err().contains(why));
+        assert_eq!(installed(&berlin).as_ref(), Some(&good));
+    }
+    assert!(hand_over(to, &good[1..]).unwrap_err().contains("cannot be read"));
+    let nowhere = hand_over((Some("globex"), Some("berlin")), &good);
+    assert_eq!(nowhere.unwrap_err(), "there is no such gateway");
+
+    // Who holds the page's key still needs a role that may change the policy.
+    for (person, role, may) in [
+        ("sam", "admin", false),
+        ("sam", "approver", false),
+        ("kim", "approver", false),
+        ("kim", "reviewer", true),
+    ] {
+        let id = format!("{person}-{role}");
+        let request = json!({
+            "contract_version": "1.5", "id": id, "tenant": "acme", "gateway": "berlin",
+            "person": person, "role": role, "expires_at_ms": system_clock() + 20_000,
+            "deed": {"install_policy": {"bundle": policy_bundle(4, &publisher)}},
+        });
+        let result = berlin.apply(&sign_statement(REQUEST, &request, &page).unwrap());
+        let done = Ok(json!({"done": {"minutes": null}}));
+        assert_eq!(result, if may { done } else { refused("not-allowed-for-this-person") });
+    }
+
+    // Both sides have it on record, by the hash that the audit log has as well.
+    let hash = serde_json::from_str::<Value>(&good).unwrap()["sha256"].clone();
+    let theirs = &lagos.control_log()[0]["payload"];
+    assert_eq!(
+        (&theirs["action"], &theirs["person"]),
+        (&json!("fleet_install_policy"), &json!("fleet:dana"))
+    );
+    let ours = yard.own_log();
+    assert_eq!(ours[0]["payload"]["action"], "install_policy");
+    assert_eq!(ours[1]["payload"]["detail"]["outcome"], "done");
+    let log = fs::read_to_string(&lagos.office.config.audit_log).unwrap();
+    let activated: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    for bundle in [&theirs["detail"]["bundle"], &ours[0]["payload"]["detail"]["bundle"]] {
+        assert_eq!((bundle, &activated["payload"]["sha256"]), (&hash, &hash));
     }
 }
