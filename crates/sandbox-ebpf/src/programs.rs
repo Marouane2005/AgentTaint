@@ -1,5 +1,6 @@
 //! Loads the kernel programs for one sandbox and reads what they report.
 
+use crate::policy::Rules;
 use agent_os_contracts::SandboxError;
 use aya::maps::lpm_trie::Key;
 use aya::maps::{Array, LpmTrie, MapData, RingBuf};
@@ -46,19 +47,25 @@ const FILE_HOOKS: &[&str] = &[
     "path_chown",
     "path_link",
     "path_mkdir",
-    "path_rename",
     "path_rmdir",
     "path_symlink",
     "path_truncate",
     "path_unlink",
 ];
+/// These only know the rules of a policy.
+const RULE_HOOKS: &[&str] = &["bprm_check_security", "path_mknod", "socket_connect"];
 
 const READ: u8 = 1;
 const WRITE: u8 = 2;
 
+/// More than fit into DENIALS at once.
+const DENIALS_PER_CALL: usize = 4096;
+
 pub(crate) struct Programs {
     denials: RingBuf<MapData>,
     lost: Array<MapData, u64>,
+    /// Only if there is a policy.
+    pub rules: Option<Rules>,
     // Detaches the programs when dropped.
     _loaded: Ebpf,
 }
@@ -70,6 +77,7 @@ impl Programs {
         read_only: &[impl AsRef<Path>],
         writable: &[impl AsRef<Path>],
         proxy: Option<SocketAddr>,
+        with_rules: bool,
     ) -> Result<Self, SandboxError> {
         // Attaching works without this, but then nothing would be enforced.
         let active = fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
@@ -87,14 +95,17 @@ impl Programs {
             .chain(WRITABLE.iter().map(|path| (Path::new(path), WRITE)))
             .chain(read_only.map(|path| (path, READ)))
             .chain(writable.map(|path| (path, WRITE)));
-        load(cgroup, cgroup_id, grants, proxy)
+        load(cgroup, cgroup_id, grants, proxy, with_rules)
             .map_err(|e| SandboxError::Unenforceable(format!("load the kernel programs: {e}")))
     }
 
-    /// What was refused since the last call.
+    /// What was refused since the last call. Ends also if the program is refused
+    /// things faster than they are read: it must not be able to hold off a new
+    /// policy or the time limit.
     pub fn denials(&mut self) -> Vec<Raw> {
         let mut denials = Vec::new();
-        while let Some(record) = self.denials.next() {
+        for _ in 0..DENIALS_PER_CALL {
+            let Some(record) = self.denials.next() else { break };
             denials.extend(Raw::parse(&record));
         }
         denials
@@ -111,6 +122,7 @@ fn load<'a>(
     cgroup_id: u64,
     grants: impl Iterator<Item = (&'a Path, u8)>,
     proxy: Option<SocketAddr>,
+    with_rules: bool,
 ) -> Result<Programs, Box<dyn Error>> {
     let port = proxy.map_or(0, |p| u32::from(p.port().to_be()));
     let (v4, v6) = match proxy.map(|p| p.ip()) {
@@ -127,12 +139,13 @@ fn load<'a>(
         .set_global("PROXY_PORT", &port, true)
         .set_global("PROXY_V4", &v4, true)
         .set_global("PROXY_V6", &v6, true)
+        .set_global("RULED", &u32::from(with_rules), true)
         .load(aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/sandbox.bpf.o")))?;
 
-    let mut rules: LpmTrie<_, [u8; PREFIX], u8> =
+    let mut granted: LpmTrie<_, [u8; PREFIX], u8> =
         LpmTrie::try_from(programs.map_mut("GRANTS").ok_or("no map GRANTS")?)?;
     for (path, access) in grants {
-        rules.insert(&key(path)?, access, 0)?;
+        granted.insert(&key(path)?, access, 0)?;
     }
 
     let group = File::open(cgroup)?;
@@ -148,16 +161,34 @@ fn load<'a>(
     // shortcut: the kernel takes 38 programs per hook, so at most 38 sandboxes
     // run at once; further ones are refused. Share one program between
     // sandboxes when that is too few.
-    for hook in FILE_HOOKS {
+    for hook in FILE_HOOKS.iter().chain(RULE_HOOKS.iter().filter(|_| with_rules)) {
         let files: &mut Lsm = program(&mut programs, hook)?.try_into()?;
         files.load(hook, &btf)?;
         files.attach()?;
     }
+    // The kernel refuses the first one if it does not pass on the flags.
+    let mut renames = "path_rename";
+    let first: &mut Lsm = program(&mut programs, renames)?.try_into()?;
+    if first.load("path_rename", &btf).is_err() {
+        renames = "path_rename_old";
+        let second: &mut Lsm = program(&mut programs, renames)?.try_into()?;
+        second.load("path_rename", &btf)?;
+    }
+    let files: &mut Lsm = program(&mut programs, renames)?.try_into()?;
+    files.attach()?;
     let reports: &mut BtfTracePoint = program(&mut programs, "sys_exit")?.try_into()?;
     reports.load("sys_exit", &btf)?;
     reports.attach()?;
 
+    let rules = with_rules.then(|| -> Result<Rules, Box<dyn Error>> {
+        Rules::new(
+            LpmTrie::try_from(programs.take_map("RULES").ok_or("no map RULES")?)?,
+            Array::try_from(programs.take_map("CLASSES").ok_or("no map CLASSES")?)?,
+            Array::try_from(programs.take_map("ACTIVE").ok_or("no map ACTIVE")?)?,
+        )
+    });
     Ok(Programs {
+        rules: rules.transpose()?,
         denials: RingBuf::try_from(programs.take_map("DENIALS").ok_or("no map DENIALS")?)?,
         lost: Array::try_from(programs.take_map("LOST").ok_or("no map LOST")?)?,
         _loaded: programs,
@@ -194,6 +225,9 @@ pub(crate) struct Raw {
     pub pid: u32,
     pub call: u32,
     pub error: i32,
+    /// The number of the rule that refused it, or 0, and where that rule is.
+    pub rule: u32,
+    pub slot: u32,
     pub family: u16,
     pub address: Option<SocketAddr>,
     pub program: String,
@@ -205,6 +239,8 @@ impl Raw {
         let (pid, rest) = record.split_first_chunk()?;
         let (call, rest) = rest.split_first_chunk()?;
         let (error, rest) = rest.split_first_chunk()?;
+        let (rule, rest) = rest.split_first_chunk()?;
+        let (slot, rest) = rest.split_first_chunk()?;
         let (family, rest) = rest.split_first_chunk()?;
         let (port, rest) = rest.split_first_chunk()?;
         let (address, rest) = rest.split_first_chunk::<16>()?;
@@ -224,6 +260,8 @@ impl Raw {
             pid: u32::from_ne_bytes(*pid),
             call,
             error: i32::from_ne_bytes(*error),
+            rule: u32::from_ne_bytes(*rule),
+            slot: u32::from_ne_bytes(*slot),
             family,
             address: ip
                 .filter(|_| i64::from(call) == libc::SYS_connect)
@@ -241,7 +279,7 @@ mod tests {
     #[test]
     fn a_record_of_the_kernel_is_read() {
         let mut record = Vec::new();
-        for number in [7u32, 42, 13] {
+        for number in [7u32, 42, 13, 3, 9] {
             record.extend(number.to_ne_bytes());
         }
         record.extend(2u16.to_ne_bytes());
@@ -251,6 +289,7 @@ mod tests {
         record.extend([0; PREFIX]);
         let raw = Raw::parse(&record).unwrap();
         assert_eq!((raw.pid, raw.call, raw.error, raw.family), (7, 42, 13, 2));
+        assert_eq!((raw.rule, raw.slot), (3, 9));
         assert_eq!(raw.address, Some("192.0.2.1:443".parse().unwrap()));
         assert_eq!((raw.program.as_str(), raw.path.as_str()), ("curl", ""));
         assert_eq!(Raw::parse(&record[..40]), None);

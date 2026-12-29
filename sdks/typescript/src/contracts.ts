@@ -6,7 +6,7 @@
  * with another major version is refused.
  */
 
-export const CONTRACT_VERSION = "1.5";
+export const CONTRACT_VERSION = "1.6";
 
 /** A message is malformed or of a version this package does not know. */
 export class ContractError extends Error {

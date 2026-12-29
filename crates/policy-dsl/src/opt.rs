@@ -37,6 +37,7 @@ fn unique(test: Condition) -> Condition {
         Condition::Tier(_) | Condition::Operation(_) => merge(&test, &test, false),
         Condition::Agent(_) | Condition::Target(_) => merge(&test, &test, false),
         Condition::Destinations { every, .. } => merge(&test, &test, *every),
+        Condition::Listed(..) => merge(&test, &test, false),
         _ => None,
     };
     same.unwrap_or(test)
@@ -135,6 +136,9 @@ fn merge(one: &Condition, other: &Condition, all: bool) -> Option<Condition> {
                     let every = *every;
                     Some(nothing_if_empty(Condition::Destinations { every, values }, is_empty))
                 }
+                (Condition::Listed(name, a), Condition::Listed(same, b)) if name == same && !all => {
+                    Some(Condition::Listed(name, lists(a, b, all)))
+                }
                 _ => None,
             }
         };
@@ -184,7 +188,12 @@ mod tests {
                 "every destination in [\"a\", \"b\"] and every destination in [\"b\"]",
                 "every destination in [\"b\"]",
             ),
-            // These two are not the same as one of them.
+            (
+                "path is \"/a\" or program is \"/a\" or path in [\"/b\", \"/a\"]",
+                "program is \"/a\" or path in [\"/a\", \"/b\"]",
+            ),
+            // These are not the same as one of them.
+            ("path is \"/a\" and path is \"/b\"", "path is \"/a\" and path is \"/b\""),
             (
                 "some destination in [\"a\"] and some destination in [\"b\"]",
                 "some destination in [\"a\"] and some destination in [\"b\"]",

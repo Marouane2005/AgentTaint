@@ -149,7 +149,7 @@ fn it_runs_outside_of_rust() {
 fn facts() -> Value {
     let mut facts = json!({
         "tier": "HIGH", "operation": "mcp_tool", "parts": [], "parts_tainted": [],
-        "parts_unverified": [], "destinations": [],
+        "parts_unverified": [], "destinations": [], "ports": [], "paths": [], "programs": [],
     });
     for name in agent_os_policy_dsl::ir::facts() {
         facts[name] = json!(false);

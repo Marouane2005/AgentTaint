@@ -2,7 +2,9 @@
 //! summarises sub-span provenance.
 
 use crate::{PolicyConfig, Preset};
-use agent_os_contracts::{OperationKind, PolicyInput, RiskTier, SpanRole, SubSpan, TaintLabel};
+use agent_os_contracts::{
+    ArgumentKind, OperationKind, PolicyInput, RiskTier, SpanRole, SubSpan, TaintLabel,
+};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -33,6 +35,9 @@ pub(crate) struct Facts {
     parts_tainted: BTreeSet<SpanRole>,
     parts_unverified: BTreeSet<SpanRole>,
     destinations: BTreeSet<String>,
+    ports: BTreeSet<String>,
+    paths: BTreeSet<String>,
+    programs: BTreeSet<String>,
     taint_available: bool,
     denylisted: bool,
     blocked_destination: bool,
@@ -88,6 +93,7 @@ impl Facts {
         let names = |p: &SubSpan, list: &[String]| {
             is_destination(p) && list.iter().any(|entry| entry.eq_ignore_ascii_case(&p.span.text))
         };
+        let Named { ports, paths, programs } = Named::by(input);
         Self {
             tier: match effective_tier(input.risk, &parts) {
                 RiskTier::Low => "LOW",
@@ -103,6 +109,9 @@ impl Facts {
                 .filter(|p| is_destination(p))
                 .map(|p| p.span.text.to_ascii_lowercase())
                 .collect(),
+            ports,
+            paths,
+            programs,
             taint_available: report
                 .is_some_and(|r| arguments.keys().all(|name| r.arguments.contains_key(name))),
             denylisted: config.denylist_tools.iter().any(|name| match input.request.operation {
@@ -134,6 +143,99 @@ impl Facts {
             cfg_block_unknown: config.preset == Preset::Strict,
         }
     }
+}
+
+/// What an action names: ports also where they are implied, and paths with every
+/// folder they lie in.
+#[derive(Default)]
+struct Named {
+    ports: BTreeSet<String>,
+    paths: BTreeSet<String>,
+    programs: BTreeSet<String>,
+}
+
+impl Named {
+    fn by(input: &PolicyInput) -> Self {
+        let mut named = Self::default();
+        let opens =
+            matches!(input.request.operation, OperationKind::FileOpen | OperationKind::FileWrite);
+        for (name, provenance) in input.provenance.iter().flat_map(|r| &r.arguments) {
+            let argument = input.request.arguments.get(name);
+            match argument.filter(|a| opens && a.kind == ArgumentKind::Path) {
+                // The file that is opened has this name, byte for byte. A tool
+                // may decode a path first, and the sub-spans show it decoded.
+                Some(argument) => {
+                    if let Some(path) = argument.value.as_str().and_then(normal) {
+                        named.path(&path);
+                    }
+                }
+                None => named.parts(&provenance.sub_spans),
+            }
+        }
+        named
+    }
+
+    /// The parts of one argument, in the order they were written.
+    fn parts(&mut self, parts: &[SubSpan]) {
+        // The path whose next step may follow, and the port of a URL that does
+        // not name one.
+        let (mut path, mut implied): (Option<String>, Option<&str>) = (None, None);
+        for SubSpan { span, .. } in parts {
+            let text = span.text.as_str();
+            match span.role {
+                SpanRole::PathSegment => {
+                    path = path.and_then(|folder| normal(&format!("{folder}/{text}")));
+                    continue;
+                }
+                // Another reading of the path that it stands in.
+                SpanRole::PathTraversal | SpanRole::Ambiguous => continue,
+                _ => path.take().iter().for_each(|whole| self.path(whole)),
+            }
+            match span.role {
+                SpanRole::PathRoot => path = normal(text),
+                SpanRole::Executable => {
+                    let whole = normal(text);
+                    whole.iter().for_each(|whole| self.path(whole));
+                    self.programs.insert(whole.unwrap_or_else(|| text.to_owned()));
+                }
+                SpanRole::Port => {
+                    implied = None;
+                    self.ports.insert(text.to_owned());
+                }
+                SpanRole::Scheme => {
+                    self.ports.extend(implied.take().map(str::to_owned));
+                    implied = match text {
+                        "http" | "ws" => Some("80"),
+                        "https" | "wss" => Some("443"),
+                        "ftp" => Some("21"),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+        path.iter().for_each(|whole| self.path(whole));
+        self.ports.extend(implied.map(str::to_owned));
+    }
+
+    fn path(&mut self, path: &str) {
+        let above = std::path::Path::new(path).ancestors();
+        self.paths.extend(above.filter_map(|p| p.to_str()).map(str::to_owned));
+    }
+}
+
+/// A full path without `.`, `..` and needless slashes. There is none for any
+/// other text.
+fn normal(path: &str) -> Option<String> {
+    let mut steps = Vec::new();
+    for step in path.strip_prefix('/')?.split('/') {
+        match step {
+            "" | "." => {}
+            ".." => drop(steps.pop()),
+            step => steps.push(step),
+        }
+    }
+    Some(format!("/{}", steps.join("/")))
 }
 
 /// The configured tier, raised by what the arguments show. Arguments can
@@ -186,7 +288,72 @@ fn is_internal_v4(ip: std::net::Ipv4Addr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_internal;
+    use super::{Named, is_internal};
+    use agent_os_contracts::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn named(operation: OperationKind, kind: ArgumentKind, value: &str, parts: &str) -> Named {
+        // `role=text role=text`
+        let parts = parts.split(' ').filter_map(|part| part.split_once('='));
+        let parts = parts.map(|(role, text)| SubSpan {
+            span: ArgumentSpan {
+                pointer: String::new(),
+                role: serde_json::from_value(role.into()).unwrap(),
+                text: text.into(),
+                critical: false,
+            },
+            label: TaintLabel::Known,
+            tainted: false,
+            evidence: BTreeSet::new(),
+            source_span_ids: BTreeSet::new(),
+            trusted_span_ids: BTreeSet::new(),
+            confidence: 0,
+        });
+        let argument = TypedArgument { kind, value: value.into() };
+        let provenance = Provenance::from_sub_spans(parts.collect());
+        Named::by(&PolicyInput {
+            contract_version: ContractVersion::CURRENT,
+            request: ActionRequest {
+                contract_version: ContractVersion::CURRENT,
+                agent_id: "a".into(),
+                session_id: "s".into(),
+                operation,
+                target: "t".into(),
+                arguments: BTreeMap::from([("x".into(), argument)]),
+                declared_lineage: BTreeMap::new(),
+                observed_inputs: vec![],
+            },
+            risk: RiskTier::Low,
+            provenance: Some(ProvenanceReport {
+                arguments: BTreeMap::from([("x".into(), provenance)]),
+                session_untrusted_seen: false,
+            }),
+            approval_validated: false,
+            nonce: 0,
+        })
+    }
+
+    #[test]
+    fn what_an_action_names_is_put_together_from_its_parts() {
+        use {ArgumentKind::*, OperationKind::*};
+        let command = "executable=/usr//bin/./curl executable=git flag=-o path_root=/srv \
+                       path_segment=a path_segment=b path_root=src path_segment=c \
+                       scheme=https registrable_domain=x.example path_segment=d \
+                       scheme=http registrable_domain=y.example port=8080 scheme=http \
+                       registrable_domain=z.example";
+        let all = named(ShellExec, Command, "", command);
+        let sorted = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(" ");
+        assert_eq!(sorted(&all.ports), "443 80 8080");
+        assert_eq!(sorted(&all.programs), "/usr/bin/curl git");
+        assert_eq!(sorted(&all.paths), "/ /srv /srv/a /srv/a/b /usr /usr/bin /usr/bin/curl");
+
+        // A tool may decode the path. The gateway opens it as it is.
+        let parts = "path_root=/a path_traversal=/a%2fb/../c path_segment=c";
+        let decoded = named(McpTool, Path, "/a%2fb/../c", parts);
+        assert_eq!(sorted(&decoded.paths), "/ /a /a/c");
+        assert_eq!(sorted(&named(FileOpen, Path, "/a%2fb/c", parts).paths), "/ /a%2fb /a%2fb/c");
+        assert_eq!(sorted(&named(FileOpen, Path, "c", parts).paths), "");
+    }
 
     #[test]
     fn internal_hosts_are_recognised() {

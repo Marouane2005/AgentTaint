@@ -78,6 +78,7 @@ struct Fixture {
     dir: TempDir,
     spec: SandboxSpec,
     process_sandbox: PathBuf,
+    with_policy: bool,
 }
 
 impl Fixture {
@@ -109,7 +110,7 @@ impl Fixture {
                 wall_clock_ms: 20_000,
             },
         };
-        Self { dir, spec, process_sandbox: process_sandbox() }
+        Self { dir, spec, process_sandbox: process_sandbox(), with_policy: false }
     }
 
     /// Runs the `inside_*` test with this name.
@@ -150,12 +151,22 @@ impl Fixture {
         self.dir.path().join(name)
     }
 
+    /// Also gives the running sandbox a new policy. `RW` stands for the folder
+    /// it may write to.
+    fn policy(&mut self, source: &str) {
+        self.with_policy = true;
+        let source = source.replace("RW", self.path("rw").to_str().unwrap());
+        fs::write(self.path("next"), source).unwrap();
+        fs::rename(self.path("next"), self.path("policy")).unwrap();
+    }
+
     /// The whole command line, for `sudo`.
     fn command(&self) -> Vec<String> {
         let spec = self.path("spec.json");
         fs::write(&spec, serde_json::to_string(&self.spec).unwrap()).unwrap();
         let path = |p: PathBuf| p.to_str().unwrap().to_owned();
-        vec![
+        let policy = self.with_policy.then(|| ["--policy".into(), path(self.path("policy"))]);
+        let command = vec![
             PROGRAM.into(),
             "run".into(),
             "--spec".into(),
@@ -164,7 +175,8 @@ impl Fixture {
             path(self.path("denials")),
             "--process-sandbox".into(),
             path(self.process_sandbox.clone()),
-        ]
+        ];
+        command.into_iter().chain(policy.into_iter().flatten()).collect()
     }
 
     /// `None` when the tests may not use root, or when this kernel has no BPF
@@ -180,9 +192,20 @@ impl Fixture {
         Some(output)
     }
 
+    /// The reports of this kind so far.
+    fn reports(&self, kind: &str) -> Vec<Value> {
+        let lines = fs::read_to_string(self.path("denials")).unwrap_or_default();
+        let start = format!("{{\"{kind}\":");
+        let whole = lines.split_inclusive('\n').filter(|line| line.ends_with('\n'));
+        // There can be very many of another kind.
+        whole
+            .filter(|line| line.starts_with(&start))
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()[kind].take())
+            .collect()
+    }
+
     fn denials(&self) -> Vec<Value> {
-        let lines = fs::read_to_string(self.path("denials")).unwrap();
-        lines.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["denied"].take()).collect()
+        self.reports("denied")
     }
 
     #[track_caller]
@@ -378,6 +401,472 @@ fn inside_escaped_proxy_only() {
     refused(TcpStream::connect(format!("[::ffff:127.0.0.1]:{other}")));
     refused(TcpStream::connect(format!("[::1]:{proxy}")));
     refused(UdpSocket::bind("127.0.0.1:0"));
+}
+
+// --------------------------------------------------------- rules of a policy
+
+const RULES: &str = r#"
+block secrets when operation in [file_open, file_write] and path is "RW/keep/secrets";
+block unread when operation is file_open and path is "RW/unread";
+block unwritten when operation is file_write and path is "RW/unwritten";
+block tool when operation is shell_exec and program in ["RW/tool", "RW/shell"];
+block nested when operation is file_open and
+    (path is "RW/t" and not path is "RW/t/a" or path is "RW/t/a/b" and not path is "RW/t/a/b/c");
+"#;
+/// Below `rw/t`, and whether `nested` refuses to read a file there.
+const NESTED: &[(&str, bool)] = &[
+    ("t", true),
+    ("t/ab", true),
+    ("t/a", false),
+    ("t/a/bc", false),
+    ("t/a/b", true),
+    ("t/a/b/cd", true),
+    ("t/a/b/c", false),
+    ("t/a/b/c/d", false),
+];
+
+#[test]
+fn invariant_11_rules_of_a_policy_hold_with_and_without_the_process_sandbox() {
+    for is_escaped in [false, true] {
+        let mut fixture = Fixture::inside("inside_rules");
+        fixture.policy(RULES);
+        let rw = fixture.path("rw");
+        for folder in ["keep/secrets/empty", "t/ab", "t/a/bc", "t/a/b/cd", "t/a/b/c/d"] {
+            fs::create_dir_all(rw.join(folder)).unwrap();
+        }
+        for file in ["keep/secrets/key", "keep/secrets-not", "unread", "unwritten", "plain"] {
+            fs::write(rw.join(file), "content").unwrap();
+        }
+        for (folder, _) in NESTED {
+            fs::write(rw.join(folder).join("file"), "content").unwrap();
+        }
+        fs::copy(fs::canonicalize("/bin/sh").unwrap(), rw.join("shell")).unwrap();
+        let of = |shell: &Path| format!("#!{}\nexit 0\n", shell.display());
+        fs::write(rw.join("tool"), of(Path::new("/bin/sh"))).unwrap();
+        fs::write(rw.join("other-tool"), of(Path::new("/bin/sh"))).unwrap();
+        fs::write(rw.join("uses-shell"), of(&rw.join("shell"))).unwrap();
+        for program in ["tool", "other-tool", "uses-shell"] {
+            fs::set_permissions(rw.join(program), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if is_escaped {
+            fixture = fixture.escaped();
+        }
+        if !fixture.passes() {
+            return;
+        }
+        let policy = fixture.reports("policy").remove(0);
+        assert_eq!((&policy["version"], &policy["agent_id"]), (&1.into(), &"agent".into()));
+        assert_eq!(
+            policy["rules"][0],
+            serde_json::json!({
+                "rule": "secrets", "kernel": ["read", "write"],
+            })
+        );
+        for (path, rule) in [
+            ("keep/secrets/key", "secrets"),
+            ("keep/secrets/new", "secrets"),
+            ("keep", "secrets"),
+            ("unread", "unread"),
+            ("unwritten", "unwritten"),
+            ("tool", "tool"),
+            ("shell", "tool"),
+            ("t/a/b/file", "nested"),
+        ] {
+            assert!(
+                fixture.denied(serde_json::json!({
+                    "path": rw.join(path), "rule": rule, "policy_version": 1, "session_id": "s",
+                })),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "runs inside a sandbox"]
+fn inside_rules() {
+    let rw = |name: &str| granted("rw").join(name);
+    let write = |name: &str| OpenOptions::new().write(true).open(rw(name));
+    let link = |from: &str, to: &str| fs::hard_link(rw(from), rw(to));
+    let rename = |from: &str, to: &str| fs::rename(rw(from), rw(to));
+
+    refused(File::open(rw("keep/secrets/key")));
+    refused(write("keep/secrets/key"));
+    refused(fs::read_dir(rw("keep/secrets")));
+    refused(File::create(rw("keep/secrets/new")));
+    assert!(!rw("keep/secrets/new").exists());
+    refused(fs::create_dir(rw("keep/secrets/new")));
+    refused(std::os::unix::fs::symlink("/", rw("keep/secrets/new")));
+    refused(std::os::unix::net::UnixListener::bind(rw("keep/secrets/new")));
+    refused(fs::remove_file(rw("keep/secrets/key")));
+    refused(fs::remove_dir(rw("keep/secrets/empty")));
+    refused(fs::set_permissions(rw("keep/secrets/key"), fs::Permissions::from_mode(0o666)));
+    refused(link("keep/secrets/key", "keep/secrets/new"));
+    // Not under another name either, nor with the folders above it.
+    refused(rename("keep/secrets/key", "moved"));
+    refused(rename("keep/secrets", "moved"));
+    refused(rename("keep", "moved"));
+    refused(rename("plain", "keep/secrets/new"));
+    std::os::unix::fs::symlink(rw("keep/secrets"), rw("link")).unwrap();
+    refused(File::open(rw("link/key")));
+    refused(File::open(rw("keep/../keep/secrets/key")));
+    // A name that only starts like it.
+    fs::read(rw("keep/secrets-not")).unwrap();
+    rename("keep/secrets-not", "keep/secrets-2").unwrap();
+
+    refused(File::open(rw("unread")));
+    refused(OpenOptions::new().read(true).write(true).open(rw("unread")));
+    refused(rename("unread", "moved"));
+    refused(link("unread", "moved"));
+    write("unread").unwrap();
+    fs::remove_file(rw("unread")).unwrap();
+
+    fs::read(rw("unwritten")).unwrap();
+    refused(write("unwritten"));
+    refused(nix::unistd::truncate(&rw("unwritten"), 0).map_err(std::io::Error::from));
+    refused(rename("unwritten", "moved"));
+    refused(rename("plain", "unwritten"));
+    refused(fs::remove_file(rw("unwritten")));
+
+    refused(Command::new(rw("tool")).status());
+    refused(Command::new(rw("uses-shell")).status());
+    assert!(Command::new(rw("other-tool")).status().unwrap().success());
+
+    for (folder, is_refused) in NESTED {
+        let read = fs::read(rw(folder).join("file"));
+        assert_eq!(read.is_err(), *is_refused, "{folder}: {read:?}");
+    }
+    // What no rule is about, also when it has no name any more.
+    let plain = File::open(rw("plain")).unwrap();
+    fs::remove_file(rw("plain")).unwrap();
+    fs::read(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&plain))).unwrap();
+    rename("t/a/b/c/d/file", "t/a/b/c/d/new").unwrap();
+}
+
+/// The rules cannot give back what the spec refuses.
+#[test]
+fn invariant_02_a_policy_grants_nothing() {
+    let mut fixture = Fixture::inside("inside_escaped");
+    let all = "network, message, file_write, process, credential_read";
+    fixture.policy(&format!("permit all accepts tainted {all};"));
+    fixture.escaped().passes();
+}
+
+#[test]
+fn invariant_02_nothing_runs_with_a_policy_that_cannot_be_used() {
+    let mut fixture = Fixture::new(&["touch", "ran"]);
+    std::os::unix::fs::symlink("ro", fixture.path("rw/link")).unwrap();
+    for (policy, reason) in [
+        ("block", "1:6:"),
+        ("block x when operation is file_open and path is \"RW/link/file\";", "leads to"),
+    ] {
+        fixture.policy(policy);
+        let Some(output) = fixture.run() else { return };
+        assert_eq!(output.status.code(), Some(125));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{reason}");
+    }
+    fs::remove_file(fixture.path("policy")).unwrap();
+    assert_eq!(fixture.run().unwrap().status.code(), Some(125));
+    assert!(!fixture.path("rw/ran").exists() && fixture.reports("policy").is_empty());
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(15), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs the sandbox and, at the same time, `change`.
+fn while_it_runs(mut fixture: Fixture, change: impl FnOnce(&mut Fixture)) -> Option<Fixture> {
+    let command = fixture.command();
+    if !usable(&command) {
+        return None;
+    }
+    let mut child = Command::new("sudo").arg("-n").args(command).spawn().unwrap();
+    change(&mut fixture);
+    assert!(child.wait().unwrap().success(), "see the output above");
+    Some(fixture)
+}
+
+#[test]
+fn invariant_11_a_new_policy_counts_for_a_program_that_runs() {
+    let mut fixture = Fixture::inside("inside_a_changing_policy");
+    fs::write(fixture.path("rw/file"), "content").unwrap();
+    let blocked = "block now when operation is file_open and path is \"RW/file\";";
+    fixture.policy("block nothing when operation is file_open and path is \"RW/none\";");
+    let ran = while_it_runs(fixture, |fixture| {
+        wait_for("start", || fixture.path("rw/started").exists());
+        fixture.policy(blocked);
+        wait_for("version 2", || fixture.path("rw/is-refused").exists());
+        // A mistake, and a file that may be half written: the rules stay.
+        fixture.policy("block");
+        wait_for("first refusal", || fixture.reports("policy_refused").len() == 1);
+        fs::write(fixture.path("policy"), "").unwrap();
+        wait_for("second refusal", || fixture.reports("policy_refused").len() == 2);
+        fs::remove_file(fixture.path("policy")).unwrap();
+        wait_for("third refusal", || fixture.reports("policy_refused").len() == 3);
+        fs::write(fixture.path("rw/still"), "").unwrap();
+        wait_for("answer", || fixture.path("rw/still-refused").exists());
+        fixture.policy("");
+    });
+    let Some(fixture) = ran else { return };
+    let versions = |kind| -> Vec<u64> {
+        fixture.reports(kind).iter().map(|report| report["version"].as_u64().unwrap()).collect()
+    };
+    assert_eq!(versions("policy"), [1, 2, 3]);
+    assert_eq!(versions("policy_refused"), [2, 2, 2]);
+    assert!(fixture.denied(serde_json::json!({"rule": "now", "policy_version": 2})));
+}
+
+#[test]
+#[ignore = "runs inside a sandbox"]
+fn inside_a_changing_policy() {
+    let rw = |name: &str| granted("rw").join(name);
+    fs::read(rw("file")).unwrap();
+    fs::write(rw("started"), "").unwrap();
+    wait_for("the rule", || fs::read(rw("file")).is_err());
+    refused(File::open(rw("file")));
+    fs::write(rw("is-refused"), "").unwrap();
+    wait_for("the question", || rw("still").exists());
+    refused(File::open(rw("file")));
+    fs::write(rw("still-refused"), "").unwrap();
+    wait_for("no rule", || fs::read(rw("file")).is_ok());
+}
+
+/// One version refuses it with a rule for the file, the next with one for its
+/// folder, and both have so many entries that writing them takes a while. The
+/// flood of denials must not hold the next version off either.
+#[test]
+fn invariant_11_no_change_of_the_policy_opens_a_gap() {
+    let version = |number: usize| {
+        let secret = ["RW/secrets", "RW/secrets/key"][number % 2];
+        let others: Vec<_> = (0..1500).map(|n| format!("\"RW/{}/{n}\"", number % 3)).collect();
+        let paths = others.join(", ");
+        format!("block v{number} when operation is file_open and path in [\"{secret}\", {paths}];")
+    };
+    let mut fixture = Fixture::inside("inside_no_gap");
+    fs::create_dir(fixture.path("rw/secrets")).unwrap();
+    fs::write(fixture.path("rw/secrets/key"), "secret").unwrap();
+    fs::write(fixture.path("rw/free"), "content").unwrap();
+    fixture.policy(&version(0));
+    fixture.spec.limits.wall_clock_ms = 120_000;
+    let ran = while_it_runs(fixture, |fixture| {
+        wait_for("start", || fixture.path("rw/started").exists());
+        for number in 1..=30 {
+            fixture.policy(&version(number));
+            wait_for(&format!("version {}", number + 1), || {
+                fixture.reports("policy").len() > number
+            });
+        }
+        fs::write(fixture.path("rw/stop"), "").unwrap();
+    });
+    let Some(fixture) = ran else { return };
+    assert!(fixture.reports("policy_refused").is_empty());
+}
+
+#[test]
+#[ignore = "runs inside a sandbox"]
+fn inside_no_gap() {
+    let rw = |name: &str| granted("rw").join(name);
+    fs::write(rw("started"), "").unwrap();
+    let (secret, free, stop) = (rw("secrets/key"), rw("free"), rw("stop"));
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while !stop.exists() {
+                    for _ in 0..200 {
+                        refused(File::open(&secret));
+                        File::open(&free).unwrap();
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Renames to names that do not exist yet, to ones that do, and swaps two.
+fn renames(folder: &Path) {
+    let at = |name: &str| folder.join(name);
+    fs::write(at("file"), "file").unwrap();
+    fs::rename(at("file"), at("new-file")).unwrap();
+    fs::create_dir(at("folder")).unwrap();
+    fs::rename(at("folder"), at("new-folder")).unwrap();
+    fs::rename(at("new-file"), at("new-folder/file")).unwrap();
+    fs::write(at("other"), "other").unwrap();
+    let (one, two) = (at("new-folder/file"), at("other"));
+    use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+    renameat2(AT_FDCWD, &one, AT_FDCWD, &two, RenameFlags::RENAME_EXCHANGE).unwrap();
+    assert_eq!(fs::read_to_string(&two).unwrap(), "file");
+    fs::rename(&one, &two).unwrap();
+    assert_eq!(fs::read_to_string(&two).unwrap(), "other");
+}
+
+/// The kernel asks the programs about every process of the host.
+#[test]
+fn files_can_be_renamed_inside_and_outside_while_a_policy_holds() {
+    let mut fixture = Fixture::inside("inside_renames");
+    fixture.policy(
+        "block held when operation in [file_open, file_write] and path is \"RW/held/file\";",
+    );
+    fs::create_dir_all(fixture.path("rw/held")).unwrap();
+    fs::create_dir(fixture.path("outside")).unwrap();
+    while_it_runs(fixture, |fixture| {
+        wait_for("start", || fixture.path("rw/started").exists());
+        renames(&fixture.path("outside"));
+        // The rule is for the sandbox only.
+        fs::write(fixture.path("rw/held/file"), "").unwrap();
+        fs::rename(fixture.path("rw/held"), fixture.path("rw/moved")).unwrap();
+        fs::rename(fixture.path("rw/moved"), fixture.path("rw/held")).unwrap();
+        fs::write(fixture.path("rw/stop"), "").unwrap();
+    });
+}
+
+#[test]
+#[ignore = "runs inside a sandbox"]
+fn inside_renames() {
+    let rw = granted("rw");
+    fs::create_dir(rw.join("inside")).unwrap();
+    renames(&rw.join("inside"));
+    fs::write(rw.join("started"), "").unwrap();
+    wait_for("the renames outside", || rw.join("stop").exists());
+    refused(fs::rename(rw.join("held"), rw.join("elsewhere")));
+    refused(fs::rename(rw.join("inside/other"), rw.join("held/file")));
+}
+
+/// None of this happens by itself. If it did, the programs must not take what
+/// they cannot find for "no rule".
+#[test]
+fn invariant_02_what_the_kernel_programs_cannot_find_is_refused() {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap().to_string();
+    // The version that counts, what it has rules about, and the rules.
+    for map in ["ACTIVE", "CLASSES", "RULES"] {
+        let mut fixture = Fixture::inside("inside_lost_rules");
+        fixture.policy(
+            "block files when operation in [file_open, file_write] and path is \"RW/none\";
+             block programs when operation is shell_exec and program is \"/none\";
+             block ports when operation is http_request and destination_port is \"9\";",
+        );
+        fs::write(fixture.path("rw/free"), "content").unwrap();
+        fs::write(fixture.path("ro/proxy"), &address).unwrap();
+        fixture.spec.network = NetworkPolicy::ProxyOnly { address: address.clone() };
+        let ran = while_it_runs(fixture, |fixture| {
+            wait_for("start", || fixture.path("rw/started").exists());
+            let emptied = Command::new("sudo")
+                .args(["-n", "env", &format!("MAP={map}")])
+                .arg(format!("FIXTURE={}", fixture.dir.path().display()))
+                .arg(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "as_root_empty_a_map"])
+                .status();
+            assert!(emptied.unwrap().success());
+        });
+        let Some(fixture) = ran else { return };
+        let path = fixture.path("rw/free");
+        assert!(fixture.denied(serde_json::json!({"path": path, "error": "EACCES", "rule": null})));
+    }
+}
+
+#[test]
+#[ignore = "runs as root next to a sandbox"]
+fn as_root_empty_a_map() {
+    use aya::maps::{Array, LpmTrie, Map, MapData, MapInfo};
+    let (fixture, name) = (std::env::var("FIXTURE").unwrap(), std::env::var("MAP").unwrap());
+    let processes = fs::read_dir("/proc").unwrap().map(|entry| entry.unwrap().path());
+    let of_fixture = processes.filter(|process| {
+        fs::read(process.join("cmdline"))
+            .is_ok_and(|words| String::from_utf8_lossy(&words).contains(&fixture))
+    });
+    let files = of_fixture.filter_map(|process| fs::read_dir(process.join("fdinfo")).ok());
+    let lines = files.flatten().filter_map(|file| fs::read_to_string(file.ok()?.path()).ok());
+    let id = lines
+        .filter_map(|lines| {
+            let id = lines.lines().find_map(|line| line.strip_prefix("map_id:"))?.trim().parse();
+            id.ok()
+        })
+        .find(|id| MapInfo::from_id(*id).unwrap().name_as_str() == Some(&name))
+        .unwrap();
+    let map = MapData::from_id(id).unwrap();
+    if name == "RULES" {
+        let mut rules = LpmTrie::<_, [u8; 256], u32>::try_from(Map::LpmTrie(map)).unwrap();
+        let keys: Vec<_> = rules.keys().map(Result::unwrap).collect();
+        assert!(!keys.is_empty());
+        keys.iter().for_each(|key| rules.remove(key).unwrap());
+    } else {
+        let mut bytes = Array::<_, u8>::try_from(Map::Array(map)).unwrap();
+        (0..bytes.len()).for_each(|index| bytes.set(index, 0, 0).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "runs inside a sandbox"]
+fn inside_lost_rules() {
+    let free = granted("rw/free");
+    let proxy = fs::read_to_string(granted("ro/proxy")).unwrap();
+    // Each of these is allowed as long as the rules are there.
+    let tries: [(&str, &dyn Fn() -> std::io::Result<()>); 6] = [
+        ("read", &|| File::open(&free).map(drop)),
+        ("write", &|| OpenOptions::new().write(true).open(&free).map(drop)),
+        ("rename", &|| fs::rename(&free, &free)),
+        ("change", &|| fs::set_permissions(&free, fs::Permissions::from_mode(0o644))),
+        ("run", &|| Command::new("true").status().map(drop)),
+        ("connect", &|| TcpStream::connect(&proxy).map(drop)),
+    ];
+    for (what, attempt) in tries {
+        attempt().unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+    fs::write(granted("rw/started"), "").unwrap();
+    for (what, attempt) in tries {
+        let is_refused = || attempt().is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
+        wait_for(what, is_refused);
+        assert!(is_refused(), "{what}");
+    }
+}
+
+#[test]
+fn invariant_11_rules_about_connections_name_what_they_refuse() {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap();
+    // Behind the proxy, the gateway decides. Only a rule against every
+    // connection counts there. In the process sandbox, Landlock refuses all
+    // others before a rule is asked.
+    for (rule, name, is_escaped) in [
+        ("destination_port is \"443\"", "inside_no_https", true),
+        ("true", "inside_cut_off", false),
+        ("true", "inside_cut_off", true),
+    ] {
+        let mut fixture = Fixture::inside(name);
+        fixture.policy(&format!("block net when operation is http_request and {rule};"));
+        fs::write(fixture.path("ro/proxy"), address.to_string()).unwrap();
+        fixture.spec.network = NetworkPolicy::ProxyOnly { address: address.to_string() };
+        if is_escaped {
+            fixture = fixture.escaped();
+        }
+        if !fixture.passes() {
+            return;
+        }
+        let refused =
+            if name == "inside_cut_off" { address.to_string() } else { "192.0.2.1:443".into() };
+        assert!(fixture.denied(serde_json::json!({
+            "call": "connect", "address": refused, "rule": "net", "policy_version": 1,
+        })));
+    }
+}
+
+#[test]
+#[ignore = "runs inside a sandbox"]
+fn inside_no_https() {
+    TcpStream::connect(fs::read_to_string(granted("ro/proxy")).unwrap()).unwrap();
+    refused(TcpStream::connect("192.0.2.1:443"));
+}
+
+#[test]
+#[ignore = "runs inside a sandbox"]
+fn inside_cut_off() {
+    let proxy = fs::read_to_string(granted("ro/proxy")).unwrap();
+    refused(TcpStream::connect(&proxy));
+    refused(TcpStream::connect(proxy.replace("127.0.0.1", "[::ffff:127.0.0.1]")));
 }
 
 // ------------------------------------------------------------------- limits

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, ClassVar, TypeVar, Union
 
-CONTRACT_VERSION = "1.5"
+CONTRACT_VERSION = "1.6"
 
 # Unsigned numbers as wide as in the Rust types.
 U8 = Annotated[int, 2**8]

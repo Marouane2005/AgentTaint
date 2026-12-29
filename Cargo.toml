@@ -14,6 +14,7 @@ publish = false
 agent-os-contracts = { path = "crates/contracts" }
 agent-os-taint-engine = { path = "crates/taint-engine" }
 agent-os-policy-dsl = { path = "crates/policy-dsl" }
+agent-os-policy-backend-ebpf = { path = "crates/policy-backend-ebpf" }
 agent-os-policy-engine = { path = "crates/policy-engine" }
 agent-os-compliance-export = { path = "crates/compliance-export" }
 agent-os-capabilities = { path = "crates/capabilities" }

@@ -10,6 +10,9 @@ type Facts = {
   parts_tainted: Set<String>,          // roles with one that is tainted, not trusted
   parts_unverified: Set<String>,       // roles with one that is not trusted
   destinations: Set<String>,           // domains and recipients, in lower case
+  ports: Set<String>,                  // ports of the destinations, also implied ones
+  paths: Set<String>,                  // absolute paths, and every folder above them
+  programs: Set<String>,               // programs a command runs, as it names them
   taint_available: Bool,               // every argument was analysed
   denylisted: Bool,
   blocked_destination: Bool,
