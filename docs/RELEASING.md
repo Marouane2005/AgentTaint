@@ -9,6 +9,7 @@ scripts/release.sh --sign release@example.com \
   x86_64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 scripts/test-release.sh
 TARGET=aarch64-unknown-linux-musl RUNNER=qemu-aarch64-static scripts/test-release.sh
+# Ubuntu 26.04 names the emulator qemu-aarch64.
 ```
 
 It needs Rust 1.85.1 from [rustup](https://rustup.rs), `clang`, `uv`, `npm`, and for the host's own target a C compiler. For the musl targets it fetches a C compiler itself: zig 0.14.1, by its checksum. There must be no uncommitted changes, and `dist/` must not exist; `--out` names another folder.
