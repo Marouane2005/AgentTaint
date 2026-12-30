@@ -6,7 +6,7 @@ use crate::wire::{
     self, Body, Headers, Reply, Response, allow_body, finish, read_request, read_response,
     write_head,
 };
-use crate::{McpFirewall, Route, mcp::error};
+use crate::{McpFirewall, Route, mcp::error, mirror::is_self_contained};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::Value;
@@ -97,12 +97,14 @@ impl Upstream {
         Err(last)
     }
 
-    /// Passes on a client's message.
+    /// Passes on a client's message. `mirrored` are the headers that repeat
+    /// parts of it.
     fn exchange(
         &self,
         socket: TcpStream,
         method: &str,
         client: &Headers,
+        mirrored: &[(String, String)],
         body: Option<&str>,
     ) -> Result<Answer, wire::WireError> {
         let accept = match method {
@@ -116,6 +118,7 @@ impl Upstream {
         for name in FORWARDED {
             headers.extend(client.get(name).map(|value| (*name, value)));
         }
+        headers.extend(mirrored.iter().map(|(name, value)| (name.as_str(), value.as_str())));
         self.send(socket, method, &headers, body.map(str::as_bytes))
     }
 
@@ -168,6 +171,21 @@ fn refusal(status: u16, message: &str) -> Reply {
 
 fn json(text: String) -> Reply {
     Reply::new(200, "application/json", text)
+}
+
+/// The status for an answer of the server that is not passed on. Clients act on
+/// some: by starting over or by signing in.
+fn shown_status(status: u16) -> u16 {
+    if matches!(status, 401 | 403 | 404) { status } else { 200 }
+}
+
+/// The status for the firewall's own answer. Older revisions take 404 for the
+/// end of the session.
+fn own_status(request: &str, answer: &str) -> u16 {
+    let parse = |text| serde_json::from_str::<Value>(text).unwrap_or_default();
+    let newer = parse(request).get("params").is_some_and(is_self_contained);
+    let unknown = parse(answer).pointer("/error/code").and_then(Value::as_i64) == Some(-32601);
+    if newer && unknown { 404 } else { 200 }
 }
 
 fn is(headers: &Headers, content_type: &str) -> bool {
@@ -255,7 +273,7 @@ impl McpHttp {
             }
             ("GET", session) => self.listen(stream, &request.headers, session),
             ("DELETE", Some(session)) => {
-                let answer = self.ask(stream, "DELETE", &request.headers, None);
+                let answer = self.ask(stream, "DELETE", &request.headers, &[], None);
                 match answer.map(|a| a.status) {
                     Ok(200..=299 | 404) => {
                         self.forget(&session)?;
@@ -281,11 +299,12 @@ impl McpHttp {
         client: &TcpStream,
         method: &str,
         headers: &Headers,
+        mirrored: &[(String, String)],
         body: Option<&str>,
     ) -> Result<Answer, wire::WireError> {
         let socket = self.upstream.connect()?;
         watch(client, &socket)?;
-        self.upstream.exchange(socket, method, headers, body)
+        self.upstream.exchange(socket, method, headers, mirrored, body)
     }
 
     fn post(
@@ -301,14 +320,13 @@ impl McpHttp {
         let route = self.firewall()?.from_client_on(&channel, body);
         let message = match route {
             Route::Forward(text) => text,
-            Route::Reply(text) => return Err(json(text)),
+            Route::Reply(text) => {
+                return Err(Reply { status: own_status(body, &text), ..json(text) });
+            }
             Route::Drop => return Err(refusal(400, "the message was not passed on")),
         };
         let parsed: Value = serde_json::from_str(&message).unwrap_or_default();
-        let method = parsed.get("method").and_then(Value::as_str);
-        // Only requests get an answer.
-        let id = parsed.get("id").filter(|_| method.is_some());
-        let result = self.relay(client, headers, &channel, named, (method, id), &message);
+        let result = self.relay(client, headers, &channel, named, &parsed, &message);
         if !named {
             self.firewall()?.close_channel(&channel);
         }
@@ -321,10 +339,14 @@ impl McpHttp {
         headers: &Headers,
         channel: &str,
         named: bool,
-        (method, id): (Option<&str>, Option<&Value>),
+        parsed: &Value,
         message: &str,
     ) -> Result<(), Reply> {
-        let answer = self.ask(client, "POST", headers, Some(message));
+        let method = parsed.get("method").and_then(Value::as_str);
+        // Only requests get an answer.
+        let id = parsed.get("id").filter(|_| method.is_some());
+        let mirrored = self.firewall()?.mirror.headers(parsed);
+        let answer = self.ask(client, "POST", headers, &mirrored, Some(message));
         let Some(id) = id else {
             return Err(match answer.map(|a| a.status) {
                 Ok(200..=299) => Reply { status: 202, headers: Vec::new(), body: Vec::new() },
@@ -356,14 +378,18 @@ impl McpHttp {
                 issued = Some(new.to_owned());
             }
             (200, _) => {}
+            // Newer revisions say in the body why they refuse, and clients act
+            // on it: they choose another version, or read the tools again.
+            (400..=499, _)
+                if !named
+                    && parsed.get("params").is_some_and(is_self_contained)
+                    && is(&answer.headers, "application/json") => {}
             (status, _) => {
                 let reply = self.failed(channel, id, &format!("the server answered {status}"))?;
                 if status == 404 && named {
                     self.forget(channel)?;
                 }
-                // Clients act on these: by starting over or by signing in.
-                let status = if matches!(status, 401 | 403 | 404) { status } else { 200 };
-                return Err(Reply { status, ..reply });
+                return Err(Reply { status: shown_status(status), ..reply });
             }
         }
         let with_session = |reply: Reply| match &issued {
@@ -380,8 +406,13 @@ impl McpHttp {
         let text = answer.body.read_all(MAX_MESSAGE).ok().and_then(|b| String::from_utf8(b).ok());
         let route = self.firewall()?.from_server_on(channel, &text.unwrap_or_default());
         Err(with_session(match route {
-            Route::Forward(text) if !self.firewall()?.is_in_flight(channel, id) => json(text),
-            _ => self.failed(channel, id, "the server's answer was unusable")?,
+            Route::Forward(text) if !self.firewall()?.is_in_flight(channel, id) => {
+                Reply { status: answer.status, ..json(text) }
+            }
+            _ => {
+                let reply = self.failed(channel, id, "the server's answer was unusable")?;
+                Reply { status: shown_status(answer.status), ..reply }
+            }
         }))
     }
 
@@ -417,7 +448,7 @@ impl McpHttp {
         if !headers.get("accept").unwrap_or_default().contains(EVENT_STREAM) {
             return Err(refusal(405, "this endpoint only streams events"));
         }
-        let answer = self.ask(client, "GET", headers, None);
+        let answer = self.ask(client, "GET", headers, &[], None);
         let answer = answer.map_err(|_| refusal(502, "the server could not be reached"))?;
         match answer.status {
             200 if is(&answer.headers, EVENT_STREAM) => {

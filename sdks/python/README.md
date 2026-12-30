@@ -182,9 +182,11 @@ It guards the calls that go through it. Code in the same process can always call
 ```sh
 uv run pytest                      # builds the Rust programs first
 uv run --group reference pytest    # also compares with agenttaint 1.0.2
+uv run --group clients pytest      # also tries the official MCP client and server
 ```
 
 - `test_conformance.py` runs every file of the [shared corpus](../../conformance/README.md) against the Rust gateway and compares the contracts with the Rust types.
 - `test_reference.py` runs the same decisions through the published Python package `agenttaint` 1.0.2. Where the two disagree, the case is listed in that file with the reason. It also runs [the reference's own cases](../../compat/agenttaint-python/README.md) through both. Without the package, which needs Python 3.12, the file is skipped.
 - `test_compatibility.py` plays gateways of other versions, and `test_migrate.py` moves an installation that `agenttaint` 1.0.2 made. The second needs the `reference` group.
+- `test_real_client.py` puts the gateway between the client and the server of the `mcp` package, over stdio and HTTP and in both versions of the protocol.
 - `test_sdk.py` covers this package itself.

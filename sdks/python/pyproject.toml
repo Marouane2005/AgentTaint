@@ -20,9 +20,13 @@ agenttaint-sdk = "agenttaint_sdk.__main__:main"
 dev = ["pytest>=8"]
 # The published Python implementation the differential test compares with.
 reference = ["agenttaint==1.0.2; python_version >= '3.12'"]
+# The official MCP client and server, to try the gateway with.
+clients = ["mcp>=2.4; python_version >= '3.11'"]
 
 [tool.uv]
 default-groups = ["dev"]
+# The reference needs an older version of the mcp package.
+conflicts = [[{ group = "reference" }, { group = "clients" }]]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agenttaint_sdk"]

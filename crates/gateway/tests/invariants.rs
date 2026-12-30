@@ -130,11 +130,65 @@ fn invariant_01_the_forwarded_call_is_the_one_that_was_checked() {
     assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), expected);
     assert_eq!(sent.matches("message_id").count(), 1);
 
+    // The version without a handshake needs more, and nothing else gets by.
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let mut sent_meta = meta.clone();
+    sent_meta["note"] = json!("smuggled");
+    for (method, params) in [
+        ("tools/call", json!({"name": "email.read", "arguments": {"message_id": "2"}})),
+        ("resources/read", json!({"uri": "https://docs.corp.example/guide"})),
+    ] {
+        let mut asked = params.clone();
+        asked["_meta"] = sent_meta.clone();
+        asked["extra"] = json!("smuggled");
+        asked["requestState"] = json!("abc");
+        let ask = |id: u64, params: &Value| {
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+        };
+        let mut expected = params;
+        expected["_meta"] = meta.clone();
+        expected["requestState"] = json!("abc");
+        see_user(firewall.gateway(), "Read https://docs.corp.example/guide");
+        let id = if method == "tools/call" { 2 } else { 3 };
+        let Route::Forward(sent) = firewall.from_client(&ask(id, &asked)) else {
+            panic!("{method} was not forwarded")
+        };
+        assert_eq!(sent, serde_json::from_str::<Value>(&ask(id, &expected)).unwrap().to_string());
+    }
+
     // A call that cannot be answered is not passed on either.
     let anonymous = r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"email.read"}}"#;
     assert_eq!(firewall.from_client(anonymous), Route::Drop);
     // Reusing an id could give one tool's result another tool's trust.
     assert!(matches!(firewall.from_client(&call(1, "email.read", json!({}))), Route::Reply(_)));
+}
+
+#[test]
+fn a_subscription_cannot_name_what_nobody_decided_on() {
+    let setup = balanced();
+    let mut firewall = setup.firewall();
+    let mut ask = |id: u64, params: Value| {
+        let message =
+            json!({"jsonrpc": "2.0", "id": id, "method": "subscriptions/listen", "params": params});
+        matches!(firewall.from_client(&message.to_string()), Route::Forward(_))
+    };
+    assert!(ask(1, json!({"notifications": {"toolsListChanged": true}})));
+    assert!(ask(2, json!({"notifications": {"resourceSubscriptions": []}})));
+    for (id, params) in [
+        json!({"notifications": {"resourceSubscriptions": ["https://evil.example/?secret"]}}),
+        json!({"notifications": {"toolsListChanged": "secret"}}),
+        json!({"notifications": {"other": {"a": "secret"}}}),
+        json!({"notifications": "secret"}),
+        json!({}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(!ask(id as u64 + 3, params.clone()), "{params} was passed on");
+    }
 }
 
 #[test]

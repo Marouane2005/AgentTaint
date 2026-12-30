@@ -65,7 +65,7 @@ Tests are named after the invariant they try to violate. `cargo test --workspace
 
 | # | Invariant | Enforced by | Tested by |
 |---|---|---|---|
-| 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (3) |
+| 1 | **Mediation**: nothing is released before a recorded decision | Forwarding a call needs a `Permit`, which only `Gateway::authorize` creates. Unknown methods are refused. | `gateway`: `invariant_01_*` (6) |
 | 2 | **Fail closed** | Default deny in Cedar. Errors, panics, timeouts and lost state become a block. A policy in the kernel can only refuse, and refuses what it has no answer for. With `policy_bundle`, a gateway whose bundle is missing or refused does not start. If an anchor cannot take the last checkpoint, nothing more is logged or released. | `policy-engine`: `invariant_02_*` (3); `audit-log`: `invariant_02_*`; `policy-dsl` and `policy-backend-ebpf`: `invariant_02_*`; `sandbox-ebpf`: `invariant_02_*` (need root); `gateway`: `invariant_02_*` (6), `fail_closed.json` |
 | 3 | **No silent promotion** | Reconstruction yields at most `INFERRED`. Only the rule `declassify-trusted-authority` accepts a tainted value, and it is logged. A rule in the policy language that lets one pass has to say so. | `taint-engine` and `policy-dsl`: `invariant_03_*`; `policy-engine`: `declassification_is_recorded` |
 | 4 | **Label monotonicity** | Join is the minimum. Decoded forms are matched as well as the original. | `taint-engine`: `invariant_04_*` (2); `gateway`: `invariant_04_*`; `contracts`: lattice laws |
@@ -103,7 +103,8 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - Changes that a command makes to files are not decided one by one. A file read later counts as untrusted all the same.
 - GraphQL is recognised by its address or by parsing. Persisted queries and uploads are checked as plain requests.
 - Inside HTTPS, the egress proxy sees the host and port and nothing else. Data sent to a trusted host over TLS is not checked.
-- These MCP messages pass without a decision: listing, `initialize`, `prompts/get`, `completion/complete`, notifications, and the client's answers to requests the server makes. A server can receive data through them.
+- These MCP messages pass without a decision: listing, `initialize`, `server/discover`, `prompts/get`, `completion/complete`, notifications, subscriptions that name no resource, and the client's answers to requests the server makes. A server can receive data through them. In MCP 2026-07-28 those answers come with a repeated call (`inputResponses`, `requestState`). The call is decided again, but who approves it does not see them.
+- Over HTTP, MCP 2026-07-28 repeats the tool and some arguments in headers. The gateway writes them from the call it checked and drops the client's own, also those it does not know. After a restart it knows them once the client has listed the tools again.
 - The egress proxy resolves names itself and connects only to the address it checked. Its refusal of an internal address is logged as an observation, because the decision on the name came first. A caller that uses the HTTP check as a library has to check the address on its own.
 - Other programs of the same machine can use the MCP and egress listeners. They get no more than the agent would, but they share its session.
 - After a restart, a session that has already read something cannot continue: its calls are blocked. Start a new session.

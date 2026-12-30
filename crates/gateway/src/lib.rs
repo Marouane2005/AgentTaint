@@ -20,6 +20,7 @@ mod http;
 pub mod interceptors;
 mod mcp;
 pub mod mcp_http;
+mod mirror;
 #[cfg(not(fuzzing))]
 mod oidc;
 #[cfg(fuzzing)]

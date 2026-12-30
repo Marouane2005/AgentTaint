@@ -94,6 +94,8 @@ agenttaint-gateway serve-mcp --config demo/agenttaint.json --task "…" \
 
 One gateway process is one session with one client. Requests with a foreign `Host` or `Origin` header are refused, so a web page cannot reach it.
 
+Clients and servers need no change. Both ways work with MCP up to version 2026-07-28, also with a server that speaks only that one, and are tested with the official Python and TypeScript packages. What does not get through is a subscription to a single resource, tasks and other extensions, and a server's sign-in over OAuth: give the client a token in the `Authorization` header instead. If a server asks the user something in the middle of a call, in version 2026-07-28 the client makes the call again with the answer. Each time it is decided anew, so a held call needs an approval for each.
+
 ### In front of HTTP and HTTPS
 
 ```sh
@@ -106,6 +108,8 @@ HTTP_PROXY=http://127.0.0.1:8809 HTTPS_PROXY=http://127.0.0.1:8809 your-agent
 - **Internal addresses:** loopback, private, link-local and metadata addresses are refused, also when a public name resolves to one. List exceptions in `egress_allow_internal`.
 
 To let the proxy see what the agent's tools returned, run both in one process: `proxy` and `serve-mcp` take `--egress 127.0.0.1:8809`. A log has one writer, so two gateway processes cannot share a configuration.
+
+Connect to MCP servers with `serve-mcp` and not through this proxy. It would take what the client repeats from the server, such as the number of the session, for untrusted influence and block it.
 
 The variables only ask a program to use the proxy. Use the sandbox to leave it no other way.
 
@@ -572,6 +576,7 @@ TMPDIR=/dev/shm cargo bench -p agent-os-gateway --bench tenants   # 64 tenants a
 cargo +nightly fuzz run --target x86_64-unknown-linux-gnu policy fuzz/corpus/policy fuzz/seeds/policy   # one of the fuzz targets
 scripts/release.sh && scripts/test-release.sh           # everything a release consists of
 (cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance
+(cd sdks/python && uv run --group clients pytest tests/test_real_client.py)   # with the official MCP client and server
 (cd sdks/typescript && npm ci && npm run check && npm test)   # TypeScript SDK and conformance
 (cd sdks/go && go vet ./... && go test -count=1 -race ./...)   # Go SDK and conformance
 ```

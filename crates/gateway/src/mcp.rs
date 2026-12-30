@@ -1,4 +1,5 @@
 use crate::interceptors::Action;
+use crate::mirror::{META_VERSION, Mirror, is_self_contained};
 use crate::{Chain, Config, Gateway, Outcome, Permit, StartError, ToolConfig, explain};
 use agent_os_contracts::{
     ActionRequest, ContractVersion, OperationKind, PolicyDecision, RiskTier, SourceKind, SpanId,
@@ -15,6 +16,16 @@ const META_SPAN: &str = "agenttaint/span";
 const META_CAPABILITY: &str = "agenttaint/capability";
 const META_DECISION: &str = "agenttaint/decision";
 
+/// What stays of the `_meta` of a request that is rebuilt. Revisions without a
+/// handshake say in every request what `initialize` said once.
+const META_KEPT: &[&str] = &[
+    "progressToken",
+    META_VERSION,
+    "io.modelcontextprotocol/clientInfo",
+    "io.modelcontextprotocol/clientCapabilities",
+    "io.modelcontextprotocol/logLevel",
+];
+
 /// Client methods that do not act on the outside world. `tools/call` and
 /// `resources/read` go through the decision path; anything else is refused.
 const PASS_THROUGH: &[&str] = &[
@@ -26,6 +37,7 @@ const PASS_THROUGH: &[&str] = &[
     "prompts/list",
     "resources/list",
     "resources/templates/list",
+    "server/discover",
     "tools/list",
 ];
 
@@ -56,6 +68,7 @@ pub struct McpFirewall {
     tools: BTreeMap<String, ToolConfig>,
     default_risk: RiskTier,
     in_flight: HashMap<InFlightKey, InFlight>,
+    pub(crate) mirror: Mirror,
 }
 
 /// Channel and JSON-RPC id. Channels keep apart clients that count their
@@ -79,6 +92,7 @@ impl McpFirewall {
             tools: config.tools.clone(),
             default_risk: config.default_risk,
             in_flight: HashMap::new(),
+            mirror: Mirror::default(),
         }
     }
 
@@ -149,7 +163,10 @@ impl McpFirewall {
                     let origin = call.name.clone();
                     match self.decide(call, params.get("_meta")) {
                         Ok(permit) => (origin, call_message(&reply_to, &permit, &params)),
-                        Err(refusal) => return Route::Reply(refused(&reply_to, &refusal)),
+                        Err(refusal) => {
+                            let text = refused(&reply_to, &refusal, is_self_contained(&params));
+                            return Route::Reply(text);
+                        }
                     }
                 }
                 Err(_) => return Route::Reply(error(&reply_to, -32602, "malformed tool call")),
@@ -160,7 +177,9 @@ impl McpFirewall {
                 match self.decide(ToolCall { name: method.clone(), arguments }, params.get("_meta"))
                 {
                     Ok(_) => {
-                        let message = json!({"jsonrpc": "2.0", "id": reply_to, "method": method, "params": {"uri": uri}});
+                        let mut out = Map::from_iter([("uri".to_owned(), uri)]);
+                        keep_protocol_fields(&mut out, &params);
+                        let message = json!({"jsonrpc": "2.0", "id": reply_to, "method": method, "params": out});
                         (method.clone(), message)
                     }
                     Err(refusal) => {
@@ -173,6 +192,7 @@ impl McpFirewall {
                     }
                 }
             }
+            "subscriptions/listen" if only_flags(&params) => (method.clone(), message),
             known if PASS_THROUGH.contains(&known) => (method.clone(), message),
             _ => return Route::Reply(error(&reply_to, -32601, "method is not mediated")),
         };
@@ -224,6 +244,9 @@ impl McpFirewall {
         let Some(span) = self.observe(source, trust, &request.origin, content) else {
             return Route::Forward(error(&id, -32002, "result withheld: it could not be recorded"));
         };
+        if let ("tools/list", Some(result)) = (request.method.as_str(), message.get("result")) {
+            self.mirror.learn(result);
+        }
         if let Some(Value::Object(result)) = message.get_mut("result") {
             if let Value::Object(meta) = result.entry("_meta").or_insert_with(|| json!({})) {
                 meta.insert(META_SPAN.to_owned(), json!(span));
@@ -325,10 +348,38 @@ fn call_message(id: &Value, permit: &Permit, params: &Value) -> Value {
         ("name".to_owned(), json!(request.target)),
         ("arguments".to_owned(), arguments.into()),
     ]);
-    if let Some(token) = params.pointer("/_meta/progressToken").filter(|t| !t.is_object()) {
-        out.insert("_meta".to_owned(), json!({ "progressToken": token }));
-    }
+    keep_protocol_fields(&mut out, params);
     json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": out})
+}
+
+/// Adds what the protocol itself needs to a request that is rebuilt.
+fn keep_protocol_fields(out: &mut Map<String, Value>, params: &Value) {
+    let meta = params.get("_meta").and_then(Value::as_object).into_iter().flatten();
+    let kept: Map<String, Value> = meta
+        .filter(|(key, value)| {
+            META_KEPT.contains(&key.as_str()) && !(*key == "progressToken" && value.is_object())
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !kept.is_empty() {
+        out.insert("_meta".to_owned(), kept.into());
+    }
+    if is_self_contained(params) {
+        // The answers to what the server asked for in reply to the last try.
+        // The call itself was decided again.
+        for key in ["inputResponses", "requestState"] {
+            out.extend(params.get(key).map(|value| (key.to_owned(), value.clone())));
+        }
+    }
+}
+
+/// Whether a subscription only says which kinds of news it wants. One that names
+/// resources would tell the server something nobody decided on.
+fn only_flags(params: &Value) -> bool {
+    let wanted = params.get("notifications").and_then(Value::as_object);
+    wanted.is_some_and(|wanted| {
+        wanted.values().all(|v| v.is_boolean() || v.as_array().is_some_and(Vec::is_empty))
+    })
 }
 
 pub(crate) fn error(id: &Value, code: i32, message: &str) -> String {
@@ -344,7 +395,7 @@ pub(crate) fn summary(decision: &PolicyDecision) -> Value {
 }
 
 /// A refused call is reported as a tool error, which agents can read.
-fn refused(id: &Value, outcome: &Outcome) -> String {
+fn refused(id: &Value, outcome: &Outcome, self_contained: bool) -> String {
     let decision: &PolicyDecision = outcome.decision();
     let mut text = explain(decision);
     if let Outcome::Held { rejected, .. } = outcome {
@@ -355,16 +406,15 @@ fn refused(id: &Value, outcome: &Outcome) -> String {
             "\nA person must approve this decision; then repeat the call with the same arguments.",
         );
     }
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": {
-            "content": [{"type": "text", "text": text}],
-            "isError": true,
-            "_meta": { META_DECISION: summary(decision) },
-        },
-    })
-    .to_string()
+    let mut result = Map::from_iter([
+        ("content".to_owned(), json!([{"type": "text", "text": text}])),
+        ("isError".to_owned(), json!(true)),
+        ("_meta".to_owned(), json!({ META_DECISION: summary(decision) })),
+    ]);
+    if self_contained {
+        result.insert("resultType".to_owned(), json!("complete"));
+    }
+    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
 }
 
 /// All text in a JSON value: keys, strings, numbers, and JSON held in strings.
