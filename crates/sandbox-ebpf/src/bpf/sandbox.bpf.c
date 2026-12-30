@@ -135,12 +135,16 @@ static long (*repeat)(u32 times, void *body, void *context, u64 flags) = (void *
 // System calls on x86-64.
 enum {
 	OPEN = 2,
+	STAT = 4,
+	LSTAT = 6,
 	SOCKET = 41,
 	CONNECT = 42,
 	EXECVE = 59,
 	CREAT = 85,
 	OPENAT = 257,
+	NEWFSTATAT = 262,
 	EXECVEAT = 322,
+	STATX = 332,
 	CLONE3 = 435,
 	OPENAT2 = 437,
 };
@@ -947,9 +951,12 @@ int sys_exit(u64 *ctx)
 
 	u32 call = regs->orig_ax;
 	const char *path = 0;
-	if (call == OPEN || call == CREAT || call == EXECVE)
+	// A missing file is often found by a stat before any open. uutils cat does
+	// that, and reports the failed stat without opening the path.
+	if (call == OPEN || call == CREAT || call == EXECVE || call == STAT || call == LSTAT)
 		path = (void *)regs->di;
-	else if (call == OPENAT || call == OPENAT2 || call == EXECVEAT)
+	else if (call == OPENAT || call == OPENAT2 || call == EXECVEAT || call == NEWFSTATAT ||
+		 call == STATX)
 		path = (void *)regs->si;
 
 	int refused = s->refused;

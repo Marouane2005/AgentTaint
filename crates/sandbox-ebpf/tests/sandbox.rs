@@ -277,10 +277,9 @@ fn a_program_runs_and_its_denials_carry_its_name() {
             assert_eq!(fs::read_to_string(fixture.path("rw/copy")).unwrap(), "granted");
             let hidden = hidden.to_str().unwrap();
             for path in [hidden.to_owned(), format!("{hidden}-{agent}")] {
-                let wanted = serde_json::json!({
+                assert!(fixture.denied(serde_json::json!({
                     "path": path, "program": "cat", "session_id": "s", "agent_id": agent,
-                });
-                assert!(fixture.denied(wanted), "{:?}", fixture.denials());
+                })));
             }
             assert!(fixture.denied(serde_json::json!({"path": "../ro/file", "error": "EROFS"})));
             assert!(fixture.denials().iter().all(|d| {
