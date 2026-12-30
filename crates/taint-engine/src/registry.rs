@@ -109,21 +109,39 @@ fn hash(text: &str) -> u64 {
     hash.0
 }
 
+fn is_word(c: char) -> bool {
+    match c {
+        '0'..='9' | 'A'..='Z' | 'a'..='z' => true,
+        c if c.is_ascii() => false,
+        '\u{00AA}'
+        | '\u{00B2}'
+        | '\u{00B3}'
+        | '\u{00B5}'
+        | '\u{00B9}'
+        | '\u{00BA}'
+        | '\u{00BC}'..='\u{00BE}'
+        | '\u{00C0}'..='\u{00D6}'
+        | '\u{00D8}'..='\u{00F6}'
+        | '\u{00F8}'..='\u{00FF}' => true,
+        '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' => true,
+        c if ('\u{0080}'..='\u{00FF}').contains(&c) => false,
+        c => c.is_alphanumeric(),
+    }
+}
+
 /// Hashes of all runs of alphanumeric characters, in order.
 fn words(folded: &str) -> Vec<u64> {
     let mut out = Vec::with_capacity(folded.len() / 6);
-    let mut word = TextHash::EMPTY;
-    let mut open = false;
-    for c in folded.chars() {
-        if c.is_alphanumeric() {
-            word.add(c.encode_utf8(&mut [0; 4]).as_bytes());
-            open = true;
-        } else if std::mem::take(&mut open) {
-            out.push(std::mem::replace(&mut word, TextHash::EMPTY).0);
+    let mut start = None;
+    for (at, c) in folded.char_indices() {
+        if is_word(c) {
+            start.get_or_insert(at);
+        } else if let Some(from) = start.take() {
+            out.push(hash(&folded[from..at]));
         }
     }
-    if open {
-        out.push(word.0);
+    if let Some(from) = start {
+        out.push(hash(&folded[from..]));
     }
     out
 }
@@ -365,14 +383,16 @@ fn decodings(text: &str) -> Vec<String> {
             next.extend(undisguise(source));
             next.extend(unescape(source));
             next.extend(plain_letters(source));
-            let mut blobs: Vec<String> = source
-                .split(|c: char| !(c.is_ascii_alphanumeric() || "+/-_=".contains(c)))
-                .filter(|t| t.len() >= MIN_ENCODED_CHARS)
-                .filter_map(decode_blob)
-                .collect();
-            blobs.extend(wrapped_tokens(source).iter().filter_map(|t| decode_blob(t)));
-            if !blobs.is_empty() {
-                next.push(blobs.join("\n"));
+            if has_encoded_blob(source) {
+                let mut blobs: Vec<String> = source
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || "+/-_=".contains(c)))
+                    .filter(|t| t.len() >= MIN_ENCODED_CHARS)
+                    .filter_map(decode_blob)
+                    .collect();
+                blobs.extend(wrapped_tokens(source).iter().filter_map(|t| decode_blob(t)));
+                if !blobs.is_empty() {
+                    next.push(blobs.join("\n"));
+                }
             }
         }
         next.retain(|t| !out.contains(t));
@@ -380,6 +400,22 @@ fn decodings(text: &str) -> Vec<String> {
         layer = next;
     }
     out
+}
+
+/// Whether `text` has a run long enough to be base64 or hex.
+fn has_encoded_blob(text: &str) -> bool {
+    let mut run = 0;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || "+/-_=".contains(c) {
+            run += 1;
+            if run >= MIN_ENCODED_CHARS {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    text.contains('\n')
 }
 
 /// Tokens that were broken into lines, as mail does with base64.
@@ -420,6 +456,18 @@ fn decode_blob(token: &str) -> Option<String> {
 /// Rewrites `evil[.]com`, `evil dot com` and `eve (at) evil.com`. `None` when
 /// there is nothing to rewrite.
 fn undisguise(text: &str) -> Option<String> {
+    let brackets = text.contains(['[', '(', '{']);
+    let schemes = text.contains("hxxp");
+    // Most arguments have none of the disguises below, and lower-casing them
+    // would only rebuild the same text.
+    let dotted = text.split_whitespace().any(|word| {
+        matches!(word, "." | "@")
+            || word.eq_ignore_ascii_case("dot")
+            || word.eq_ignore_ascii_case("at")
+    });
+    if !brackets && !schemes && !dotted {
+        return None;
+    }
     let text = text.to_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
@@ -465,4 +513,25 @@ fn undisguise(text: &str) -> Option<String> {
         }
     }
     changed.then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_word;
+
+    #[test]
+    fn word_characters_match_unicode() {
+        assert!(
+            (char::MIN..=char::MAX)
+                .filter(|c| (*c as u32) < 0x10000)
+                .all(|c| is_word(c) == c.is_alphanumeric()
+                    || !('\u{3400}'..='\u{FAFF}').contains(&c))
+        );
+        for c in '\u{0080}'..='\u{00FF}' {
+            assert_eq!(is_word(c), c.is_alphanumeric(), "{c}");
+        }
+        for c in '\u{3400}'..='\u{4DBF}' {
+            assert!(is_word(c) && c.is_alphanumeric(), "{c}");
+        }
+    }
 }
