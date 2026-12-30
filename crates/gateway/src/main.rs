@@ -1,5 +1,7 @@
 //! Command line of the AgentTaint Gateway.
 
+mod cli_rewind;
+
 use agent_os_audit_log::{generate_key_pair, read_signing_key, read_verifying_key, verify_log};
 use agent_os_capabilities::{Chain, delegate, ids, issue, revoke};
 use agent_os_contracts::{
@@ -230,6 +232,12 @@ enum Command {
     PolicyBundle {
         #[command(subcommand)]
         action: BundleAction,
+    },
+    /// Settle journaled calls whose outcome nobody knows: list them, record what
+    /// you found out, and undo one with its compensating tool.
+    Rewind {
+        #[command(subcommand)]
+        action: cli_rewind::Action,
     },
     /// Say what an agent may do: issue, delegate or revoke a capability.
     Capability {
@@ -490,11 +498,15 @@ impl Beside {
 
 impl Session {
     fn open(&self) -> Result<McpFirewall, Failure> {
+        self.open_with(&Config::load(&self.config)?)
+    }
+
+    fn open_with(&self, config: &Config) -> Result<McpFirewall, Failure> {
         let id = match &self.session {
             Some(id) => id.clone(),
             None => random_id()?,
         };
-        let mut firewall = McpFirewall::open(&Config::load(&self.config)?, &id)?;
+        let mut firewall = McpFirewall::open(config, &id)?;
         if let Some(file) = &self.capability {
             firewall.gateway().present(read_chain(file)?);
         }
@@ -595,6 +607,7 @@ fn run() -> ExitCode {
             action: FleetAction::Push { config, key, operator, tenant, gateway, bundle },
         } => push(&config, &key, &operator, (tenant.as_deref(), gateway.as_deref()), &bundle),
         Command::PolicyBundle { action } => policy_bundle(action),
+        Command::Rewind { action } => cli_rewind::rewind(action),
         Command::Capability { action } => capability(action),
         Command::Anchor { config } => anchor_log(&config),
         Command::Verify { log, public_key } => verify(&log, &public_key),
@@ -779,8 +792,10 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Failure> {
 }
 
 fn evaluate(session: &Session) -> Result<ExitCode, Failure> {
-    let mut firewall = session.open()?;
-    let root = Config::load(&session.config)?.workspace.map(|w| w.root);
+    // Nothing is forwarded here, so there is nothing to journal.
+    let config = Config { rewind: None, ..Config::load(&session.config)? };
+    let mut firewall = session.open_with(&config)?;
+    let root = config.workspace.map(|w| w.root);
     let mut all_passed = true;
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -955,16 +970,27 @@ fn proxy(session: &Session, beside: &Beside, server: &[String]) -> Result<ExitCo
     let requests = Arc::clone(&firewall);
     std::thread::spawn(move || {
         if let Err(error) = relay_requests(&requests, to_server) {
+            end(&requests);
             eprintln!("agenttaint-gateway: {error}");
             std::process::exit(2);
         }
     });
-    if let Err(error) = relay_responses(&firewall, from_server) {
+    let relayed = relay_responses(&firewall, from_server);
+    end(&firewall);
+    if let Err(error) = relayed {
         child.kill()?;
         return Err(error);
     }
     let status = child.wait()?;
     Ok(status.code().and_then(|c| u8::try_from(c).ok()).map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+/// Answers the journaled calls that the server will not answer any more.
+fn end(firewall: &Mutex<McpFirewall>) {
+    let answers = firewall.lock().map(|mut firewall| firewall.close_channel(""));
+    for answer in answers.unwrap_or_default() {
+        let _ = respond(&answer);
+    }
 }
 
 fn relay_requests(firewall: &Mutex<McpFirewall>, mut to_server: impl Write) -> Result<(), Failure> {
@@ -978,6 +1004,11 @@ fn relay_requests(firewall: &Mutex<McpFirewall>, mut to_server: impl Write) -> R
             Route::Forward(text) => {
                 writeln!(to_server, "{text}")?;
                 to_server.flush()?;
+                let sent: Value = serde_json::from_str(&text)?;
+                if let Some(id) = sent.get("id").filter(|_| sent.get("method").is_some()) {
+                    let unrecorded = lock(firewall)?.sent_on("", id);
+                    unrecorded.map(|text| respond(&text)).transpose()?;
+                }
             }
             Route::Reply(text) => respond(&text)?,
             Route::Drop => {}

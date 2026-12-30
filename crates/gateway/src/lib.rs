@@ -28,6 +28,7 @@ pub mod oidc;
 mod policies;
 pub mod policy_bundle;
 pub mod replay;
+pub mod rewind;
 mod roles;
 #[cfg(not(fuzzing))]
 mod wire;
@@ -81,6 +82,8 @@ pub enum StartError {
     Audit(#[from] OpenError),
     #[error("cannot anchor the audit log: {0}")]
     Anchoring(std::io::Error),
+    #[error("the journal of calls cannot be used: {0}")]
+    Rewind(String),
     #[error("cannot record: {0}")]
     Recording(#[from] std::io::Error),
 }
@@ -166,6 +169,8 @@ pub struct Gateway {
     observed: HashMap<String, Vec<SpanId>>,
     /// Where approvers leave signed answers to held decisions.
     answers: Option<PathBuf>,
+    /// Set when forwarded calls are journaled.
+    journal: Option<rewind::Journal>,
     world: World,
 }
 
@@ -177,6 +182,7 @@ struct Memory {
     observed: HashMap<String, Vec<SpanId>>,
     /// What the log says about policy bundles, oldest first.
     activations: Vec<String>,
+    journal: Option<rewind::Journal>,
 }
 
 impl Memory {
@@ -195,7 +201,8 @@ impl Memory {
         let swarms = config.agents.as_ref().map(Swarms::new).transpose()?;
         let approvals = ApprovalLedger::new(approver);
         let (observed, activations) = (HashMap::new(), Vec::new());
-        Ok(Self { approvals, rights, swarms, observed, activations })
+        let journal = config.rewind.as_ref().map(|_| rewind::Journal::default());
+        Ok(Self { approvals, rights, swarms, observed, activations, journal })
     }
 
     /// Replays one verified audit record.
@@ -206,6 +213,9 @@ impl Memory {
         }
         if let Some(swarms) = &mut self.swarms {
             swarms.restore(record);
+        }
+        if let Some(journal) = &mut self.journal {
+            journal.restore(record);
         }
         if record.event.kind == EventKind::PolicyActivated {
             self.activations.push(record.payload.get().to_owned());
@@ -228,7 +238,7 @@ pub fn system_clock() -> u64 {
 impl Gateway {
     pub fn new(parts: Components) -> Self {
         let (observed, world) = (HashMap::new(), World::Live);
-        Self { parts, rights: None, swarms: None, observed, answers: None, world }
+        Self { parts, rights: None, swarms: None, observed, answers: None, journal: None, world }
     }
 
     /// Builds a gateway from configuration. Fails if the policy does not load
@@ -244,6 +254,9 @@ impl Gateway {
         let now = system_clock();
         let mut audit = anchors::open_log(config, now, |record| memory.restore(record))?;
         policy_bundle::activate(config, &memory.activations, &mut audit, now)?;
+        if let Some((rewind, journal)) = config.rewind.as_ref().zip(memory.journal.take()) {
+            memory.journal = Some(journal.open(rewind, &config.audit_log, &mut audit, now)?);
+        }
         let mut world = World::Live;
         if let Some(path) = &config.recording {
             let mut recorder = Recorder::open(path)?;
@@ -279,6 +292,7 @@ impl Gateway {
             swarms: memory.swarms,
             observed: memory.observed,
             answers: Some(config.approvals_dir.clone()),
+            journal: memory.journal,
             world,
         }
     }

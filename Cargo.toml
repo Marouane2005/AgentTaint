@@ -22,6 +22,7 @@ agent-os-graphql-inspect = { path = "crates/graphql-inspect" }
 agent-os-audit-log = { path = "crates/audit-log" }
 agent-os-kernel-bus = { path = "crates/kernel-bus" }
 agent-os-replay-db = { path = "crates/replay-db" }
+agent-os-rewind = { path = "crates/rewind" }
 agent-os-scheduler = { path = "crates/scheduler" }
 
 aws-lc-rs = { version = "1.13", default-features = false, features = ["aws-lc-sys"] }
@@ -36,6 +37,8 @@ hex = "0.4"
 graphql-parser = "0.4"
 httparse = "1.10"
 idna = "1.1"
+# Without its default features, a schema cannot make it read files or addresses.
+jsonschema = { version = "0.68", default-features = false }
 landlock = "0.4.8"
 libc = "0.2"
 nix = "0.32"

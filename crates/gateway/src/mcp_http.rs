@@ -18,7 +18,7 @@ use std::time::Duration;
 use url::{Host, Url};
 
 const PATH: &str = "/mcp";
-const MAX_MESSAGE: u64 = 16 << 20;
+pub(crate) const MAX_MESSAGE: u64 = 16 << 20;
 const MAX_SESSIONS: usize = 1024;
 const MAX_SESSION_ID: usize = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -97,8 +97,8 @@ impl Upstream {
         Err(last)
     }
 
-    /// Passes on a client's message. `mirrored` are the headers that repeat
-    /// parts of it.
+    /// Passes on a client's message, and calls `sent` before it waits for the
+    /// answer. `mirrored` are the headers that repeat parts of the message.
     fn exchange(
         &self,
         socket: TcpStream,
@@ -106,6 +106,7 @@ impl Upstream {
         client: &Headers,
         mirrored: &[(String, String)],
         body: Option<&str>,
+        sent: impl FnOnce(),
     ) -> Result<Answer, wire::WireError> {
         let accept = match method {
             "GET" => EVENT_STREAM,
@@ -119,7 +120,9 @@ impl Upstream {
             headers.extend(client.get(name).map(|value| (*name, value)));
         }
         headers.extend(mirrored.iter().map(|(name, value)| (name.as_str(), value.as_str())));
-        self.send(socket, method, &headers, body.map(str::as_bytes))
+        let stream = self.write(socket, method, &headers, body.map(str::as_bytes))?;
+        sent();
+        read_response(BufReader::new(stream), method)
     }
 
     /// Sends one request over `socket` and reads the head of the answer.
@@ -131,6 +134,17 @@ impl Upstream {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<Answer, wire::WireError> {
+        let stream = self.write(socket, method, headers, body)?;
+        read_response(BufReader::new(stream), method)
+    }
+
+    fn write(
+        &self,
+        socket: TcpStream,
+        method: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<Box<dyn Duplex>, wire::WireError> {
         let mut stream: Box<dyn Duplex> = match &self.tls {
             None => Box::new(socket),
             Some((config, name)) => {
@@ -149,7 +163,7 @@ impl Upstream {
         write_head(&mut stream, &format!("{method} {target} HTTP/1.1"), headers)?;
         stream.write_all(body.unwrap_or_default())?;
         stream.flush()?;
-        read_response(BufReader::new(stream), method)
+        Ok(stream)
     }
 }
 
@@ -273,7 +287,7 @@ impl McpHttp {
             }
             ("GET", session) => self.listen(stream, &request.headers, session),
             ("DELETE", Some(session)) => {
-                let answer = self.ask(stream, "DELETE", &request.headers, &[], None);
+                let answer = self.ask(stream, "DELETE", &request.headers, &[], None, || ());
                 match answer.map(|a| a.status) {
                     Ok(200..=299 | 404) => {
                         self.forget(&session)?;
@@ -301,10 +315,11 @@ impl McpHttp {
         headers: &Headers,
         mirrored: &[(String, String)],
         body: Option<&str>,
+        sent: impl FnOnce(),
     ) -> Result<Answer, wire::WireError> {
         let socket = self.upstream.connect()?;
         watch(client, &socket)?;
-        self.upstream.exchange(socket, method, headers, mirrored, body)
+        self.upstream.exchange(socket, method, headers, mirrored, body, sent)
     }
 
     fn post(
@@ -346,7 +361,15 @@ impl McpHttp {
         // Only requests get an answer.
         let id = parsed.get("id").filter(|_| method.is_some());
         let mirrored = self.firewall()?.mirror.headers(parsed);
-        let answer = self.ask(client, "POST", headers, &mirrored, Some(message));
+        let mut unrecorded = None;
+        let answer = self.ask(client, "POST", headers, &mirrored, Some(message), || {
+            if let (Some(id), Ok(mut firewall)) = (id, self.firewall()) {
+                unrecorded = firewall.sent_on(channel, id);
+            }
+        });
+        if let Some(text) = unrecorded {
+            return Err(json(text));
+        }
         let Some(id) = id else {
             return Err(match answer.map(|a| a.status) {
                 Ok(200..=299) => Reply { status: 202, headers: Vec::new(), body: Vec::new() },
@@ -419,8 +442,7 @@ impl McpHttp {
     /// Answers a request in the server's place. Goes through the firewall like
     /// an answer would, which also closes the request.
     fn failed(&self, channel: &str, id: &Value, message: &str) -> Result<Reply, Reply> {
-        let text = error(id, -32003, message);
-        match self.firewall()?.from_server_on(channel, &text) {
+        match self.firewall()?.fail_on(channel, id, message) {
             Route::Forward(text) => Ok(json(text)),
             _ => Ok(refusal(502, "the server failed")),
         }
@@ -433,7 +455,9 @@ impl McpHttp {
         let expired: Vec<String> = sessions.drain(..excess).collect();
         drop(sessions);
         let mut firewall = self.firewall()?;
-        expired.iter().for_each(|old| firewall.close_channel(old));
+        for old in expired {
+            firewall.close_channel(&old);
+        }
         Ok(())
     }
 
@@ -448,7 +472,7 @@ impl McpHttp {
         if !headers.get("accept").unwrap_or_default().contains(EVENT_STREAM) {
             return Err(refusal(405, "this endpoint only streams events"));
         }
-        let answer = self.ask(client, "GET", headers, &[], None);
+        let answer = self.ask(client, "GET", headers, &[], None, || ());
         let answer = answer.map_err(|_| refusal(502, "the server could not be reached"))?;
         match answer.status {
             200 if is(&answer.headers, EVENT_STREAM) => {
@@ -510,6 +534,14 @@ impl McpHttp {
         }
         Ok(())
     }
+}
+
+/// The messages of an event stream, until it ends.
+pub(crate) fn messages(body: impl Read) -> impl Iterator<Item = String> {
+    let mut reader = BufReader::new(body);
+    std::iter::from_fn(move || Event::read(&mut reader).ok().flatten())
+        .map(|event| event.data)
+        .filter(|data| !data.is_empty())
 }
 
 /// One server-sent event.

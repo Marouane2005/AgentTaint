@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, ClassVar, TypeVar, Union
 
-CONTRACT_VERSION = "1.8"
+CONTRACT_VERSION = "1.9"
 
 # Unsigned numbers as wide as in the Rust types.
 U8 = Annotated[int, 2**8]
@@ -256,6 +256,7 @@ class EventKind(str, Enum):
     ROLE_CHANGED = "role_changed"
     CONTROL_ACTION = "control_action"
     POLICY_ACTIVATED = "policy_activated"
+    CALL_JOURNALED = "call_journaled"
     LOG_RECOVERED = "log_recovered"
 
 

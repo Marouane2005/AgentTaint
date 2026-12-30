@@ -232,6 +232,16 @@ function describe(event) {
       inside: [facts({ Name: payload.name, Version: payload.version, "SHA-256": payload.sha256, Publisher: payload.publisher, "Policy digest": payload.policy_digest, Contract: payload.contract_version, Event: event.sequence })],
     };
   }
+  if (kind === "call_journaled") {
+    const step = words((payload.event ?? "").toLowerCase());
+    const isDoubtful = /IN_DOUBT|TRANSPORT_LOST/.test(`${payload.event} ${payload.outcome}`);
+    const { epoch, event: _, ...rest } = payload;
+    return {
+      type: isDoubtful ? "CONFIRM" : "read", word: isDoubtful ? "In doubt" : "Journal", name: payload.tool ?? payload.call_id ?? payload.compensation_id ?? "gateway",
+      gist: step, reason: words((payload.decision ?? payload.outcome ?? "").toLowerCase()),
+      inside: [facts({ ...rest, target: rest.target && `${rest.target.minor} minor units of ${rest.target.currency_code}`, Session: event.session, Lease: epoch, Event: event.sequence })],
+    };
+  }
   if (kind === "control_action") {
     const { right, reason, asked } = payload.detail;
     const isRefused = payload.action === "refused" || Boolean(reason);

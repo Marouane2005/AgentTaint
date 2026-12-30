@@ -1,5 +1,6 @@
 use crate::interceptors::Action;
 use crate::mirror::{META_VERSION, Mirror, is_self_contained};
+use crate::rewind::Refusal;
 use crate::{Chain, Config, Gateway, Outcome, Permit, StartError, ToolConfig, explain};
 use agent_os_contracts::{
     ActionRequest, ContractVersion, OperationKind, PolicyDecision, RiskTier, SourceKind, SpanId,
@@ -11,10 +12,12 @@ use std::collections::{BTreeMap, HashMap};
 
 const META_APPROVAL: &str = "agenttaint/approval";
 const META_LINEAGE: &str = "agenttaint/lineage";
-const META_SPAN: &str = "agenttaint/span";
+pub(crate) const META_SPAN: &str = "agenttaint/span";
 /// A capability chain, for agents that share a session.
 const META_CAPABILITY: &str = "agenttaint/capability";
 const META_DECISION: &str = "agenttaint/decision";
+/// The id of a call in the journal.
+pub(crate) const META_CALL: &str = "agenttaint/call";
 
 /// What stays of the `_meta` of a request that is rebuilt. Revisions without a
 /// handshake say in every request what `initialize` said once.
@@ -54,6 +57,8 @@ struct InFlight {
     method: String,
     /// Tool name for calls, method otherwise.
     origin: String,
+    /// Its id in the journal, if a contract covers it and it is unsettled.
+    call_id: Option<String>,
 }
 
 /// Mediates one MCP session. The transport hands it every message, one JSON
@@ -132,9 +137,44 @@ impl McpFirewall {
         &self.agent_id
     }
 
-    /// Forgets the unanswered requests of a channel that was closed.
-    pub fn close_channel(&mut self, channel: &str) {
-        self.in_flight.retain(|(of, _), _| of != channel);
+    /// Forgets the unanswered requests of a channel that was closed. Journaled
+    /// calls among them come into doubt, and get the answers returned here.
+    pub fn close_channel(&mut self, channel: &str) -> Vec<String> {
+        let mut answers = Vec::new();
+        let (gateway, session) = (&mut self.gateway, &self.session_id);
+        self.in_flight.retain(|(of, id), request| {
+            if let Some(call) = request.call_id.take_if(|_| of == channel) {
+                gateway.lost(session, &call);
+                let id = serde_json::from_str(id).unwrap_or_default();
+                answers.push(Refusal::lost(&call, "the server ended").text(&id));
+            }
+            of != channel
+        });
+        answers
+    }
+
+    /// Notes that the request `id` was written to the server. The answer is for
+    /// the client if that could not be recorded; the server's will be dropped.
+    pub fn sent_on(&mut self, channel: &str, id: &Value) -> Option<String> {
+        let key = (channel.to_owned(), id.to_string());
+        let call = self.in_flight.get(&key)?.call_id.clone()?;
+        let refusal = self.gateway.forwarded(&self.session_id, &call).err()?;
+        self.in_flight.remove(&key);
+        Some(refusal.text(id))
+    }
+
+    /// Answers a request in the place of a server that did not. Goes the way of
+    /// an answer, which also closes the request.
+    pub fn fail_on(&mut self, channel: &str, id: &Value, message: &str) -> Route {
+        let request = self.in_flight.get_mut(&(channel.to_owned(), id.to_string()));
+        let text = match request.and_then(|request| request.call_id.take()) {
+            Some(call) => {
+                self.gateway.lost(&self.session_id, &call);
+                Refusal::lost(&call, message).text(id)
+            }
+            None => error(id, -32003, message),
+        };
+        self.from_server_on(channel, &text)
     }
 
     pub fn is_in_flight(&self, channel: &str, id: &Value) -> bool {
@@ -172,6 +212,7 @@ impl McpFirewall {
         if id.is_none() {
             // A call without an id could not be answered or traced.
             return match method.starts_with("notifications/") {
+                true if !self.note_cancel(channel, &method, &message) => Route::Drop,
                 true => Route::Forward(message.to_string()),
                 false => Route::Drop,
             };
@@ -183,12 +224,19 @@ impl McpFirewall {
             return Route::Reply(error(&reply_to, -32600, "request id is invalid or in use"));
         }
         let params = message.get("params").cloned().unwrap_or_default();
+        let mut call_id = None;
         let (origin, forward) = match method.as_str() {
             "tools/call" => match serde_json::from_value::<ToolCall>(params.clone()) {
                 Ok(call) => {
                     let origin = call.name.clone();
                     match self.decide(call, params.get("_meta")) {
-                        Ok(permit) => (origin, call_message(&reply_to, &permit, &params)),
+                        Ok(permit) => {
+                            match self.gateway.intend(&permit, &reply_to, &params) {
+                                Ok(journaled) => call_id = journaled,
+                                Err(refusal) => return Route::Reply(refusal.text(&reply_to)),
+                            }
+                            (origin, call_message(&reply_to, &permit, &params))
+                        }
                         Err(refusal) => {
                             let text = refused(&reply_to, &refusal, is_self_contained(&params));
                             return Route::Reply(text);
@@ -222,8 +270,10 @@ impl McpFirewall {
             known if PASS_THROUGH.contains(&known) => (method.clone(), message),
             _ => return Route::Reply(error(&reply_to, -32601, "method is not mediated")),
         };
-        self.in_flight
-            .insert((channel.to_owned(), reply_to.to_string()), InFlight { method, origin });
+        self.in_flight.insert(
+            (channel.to_owned(), reply_to.to_string()),
+            InFlight { method, origin, call_id },
+        );
         Route::Forward(forward.to_string())
     }
 
@@ -253,6 +303,12 @@ impl McpFirewall {
         let Some(request) = self.in_flight.remove(&(channel.to_owned(), id.to_string())) else {
             return Route::Drop;
         };
+        if let Some(call) = &request.call_id {
+            // On disk before the agent sees it, and without what is added below.
+            if let Err(refusal) = self.gateway.answered(&self.session_id, call, &message) {
+                return Route::Forward(refusal.text(&id));
+            }
+        }
         let (source, trust) = match request.method.as_str() {
             "tools/call" => (
                 SourceKind::ToolResult,
@@ -274,9 +330,22 @@ impl McpFirewall {
             drop_own_keys(result.get_mut("_meta"));
             if let Value::Object(meta) = result.entry("_meta").or_insert_with(|| json!({})) {
                 meta.insert(META_SPAN.to_owned(), json!(span));
+                if let Some(call) = request.call_id {
+                    meta.insert(META_CALL.to_owned(), call.into());
+                }
             }
         }
         Route::Forward(Value::Object(message).to_string())
+    }
+
+    /// Records a cancelled call before the server hears of it. False if that
+    /// failed, and the call goes on as if nobody had cancelled it.
+    fn note_cancel(&mut self, channel: &str, method: &str, message: &Value) -> bool {
+        let id =
+            message.pointer("/params/requestId").filter(|_| method == "notifications/cancelled");
+        let request = id.and_then(|id| self.in_flight.get(&(channel.to_owned(), id.to_string())));
+        let Some(call) = request.and_then(|request| request.call_id.clone()) else { return true };
+        self.gateway.cancelled(&self.session_id, &call).is_ok()
     }
 
     fn observe(
@@ -340,8 +409,7 @@ impl McpFirewall {
         (request, tool.map_or(self.default_risk, |t| t.risk))
     }
 
-    /// Decides on an action that another interceptor saw.
-    #[cfg(unix)]
+    /// Decides on an action that does not come from the client.
     pub(crate) fn decide_action(&mut self, action: Action, chain: Option<Chain>) -> Outcome {
         let (request, risk) = self.typed(action);
         match chain {

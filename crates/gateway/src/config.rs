@@ -1,5 +1,6 @@
 use crate::Role;
 use crate::policy_bundle::{Activation, BundleError, PolicyBundleConfig};
+use crate::rewind::RewindConfig;
 use agent_os_audit_log::{
     KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
 };
@@ -292,6 +293,10 @@ pub struct Config {
     /// text. Off if left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<PathBuf>,
+    /// Journals the calls of the tools in a contract, so that none is lost sight
+    /// of. Off if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind: Option<RewindConfig>,
     /// Without it, only links with an access token open the dashboard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInConfig>,
@@ -394,6 +399,7 @@ impl Config {
             capabilities: None,
             agents: None,
             recording: None,
+            rewind: None,
             sign_in: None,
             fleet: None,
             max_session_bytes: max_session_bytes(),
@@ -445,6 +451,9 @@ impl Config {
         }
         config.recording = config.recording.take().map(|file| base.join(file));
         config.policy_file = config.policy_file.take().map(|file| base.join(file));
+        if let Some(rewind) = &mut config.rewind {
+            rewind.contract = base.join(&rewind.contract);
+        }
         if let Some(bundle) = &mut config.policy_bundle {
             bundle.file = base.join(&bundle.file);
             for key in &mut bundle.publisher_public_keys {
@@ -517,6 +526,7 @@ impl Config {
                 .chain(certificates.map(|a| &a.certificates))
                 .chain(&config.recording)
                 .chain(&config.policy_file)
+                .chain(config.rewind.iter().map(|r| &r.contract))
                 .chain(bundle)
                 .map(PathBuf::as_path);
             // Nor may a command replace the sandbox of the next one.
