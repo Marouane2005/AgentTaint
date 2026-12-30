@@ -186,6 +186,49 @@ agenttaint-gateway proxy --config demo/agenttaint.json --session s1 --capability
 
 Every action then needs a capability that covers it, and no approval can replace one. A helper agent gets its own with `capability delegate --from lead.json`, never for more than the original, and presents it in `_meta` as `agenttaint/capability`. Its calls are logged under its own name and count against both budgets. What a capability grants is logged when it is first used. `capability revoke` takes a capability back, with all that came from it. The [crate's README](crates/capabilities/README.md) lists what a resource can be.
 
+### Limit tokens, money and network traffic
+
+`capability issue` and `delegate` take three more limits, each of them optional:
+
+```sh
+agenttaint-gateway capability issue --key demo/issuer.key --agent agent --session s1 \
+  --operation mcp_tool --operation http_request --resource "*" --calls 500 \
+  --tokens 200000 --cost-micros 2500000 --network-bytes 50000000 > lead.json
+agenttaint-gateway capability usage --config demo/agenttaint.json --log-public-key demo/log.pub
+```
+
+`usage` prints a line of JSON for each capability with its limits and what was used. The dashboard, `agenttaint-gateway agents` and the SDKs show the same.
+
+- **An agent and everyone it starts** share a limit. A helper gets the limits of its starter unless it is given less.
+- **Network bytes** are those of the messages: what the egress proxy exchanges with servers, also for sandboxed commands, and what goes to an MCP server and comes back. TCP and IP headers are not in it. What passes through a session's egress proxy counts for the capability the session was started with, whichever agent caused it.
+- **Money** is in millionths of whatever currency your price table uses, and always a whole number. Costs are rounded up.
+- **Before anything is sent**, what it needs is reserved, so calls at the same time cannot pass a limit together. A transfer that reaches the limit is cut there: a plain HTTP answer is withheld, and a TLS connection is closed.
+- **When a budget is used up**, the agent waits: every further action is held with the reason `budget-exhausted`, and so is one that needs more than is left. Approving an action releases it once, with up to 16 MiB of traffic beyond the limit. Everything else keeps waiting. To let the agent go on, issue a new capability.
+- **After a restart** the counts are rebuilt from the log. What was reserved for a call that never ended stays counted in full.
+
+Tokens and money need prices, in `agenttaint.json`:
+
+```json
+"budgets": {
+  "models": {
+    "small-model": {
+      "input_micros_per_million": 1000000,
+      "output_micros_per_million": 5000000,
+      "max_output_tokens": 8192
+    }
+  },
+  "model_endpoints": ["http://127.0.0.1:8080"],
+  "reporter_secret_file": "reporter.secret"
+}
+```
+
+There are two ways to count them, and nothing the agent says itself is one:
+
+- **The program that calls the model** reserves before each request and reports afterwards, over the [interceptors socket](docs/PLUGINS.md#count-tokens-and-money). It proves who it is with the secret in `reporter_secret_file`, at least 32 characters that the agent cannot read. This is the way for models behind HTTPS.
+- **The egress proxy** reads requests and answers of the servers in `model_endpoints`, which speak plain HTTP, such as a model gateway of your own. Models that have no price are refused there. If an answer does not say what was used, the whole reservation counts.
+
+If a model charges several prices for input, such as for cached tokens, enter the highest one.
+
 ### Several agents
 
 Agents that work together share one session, and each shows its own capability:
@@ -281,7 +324,7 @@ This prints an address with an access token that is valid until the command ends
 
 - **Activity and Approvals:** decisions as they are made, and held calls to approve or deny.
 - **Sessions:** what a session read, and which arguments of which action it ended up in.
-- **Agents:** what each one may do, how much of its budget is used, and a button that stops the session.
+- **Agents:** what each one may do, how much of its budgets is used, who waits because one is used up, and a button that stops the session.
 - **Replay:** any event with everything that was known at the time, and where two sessions went apart.
 - **Policy:** edits `policy_file`. A draft is checked while you type, and simulated against every recorded decision before you save it. Gateways use it from their next start.
 - **Sandbox:** the rules commands run under, whether this host can enforce them, every run and every network request.
@@ -525,6 +568,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment`, `network`, `sandbox`, the program that runs the commands, and `denials`, to log what they were refused (with `agenttaint-sandbox-ebpf`). |
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
+| `budgets` | [Counts tokens and money](#limit-tokens-money-and-network-traffic): `models` with their prices, `model_endpoints` and `reporter_secret_file`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
 | `sign_in` | Lets people [sign in to the dashboard](#sign-in-with-an-identity-provider) at an OpenID Connect provider. |
 | `fleet` | Lets people [answer and stop from a fleet page](#answer-and-stop-from-the-fleet-page), and hand over policy bundles. Off if left out. |

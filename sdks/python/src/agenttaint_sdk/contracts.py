@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, ClassVar, TypeVar, Union
 
-CONTRACT_VERSION = "1.8"
+CONTRACT_VERSION = "1.9"
 
 # Unsigned numbers as wide as in the Rust types.
 U8 = Annotated[int, 2**8]
@@ -256,7 +256,14 @@ class EventKind(str, Enum):
     ROLE_CHANGED = "role_changed"
     CONTROL_ACTION = "control_action"
     POLICY_ACTIVATED = "policy_activated"
+    BUDGET_CHARGED = "budget_charged"
     LOG_RECOVERED = "log_recovered"
+
+
+class BudgetKind(str, Enum):
+    TOKENS = "tokens"
+    COST_MICROS = "cost_micros"
+    NETWORK_BYTES = "network_bytes"
 
 
 class SealKind(str, Enum):
@@ -424,6 +431,27 @@ class AuditEvent(Contract):
 
 
 @dataclass(frozen=True)
+class Usage(Contract):
+    """An amount of everything that is counted against budgets."""
+
+    tokens: U64
+    #: Millionths of the currency of the operator's price table.
+    cost_micros: U64
+    network_bytes: U64
+
+
+@dataclass(frozen=True)
+class BudgetShortage(Contract):
+    """A budget that is used up, or too small for an action."""
+
+    capability: str
+    budget: BudgetKind
+    limit: U64
+    used: U64
+    wanted: U64
+
+
+@dataclass(frozen=True)
 class DecisionRecord(Contract):
     """Payload of a decision event."""
 
@@ -436,6 +464,12 @@ class DecisionRecord(Contract):
     )
     #: How long the gateway took, in microseconds.
     decided_in_us: U64 | None = field(default=None, metadata={"left_out_if_empty": True})
+    #: What was set aside for it before it was released.
+    reserved: Usage | None = field(default=None, metadata={"left_out_if_empty": True})
+    #: Why it was held with the reason ``budget-exhausted``.
+    shortages: tuple[BudgetShortage, ...] = field(
+        default=(), metadata={"optional": True, "left_out_if_empty": True}
+    )
 
 
 @dataclass(frozen=True)
@@ -454,10 +488,16 @@ class Seal(Contract):
 
 @dataclass(frozen=True)
 class CapabilityBudget(Contract):
+    """No limit of a kind if it is None."""
+
     _closed = True
 
     max_calls: U64
     max_children: U32
+    max_tokens: U64 | None = field(default=None, metadata={"left_out_if_empty": True})
+    #: Millionths of the currency of the operator's price table.
+    max_cost_micros: U64 | None = field(default=None, metadata={"left_out_if_empty": True})
+    max_network_bytes: U64 | None = field(default=None, metadata={"left_out_if_empty": True})
 
 
 @dataclass(frozen=True)

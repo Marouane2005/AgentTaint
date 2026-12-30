@@ -104,7 +104,7 @@ err = helper.Send(ctx, "lead", "The build passes.")
 message, err := lead.Receive(ctx, 5*time.Second) // message.Sender, message.Text, message.Tainted
 ```
 
-Give the program of the helper its `Capability()`. An `Agent` has the methods of `Workspace` as well.
+Give the program of the helper its `Capability()`. An `Agent` has the methods of `Workspace` as well. A `Grant` can also limit `Tokens`, `CostMicros` and `NetworkBytes`, and `lead.Budget(ctx)` says what is used and what is left.
 
 ## In front of something else
 
@@ -120,6 +120,17 @@ err = guard.Decide(ctx, agenttaint.Action{
 	Arguments: map[string]any{"account": account},
 	Kinds:     map[string]agenttaint.ArgumentKind{"account": "opaque"},
 }, &checked)
+```
+
+With `budgets` in the configuration, the program that calls the model counts for them. [PLUGINS.md](../../docs/PLUGINS.md#count-tokens-and-money) has the rules.
+
+```go
+guard.ReporterSecret = secret
+most := uint64(2000)
+held, err := guard.Reserve(ctx, agenttaint.ModelRequest{ // before the request is sent
+	Model: "small-model", InputTokens: 1200, MaxOutputTokens: &most,
+})
+used, err := guard.Report(ctx, held.ID, "small-model", 1180, 640)
 ```
 
 ## Approvals

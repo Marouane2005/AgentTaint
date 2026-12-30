@@ -461,6 +461,62 @@ describe("sandbox", () => {
     assert.equal(setup.verify().code, 0);
   });
 
+  test("budgets are shared with helpers", async (t) => {
+    const setup = new Setup(t);
+    const capability = setup.addAgents("--tokens=1000", "--network-bytes=5000");
+    const secret = "a secret of the program that calls models";
+    writeFileSync(setup.path("reporter.secret"), secret);
+    const small = {
+      input_micros_per_million: 1_000_000,
+      output_micros_per_million: 5_000_000,
+      max_output_tokens: 400,
+    };
+    setup.change({ budgets: { models: { small }, reporter_secret_file: "reporter.secret" } });
+    let helper: Agent;
+    {
+      const path = setup.path("agents.sock");
+      await using _ = await agents(setup.config, path, { session: "s1" });
+      const lead = new Agent(path, capability);
+      const grant: Grant = {
+        operations: ["ipc_send", "mcp_tool"],
+        resources: ["lead", "model.small"],
+        calls: 5,
+        tokens: 600,
+      };
+      helper = await lead.spawn("helper", grant);
+      assert.deepEqual((await helper.budget()).limits, {
+        max_calls: 5,
+        max_children: 0,
+        max_tokens: 600,
+        max_network_bytes: 5000,
+      });
+      const more = await refusal(lead.spawn("other", { ...grant, tokens: 1001 }));
+      assert.equal(more.reason, "capability-not-granted");
+    }
+    {
+      const path = setup.path("interceptors.sock");
+      await using _ = await interceptors(setup.config, path, { session: "s1" });
+      const asked = { model: "small", inputTokens: 100, capability: helper.capability };
+      await assert.rejects(new Interceptor(path).reserve(asked), GatewayError);
+      const guard = new Interceptor(path, { reporterSecret: secret });
+      const held = await guard.reserve({ ...asked, maxOutputTokens: 300 });
+      assert.deepEqual([held.tokens, held.costMicros], [400, 1600]);
+      const over = await refusal(guard.reserve(asked));
+      assert.deepEqual([over.reason, over.isHeld], ["budget-exhausted", true]);
+      const used = { model: "small", inputTokens: 90, outputTokens: 10 };
+      assert.deepEqual(await guard.report(held.id, used), { tokens: 100, costMicros: 140 });
+      await guard.reserve(asked);
+    }
+    // A gateway that starts again goes on with what the log says.
+    {
+      const path = setup.path("agents2.sock");
+      await using _ = await agents(setup.config, path, { session: "s1" });
+      assert.equal((await new Agent(path, helper.capability).budget()).left.tokens, 0);
+      assert.equal((await new Agent(path, capability).budget()).used.tokens, 600);
+    }
+    assert.equal(setup.verify().code, 0);
+  });
+
   test("an interceptor of somebody else", async (t) => {
     const setup = new Setup(t);
     setup.change({ tools: { "sql.read": { risk: "low" } } });

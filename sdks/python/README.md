@@ -107,7 +107,7 @@ helper.send("lead", "The build passes.")
 message = lead.receive(wait=5)  # message.sender, message.text, message.tainted
 ```
 
-Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well.
+Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well. `spawn` also takes `tokens`, `cost_micros` and `network_bytes`, and `lead.budget()` says what is used and what is left.
 
 ## In front of something else
 
@@ -118,6 +118,14 @@ with interceptors("gateway/agenttaint.json", "/run/user/1000/interceptors.sock",
     guard = Interceptor("/run/user/1000/interceptors.sock")
     guard.observe("sql.notes", text)  # before the agent sees it
     checked = guard.decide("mcp_tool", "sql.pay", {"account": account}, kinds={"account": "opaque"})
+```
+
+With `budgets` in the configuration, the program that calls the model counts for them. [PLUGINS.md](../../docs/PLUGINS.md#count-tokens-and-money) has the rules.
+
+```python
+guard = Interceptor("/run/user/1000/interceptors.sock", reporter_secret=secret)
+held = guard.reserve("small-model", 1200, max_output_tokens=2000)  # before the request is sent
+guard.report(held["id"], "small-model", input_tokens=1180, output_tokens=640)
 ```
 
 ## Approvals

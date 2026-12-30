@@ -69,7 +69,7 @@ export class Setup {
   }
 
   /** Returns the capability of the agent the operator starts. */
-  addAgents(): Any {
+  addAgents(...more: string[]): Any {
     const gateway = findProgram("agenttaint-gateway");
     execFileSync(gateway, ["capability", "init", this.folder], { stdio: "pipe" });
     mkdirSync(this.path("revoked"));
@@ -77,12 +77,13 @@ export class Setup {
       capabilities: { issuer_public_key: "issuer.pub", revocations_dir: "revoked" },
       agents: { issuer_key: "issuer.key" },
     });
-    const operations = ["ipc_send", "agent_spawn", "file_open", "file_write"];
-    const resources = ["lead", "lead/*", `${realpathSync(this.folder)}/workspace/*`];
+    const operations = ["ipc_send", "agent_spawn", "file_open", "file_write", "mcp_tool"];
+    const resources = ["lead", "lead/*", "model.*", `${realpathSync(this.folder)}/workspace/*`];
     const grant = [
       ...operations.map((o) => `--operation=${o}`),
       ...resources.map((r) => `--resource=${r}`),
       ...["--agent=lead", "--session=s1", "--children=1", `--key=${this.path("issuer.key")}`],
+      ...more,
     ];
     return JSON.parse(execFileSync(gateway, ["capability", "issue", ...grant], { encoding: "utf8" }));
   }

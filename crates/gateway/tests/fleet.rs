@@ -62,6 +62,8 @@ fn decision(session: &'static str, to: &str, verdict: Verdict, time: u64, us: u6
         approval: None,
         capabilities: Vec::new(),
         decided_in_us: Some(us),
+        reserved: None,
+        shortages: Vec::new(),
     };
     (session, EventKind::Decision, json!(record), Some(id), time)
 }

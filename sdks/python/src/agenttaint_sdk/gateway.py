@@ -439,8 +439,9 @@ class Interceptor:
     after either, let nothing pass.
     """
 
-    def __init__(self, socket_path: Any) -> None:
+    def __init__(self, socket_path: Any, *, reporter_secret: str | None = None) -> None:
         self._path = os.fspath(socket_path)
+        self._secret = reporter_secret
         #: The session that everything counts for.
         self.session = str(self._ask({"hello": {}}, "hello")["hello"]["session"])
 
@@ -472,6 +473,44 @@ class Interceptor:
     def observe(self, origin: str, content: str) -> str:
         """Registers what the agent is about to read, as untrusted. Returns its id."""
         return str(self._ask({"observe": {"origin": origin, "content": content}}, "span")["span"])
+
+    def reserve(
+        self,
+        model: str,
+        input_tokens: int,
+        *,
+        max_output_tokens: int | None = None,
+        capability: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        """Sets aside what a request to a model may use, before it is sent.
+
+        Returns the ``id`` for :meth:`report`, ``tokens`` and ``cost_micros``.
+        Needs the ``reporter_secret``, and the model in the operator's price table.
+        """
+        asked = {"model": model, "input_tokens": input_tokens}
+        if max_output_tokens is not None:
+            asked["max_output_tokens"] = max_output_tokens
+        request: dict[str, Any] = {"reserve": asked, "reporter_secret": self._secret}
+        if capability is not None:
+            request["capability"] = capability
+        return dict(self._ask(request, "reserved")["reserved"])
+
+    def report(
+        self, reservation: str, model: str, *, input_tokens: int, output_tokens: int
+    ) -> dict[str, Any]:
+        """Replaces what was reserved by what the request came to.
+
+        Without a report, all that was reserved stays counted. Returns the
+        ``tokens`` and ``cost_micros`` that are counted now.
+        """
+        used = {
+            "id": reservation,
+            "model": model,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        }
+        request = {"usage": used, "reporter_secret": self._secret}
+        return dict(self._ask(request, "counted")["counted"])
 
     def _ask(self, request: dict[str, Any], expected: str) -> dict[str, Any]:
         return _ask(self._path, {"contract_version": CONTRACT_VERSION, **request}, expected)
@@ -526,18 +565,25 @@ class Agent(Workspace):
         calls: int,
         children: int = 0,
         minutes: int = 60,
+        tokens: int | None = None,
+        cost_micros: int | None = None,
+        network_bytes: int | None = None,
     ) -> Agent:
         """Starts an agent that may do part of what this one may.
 
         It is called ``<this agent>/<name>``. Give its program the ``capability``.
+        ``tokens``, ``cost_micros`` and ``network_bytes`` are this agent's own
+        limits if left out. All it uses counts for this agent as well.
         """
-        new = {
+        limits = {"tokens": tokens, "cost_micros": cost_micros, "network_bytes": network_bytes}
+        new: dict[str, Any] = {
             "name": name,
             "operations": operations,
             "resources": resources,
             "calls": calls,
             "children": children,
             "minutes": minutes,
+            **{name: limit for name, limit in limits.items() if limit is not None},
         }
         return Agent(self._path, self._ask({"spawn": new}, "capability")["capability"])
 
@@ -549,6 +595,14 @@ class Agent(Workspace):
         """The oldest unread message. Waits up to ``wait`` seconds, at most 30."""
         message = self._ask({"receive": {"wait_ms": int(wait * 1000)}}, "message")["message"]
         return None if message is None else AgentMessage.from_json(message)
+
+    def budget(self) -> dict[str, Any]:
+        """What this agent may use at most and has used, as ``limits`` and ``used``.
+
+        ``left`` also counts what those who started it have used. None stands for
+        no limit.
+        """
+        return dict(self._ask({"budget": {}}, "budget")["budget"])
 
     def _ask(self, request: dict[str, Any], expected: str) -> dict[str, Any]:
         return super()._ask({**request, "capability": self.capability}, expected)

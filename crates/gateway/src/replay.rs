@@ -368,8 +368,8 @@ impl Replay {
             Call::Observe { session, source, trust, origin, content } => {
                 let _ = gateway.observe(&session, source, trust, &origin, content);
             }
-            Call::Authorize { chain, request, risk, approval } => {
-                let _ = gateway.authorize_under(chain, request, risk, approval.as_deref());
+            Call::Authorize { chain, request, risk, approval, needs } => {
+                let _ = gateway.authorize_use(chain, request, risk, approval.as_deref(), needs);
             }
             Call::Spawn { session, chain, new } => {
                 let _ = gateway.spawn(&session, chain, &new);
@@ -382,6 +382,9 @@ impl Replay {
             }
             Call::Ran { session, decision_id, run } => {
                 let _ = gateway.record_run(&session, &decision_id, run);
+            }
+            Call::Charge { session, bill } => {
+                let _ = gateway.charge(&session, &bill);
             }
         }
         if let Some((sequence, expected, found)) = lock(seen).different.take() {

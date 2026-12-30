@@ -4,7 +4,8 @@
 
 use crate::Chain;
 use crate::agents::Spawn;
-use agent_os_contracts::{ActionRequest, AuditError, RiskTier, SourceKind, Trust};
+use crate::budgets::Bill;
+use agent_os_contracts::{ActionRequest, AuditError, RiskTier, SourceKind, Trust, Usage};
 use agent_os_replay_db::{Recorder, Step};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -15,12 +16,45 @@ use std::collections::VecDeque;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Call {
-    Observe { session: String, source: SourceKind, trust: Trust, origin: String, content: String },
-    Authorize { chain: Chain, request: ActionRequest, risk: RiskTier, approval: Option<String> },
-    Spawn { session: String, chain: Chain, new: Spawn },
-    Send { session: String, chain: Chain, to: String, text: String },
-    Identify { session: String, chain: Chain },
-    Ran { session: String, decision_id: String, run: Value },
+    Observe {
+        session: String,
+        source: SourceKind,
+        trust: Trust,
+        origin: String,
+        content: String,
+    },
+    Authorize {
+        chain: Chain,
+        request: ActionRequest,
+        risk: RiskTier,
+        approval: Option<String>,
+        #[serde(default, skip_serializing_if = "Usage::is_zero")]
+        needs: Usage,
+    },
+    Spawn {
+        session: String,
+        chain: Chain,
+        new: Spawn,
+    },
+    Send {
+        session: String,
+        chain: Chain,
+        to: String,
+        text: String,
+    },
+    Identify {
+        session: String,
+        chain: Chain,
+    },
+    Ran {
+        session: String,
+        decision_id: String,
+        run: Value,
+    },
+    Charge {
+        session: String,
+        bill: Bill,
+    },
 }
 
 /// How an append to the log ended.

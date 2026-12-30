@@ -138,6 +138,7 @@ impl View {
             | EventKind::RoleChanged
             | EventKind::ControlAction
             | EventKind::PolicyActivated
+            | EventKind::BudgetCharged
             | EventKind::LogRecovered => {}
         }
         if let Value::Object(payload) = &mut payload {
@@ -238,7 +239,11 @@ impl View {
             granted.extend(all.into_iter().take(MAX_AGENTS).map(|claims| {
                 let (calls, children) = rights.ledger.used(&claims.revocation_id);
                 let revoked = rights.ledger.is_revoked(&claims.revocation_id);
-                json!({ "claims": claims, "calls": calls, "children": children, "revoked": revoked })
+                let used = rights.ledger.budgets.used(&claims.revocation_id);
+                json!({
+                    "claims": claims, "calls": calls, "children": children, "used": used,
+                    "revoked": revoked,
+                })
             }));
         }
         json!({ "agents": agents, "capabilities": granted, "stopped": self.stopped })

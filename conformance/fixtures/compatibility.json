@@ -1,7 +1,7 @@
 {
   "about": "What current clients and gateways say to each other over their sockets. \"*\" stands for any value. A change that breaks an entry breaks plugins and SDKs in use: it needs a new major version.",
-  "contract_version": "1.8",
-  "accepted_versions": ["1.0", "1.6", "1.7", "1.8", "1.99"],
+  "contract_version": "1.9",
+  "accepted_versions": ["1.0", "1.6", "1.7", "1.8", "1.9", "1.99"],
   "refused_versions": {
     "0.9": "unsupported contract major version 0",
     "2.0": "unsupported contract major version 2",
@@ -12,14 +12,14 @@
     {
       "name": "hello",
       "socket": "interceptors",
-      "send": {"contract_version": "1.8", "hello": {}},
-      "answer": {"contract_version": "1.8", "hello": {"contract_version": "1.8", "session": "s"}}
+      "send": {"contract_version": "1.9", "hello": {}},
+      "answer": {"contract_version": "1.9", "hello": {"contract_version": "1.9", "session": "s"}}
     },
     {
       "name": "decide",
       "socket": "interceptors",
       "send": {
-        "contract_version": "1.8",
+        "contract_version": "1.9",
         "decide": {
           "operation": "mcp_tool",
           "target": "sql.pay",
@@ -28,7 +28,7 @@
         }
       },
       "answer": {
-        "contract_version": "1.8",
+        "contract_version": "1.9",
         "allowed": {
           "id": "*",
           "operation": "mcp_tool",
@@ -41,7 +41,7 @@
       "name": "held",
       "socket": "interceptors",
       "send": {
-        "contract_version": "1.8",
+        "contract_version": "1.9",
         "decide": {
           "operation": "mcp_tool",
           "target": "sql.pay",
@@ -50,7 +50,7 @@
         }
       },
       "answer": {
-        "contract_version": "1.8",
+        "contract_version": "1.9",
         "refused": {
           "id": "*",
           "verdict": "CONFIRM",
@@ -62,26 +62,26 @@
     {
       "name": "observe",
       "socket": "interceptors",
-      "send": {"contract_version": "1.8", "observe": {"origin": "sql", "content": "a row"}},
-      "answer": {"contract_version": "1.8", "span": "*"}
+      "send": {"contract_version": "1.9", "observe": {"origin": "sql", "content": "a row"}},
+      "answer": {"contract_version": "1.9", "span": "*"}
     },
     {
       "name": "write",
       "socket": "workspace",
       "send": {"write": {"path": "note.txt", "content": "hi"}},
-      "answer": {"contract_version": "1.8", "written": 2}
+      "answer": {"contract_version": "1.9", "written": 2}
     },
     {
       "name": "read",
       "socket": "workspace",
       "send": {"read": {"path": "note.txt"}},
-      "answer": {"contract_version": "1.8", "content": "hi"}
+      "answer": {"contract_version": "1.9", "content": "hi"}
     },
     {
       "name": "shell",
       "socket": "workspace",
       "send": {"shell": {"command": "cat note.txt", "working_dir": ""}},
-      "answer": {"contract_version": "1.8", "exit": 0, "stdout": "hi", "stderr": ""}
+      "answer": {"contract_version": "1.9", "exit": 0, "stdout": "hi", "stderr": ""}
     },
     {
       "name": "spawn",
@@ -97,22 +97,22 @@
           "minutes": 60
         }
       },
-      "answer": {"contract_version": "1.8", "capability": "*"}
+      "answer": {"contract_version": "1.9", "capability": "*"}
     },
     {
       "name": "send",
       "socket": "agents",
       "send": {"capability": "*", "send": {"to": "lead", "message": "done"}},
-      "answer": {"contract_version": "1.8", "sent": "lead"}
+      "answer": {"contract_version": "1.9", "sent": "lead"}
     },
     {
       "name": "receive",
       "socket": "agents",
       "send": {"capability": "*", "receive": {"wait_ms": 0}},
       "answer": {
-        "contract_version": "1.8",
+        "contract_version": "1.9",
         "message": {
-          "contract_version": "1.8",
+          "contract_version": "1.9",
           "session_id": "s",
           "sender": "lead",
           "recipient": "lead",
@@ -121,6 +121,25 @@
           "label": "UNKNOWN",
           "tainted": false,
           "source_span_ids": []
+        }
+      }
+    },
+    {
+      "name": "budget",
+      "socket": "agents",
+      "send": {"capability": "*", "budget": {}},
+      "answer": {
+        "contract_version": "1.9",
+        "budget": {
+          "limits": {"max_calls": 100, "max_children": 9},
+          "used": {
+            "calls": 2,
+            "children": 1,
+            "tokens": 0,
+            "cost_micros": 0,
+            "network_bytes": 0
+          },
+          "left": {"calls": 98, "tokens": null, "cost_micros": null, "network_bytes": null}
         }
       }
     }

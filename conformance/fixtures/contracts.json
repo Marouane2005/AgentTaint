@@ -101,6 +101,16 @@
       "previous_hash": "9ce4eada5147740e6b0858ffab9c6d20a62635d9bc492e9c00fa5293dff8df72",
       "timestamp_ms": 1798433734911,
       "decision_id": null
+    },
+    {
+      "contract_version": "1.9",
+      "sequence": 0,
+      "session_id": "s1",
+      "kind": "budget_charged",
+      "payload_hash": "73ee4cf138c1317e896a0b268f9def235b2a44c96e3891ca6bb58ef01dbdf787",
+      "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "timestamp_ms": 1798433734906,
+      "decision_id": null
     }
   ],
   "CapabilityClaims": [
@@ -123,6 +133,32 @@
       },
       "expires_at_ms": 1790000000000,
       "revocation_id": "cap-1",
+      "parents": [
+        "cap-0"
+      ]
+    },
+    {
+      "contract_version": "1.9",
+      "issuer": "kernel",
+      "subject_agent": "lead",
+      "session_id": "s1",
+      "operations": [
+        "mcp_tool",
+        "http_request"
+      ],
+      "resources": [
+        "https://api.corp.example/*",
+        "mail"
+      ],
+      "budget": {
+        "max_calls": 10,
+        "max_children": 2,
+        "max_tokens": 200000,
+        "max_cost_micros": 5000000,
+        "max_network_bytes": 0
+      },
+      "expires_at_ms": 1790000000000,
+      "revocation_id": "cap-2",
       "parents": [
         "cap-0"
       ]
@@ -330,6 +366,67 @@
         "child-2"
       ],
       "decided_in_us": 412
+    },
+    {
+      "action": {
+        "agent_id": "agent",
+        "arguments": {
+          "body": {
+            "kind": "content",
+            "value": {
+              "bytes": 30,
+              "sha256": "0f6e0f12982a811ad39e0865ea07fa7b876d17addb2b2fe652a279a055ee2694"
+            }
+          },
+          "to": {
+            "kind": "recipient",
+            "value": "accounts@payments.example"
+          }
+        },
+        "contract_version": "1.9",
+        "declared_lineage": {},
+        "observed_inputs": [],
+        "operation": "mcp_tool",
+        "session_id": "s1",
+        "target": "email.send"
+      },
+      "approval": null,
+      "decision": {
+        "action_digest": "3168cde9a090f3684e3ad723d1f25bf7f3ce90788c5a590a02b5668596e0e9e8",
+        "contract_version": "1.9",
+        "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39",
+        "evidence": [],
+        "input_digest": "8891d9ac39db7036ae3186980a167abdc9b2ee17c8e510e9dcdd9d05584601df",
+        "labels": {
+          "body": "UNKNOWN",
+          "to": "INFERRED"
+        },
+        "matched_rules": [
+          "budget-exhausted"
+        ],
+        "policy_digest": "aaf1454fb63266a56e2de1793201414ce454ea99dda561c9e0255c2bf4ed1201",
+        "reason_code": "budget-exhausted",
+        "verdict": "CONFIRM"
+      },
+      "capabilities": [
+        "root-1",
+        "child-2"
+      ],
+      "decided_in_us": 412,
+      "reserved": {
+        "tokens": 1200,
+        "cost_micros": 6000,
+        "network_bytes": 512
+      },
+      "shortages": [
+        {
+          "capability": "root-1",
+          "budget": "cost_micros",
+          "limit": 5000000,
+          "used": 4998000,
+          "wanted": 6000
+        }
+      ]
     }
   ],
   "ObservedInput": [

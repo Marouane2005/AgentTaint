@@ -3,7 +3,7 @@
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 use agent_os_capabilities::{
-    CapabilityError, CapabilityLedger, Chain, delegate, ids, issue, revoke,
+    Budgets, CapabilityError, CapabilityLedger, Chain, Step, delegate, ids, issue, revoke,
 };
 use agent_os_contracts::*;
 use ed25519_dalek::SigningKey;
@@ -24,7 +24,7 @@ fn claims(id: &str, agent: &str, parents: &[&str]) -> CapabilityClaims {
         resources: ["email.*", "https://api.corp.example/v1/*"]
             .map(|r| ResourceScope(r.into()))
             .into(),
-        budget: CapabilityBudget { max_calls: 5, max_children: 2 },
+        budget: CapabilityBudget { max_calls: 5, max_children: 2, ..Default::default() },
         expires_at_ms: 1000,
         revocation_id: id.into(),
         parents: parents.iter().map(|p| (*p).to_owned()).collect(),
@@ -182,7 +182,132 @@ fn invariant_13_only_so_many_agents_can_be_spawned() {
     assert_eq!(longest, Some(15));
 }
 
+fn bytes(network_bytes: u64) -> Usage {
+    Usage { network_bytes, ..Usage::default() }
+}
+
+/// A lead with limits, and two helpers it started.
+fn family(limits: [u64; 3]) -> [Chain; 3] {
+    let limited = |id: &str, agent: &str, parents: &[&str], limit| {
+        let mut claims = claims(id, agent, parents);
+        claims.budget.max_network_bytes = Some(limit);
+        claims.budget.max_tokens = Some(limit);
+        claims
+    };
+    let [most, a, b] = limits;
+    let root = issue(limited("root", "lead", &[], most), &key()).unwrap();
+    let helper = |id, limit: u64| {
+        delegate(&root, limited(id, "helper", &["root"], limit.min(most)), &key()).unwrap()
+    };
+    let (a, b) = (helper("a", a), helper("b", b));
+    [root, a, b]
+}
+
+#[test]
+fn invariant_13_only_an_approved_action_goes_beyond_a_budget() {
+    let [root, ..] = family([100, 0, 0]);
+    let mut budgets = Budgets::default();
+    budgets.reserve("plain", &ids(&root), bytes(60), &root, false);
+    // What there is, and then nothing.
+    let (charge, more) = budgets.plan("plain", Step::Extend(50)).unwrap();
+    assert_eq!((charge.used, more), (bytes(100), 40));
+    budgets.apply(Some("plain"), &charge);
+    assert_eq!(budgets.plan("plain", Step::Extend(1)).unwrap().1, 0);
+    assert_eq!(budgets.plan_unasked(&root, 1).1, 0);
+    let shortage = &budgets.shortages(&root, &Usage::default())[0];
+    assert_eq!((shortage.budget, shortage.used), (BudgetKind::NetworkBytes, 100));
+
+    budgets.reserve("approved", &ids(&root), bytes(10), &root, true);
+    // More than was asked for, so that not every piece of a transfer is an event.
+    assert!(budgets.plan("approved", Step::Extend(5_000)).unwrap().1 >= 5_000);
+    // Only so far, and only that one.
+    let most = budgets.plan("approved", Step::Extend(u64::MAX)).unwrap().1;
+    assert_eq!(most, (16 << 20) - 10);
+    assert_eq!(budgets.plan("plain", Step::Extend(1)).unwrap().1, 0);
+    assert!(budgets.plan("another", Step::Extend(1)).is_none());
+}
+
+#[derive(Clone, Debug)]
+enum Use {
+    Reserve(u64),
+    Unasked(u64),
+    Extend(usize, u64),
+    Finish(usize, u64),
+    /// This many percent of what was reserved.
+    Settle(usize, u64),
+}
+
+fn uses() -> impl Strategy<Value = (usize, Use)> {
+    let one = prop_oneof![
+        (0u64..400).prop_map(Use::Reserve),
+        (0u64..400).prop_map(Use::Unasked),
+        (0usize..9, 0u64..400).prop_map(|(n, bytes)| Use::Extend(n, bytes)),
+        (0usize..9, 0u64..400).prop_map(|(n, bytes)| Use::Finish(n, bytes)),
+        (0usize..9, 0u64..=100).prop_map(|(n, part)| Use::Settle(n, part)),
+    ];
+    (0usize..3, one)
+}
+
 proptest! {
+    /// Whatever agents of one tree do in any order, nobody passes a limit, and
+    /// what is on record gives the same amounts again.
+    #[test]
+    fn invariant_13_no_order_of_charges_passes_a_limit(
+        limits in [0u64..1500, 0u64..900, 0u64..900],
+        steps in prop::collection::vec(uses(), 1..60),
+    ) {
+        let family = family(limits);
+        let (mut budgets, mut again) = (Budgets::default(), Budgets::default());
+        let mut decisions = Vec::new();
+        for (who, step) in steps {
+            let chain = &family[who];
+            let step = match step {
+                Use::Reserve(amount) => {
+                    let wanted = Usage { tokens: amount / 2, ..bytes(amount) };
+                    if budgets.shortages(chain, &wanted).is_empty() {
+                        let id = decisions.len().to_string();
+                        budgets.reserve(&id, &ids(chain), wanted, chain, false);
+                        again.reserve(&id, &ids(chain), wanted, &[], false);
+                        decisions.push(id);
+                    }
+                    continue;
+                }
+                Use::Unasked(amount) => {
+                    let (charge, granted) = budgets.plan_unasked(chain, amount);
+                    prop_assert!(granted <= amount);
+                    budgets.apply(None, &charge);
+                    again.apply(None, &charge);
+                    continue;
+                }
+                Use::Extend(n, amount) => (n, Step::Extend(amount)),
+                Use::Finish(n, amount) => (n, Step::Finish(amount)),
+                Use::Settle(n, part) => {
+                    let open = decisions.get(n).and_then(|id| budgets.reserved(id));
+                    let now = open.unwrap_or_default();
+                    let used = Usage {
+                        tokens: now.tokens * part / 100,
+                        ..bytes(now.network_bytes * part / 100)
+                    };
+                    (n, Step::Settle(used))
+                }
+            };
+            let Some(id) = decisions.get(step.0) else { continue };
+            if let Some((charge, _)) = budgets.plan(id, step.1) {
+                budgets.apply(Some(id), &charge);
+                again.apply(Some(id), &charge);
+            }
+            let used = |id: &str| budgets.used(id);
+            for token in family.iter().filter_map(|chain| chain.last()) {
+                let (id, budget) = (&token.claims.revocation_id, &token.claims.budget);
+                prop_assert!(Some(used(id).network_bytes) <= budget.max_network_bytes);
+                prop_assert!(Some(used(id).tokens) <= budget.max_tokens);
+                prop_assert_eq!(used(id), again.used(id));
+            }
+            let helpers = used("a").network_bytes + used("b").network_bytes;
+            prop_assert!(helpers <= used("root").network_bytes);
+        }
+    }
+
     /// Whatever is delegated, it never allows what its parent does not.
     #[test]
     fn invariant_10_delegation_never_adds_a_right(
@@ -197,7 +322,11 @@ proptest! {
         let mut wanted = claims("child", "helper", &["root"]);
         wanted.operations = operations;
         wanted.resources = resources.into_iter().map(ResourceScope).collect();
-        wanted.budget = CapabilityBudget { max_calls: calls, max_children: children };
+        wanted.budget = CapabilityBudget {
+            max_calls: calls,
+            max_children: children,
+            ..Default::default()
+        };
         wanted.expires_at_ms = expires;
         if let Ok(chain) = delegate(&root(), wanted, &key()) {
             let ledger = ledger();

@@ -11,6 +11,7 @@ from .contracts import (
     AgentMessage,
     ApprovalClaims,
     AuditEvent,
+    BudgetShortage,
     ContractError,
     DecisionRecord,
     Evidence,
@@ -24,6 +25,7 @@ from .contracts import (
     SubSpan,
     Trust,
     TypedArgument,
+    Usage,
     Verdict,
 )
 from .gateway import (
@@ -54,6 +56,7 @@ __all__ = [
     "ApprovalClaims",
     "Approver",
     "AuditEvent",
+    "BudgetShortage",
     "ContractError",
     "DecisionRecord",
     "Evidence",
@@ -76,6 +79,7 @@ __all__ = [
     "SubSpan",
     "Trust",
     "TypedArgument",
+    "Usage",
     "Verdict",
     "Workspace",
     "agents",

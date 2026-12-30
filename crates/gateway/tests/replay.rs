@@ -84,6 +84,9 @@ fn eventful() -> Office {
         calls: 10,
         children: 0,
         minutes: 5,
+        tokens: None,
+        cost_micros: None,
+        network_bytes: None,
     };
     let helper = firewall.gateway().spawn(SESSION, lead.clone(), &new).unwrap();
     let greedy = Spawn { calls: 1000, ..new.clone() };

@@ -163,6 +163,7 @@ impl Known {
             | EventKind::RoleChanged
             | EventKind::ControlAction
             | EventKind::PolicyActivated
+            | EventKind::BudgetCharged
             | EventKind::LogRecovered => {}
         }
         self.rows.push(row);

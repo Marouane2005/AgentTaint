@@ -8,9 +8,12 @@
 //! Whoever reaches the socket gains nothing by lying. Content only ever counts
 //! as untrusted, risk comes from the configuration, and an argument can be
 //! called more sensitive than the gateway thinks, but not less.
+//!
+//! What models use is another matter, since a wrong number would lift a limit.
+//! Only whoever knows the reporter's secret can reserve and report it.
 
 use crate::workspace::refusal;
-use crate::{Chain, McpFirewall, Outcome};
+use crate::{Chain, McpFirewall, ModelPrice, Outcome};
 use agent_os_contracts::{ArgumentKind, ContractVersion, OperationKind, SourceKind, Trust};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -29,6 +32,21 @@ enum Ask {
     Hello {},
     Decide(Action),
     Observe(Content),
+    /// Sets aside what a request to a model may use. Needs the reporter's
+    /// secret, like the next one.
+    Reserve {
+        model: String,
+        input_tokens: u64,
+        /// What the price table says if left out.
+        max_output_tokens: Option<u64>,
+    },
+    /// What the request with this id came to.
+    Usage {
+        id: String,
+        model: String,
+        input_tokens: u64,
+        output_tokens: u64,
+    },
 }
 
 /// Something an agent is about to do.
@@ -51,6 +69,17 @@ pub(crate) struct Action {
 struct Content {
     origin: String,
     content: String,
+}
+
+/// The price of `model`, for whoever knows the secret.
+fn reporter(
+    firewall: &McpFirewall,
+    secret: Option<&str>,
+    model: &str,
+) -> Result<ModelPrice, String> {
+    let budgets = firewall.budgets.as_ref().ok_or("no budgets are configured")?;
+    budgets.check_secret(secret)?;
+    budgets.price(model)
 }
 
 /// Answers the interceptors of one session.
@@ -79,6 +108,8 @@ impl Interceptors {
             .map(serde_json::from_value)
             .transpose()
             .map_err(|e| format!("malformed capability: {e}"))?;
+        let secret = fields.remove("reporter_secret");
+        let secret = secret.as_ref().and_then(Value::as_str);
         let ask = serde_json::from_value(request).map_err(malformed)?;
         let mut firewall = self.firewall.lock().map_err(|_| "the firewall failed")?;
         let session = firewall.session_id().to_owned();
@@ -105,6 +136,31 @@ impl Interceptors {
                 let (source, trust) = (SourceKind::ToolResult, Trust::Untrusted);
                 let span = firewall.gateway().observe(&session, source, trust, &origin, content);
                 Ok(json!({ "span": span.map_err(|e| format!("withhold the content: {e}"))? }))
+            }
+            Ask::Reserve { model, input_tokens, max_output_tokens } => {
+                let price = reporter(&firewall, secret, &model)?;
+                let output = max_output_tokens.unwrap_or(price.max_output_tokens);
+                let needs = price.usage(input_tokens, output);
+                if needs.tokens == 0 {
+                    return Err("a request to a model takes at least one token".to_owned());
+                }
+                let arguments = [("input_tokens", input_tokens), ("max_output_tokens", output)];
+                let arguments = arguments.map(|(name, n)| (name.to_owned(), n.into()));
+                let arguments = arguments.into_iter().collect();
+                match firewall.reserve_model(&model, arguments, needs, chain) {
+                    Outcome::Released(permit) => Ok(json!({ "reserved": {
+                        "id": permit.decision().decision_id,
+                        "tokens": needs.tokens,
+                        "cost_micros": needs.cost_micros,
+                    }})),
+                    refused => Ok(refusal(refused.decision())),
+                }
+            }
+            Ask::Usage { id, model, input_tokens, output_tokens } => {
+                let used = reporter(&firewall, secret, &model)?.usage(input_tokens, output_tokens);
+                firewall.gateway().settle_model(&session, &id, used)?;
+                let counted = json!({ "tokens": used.tokens, "cost_micros": used.cost_micros });
+                Ok(json!({ "counted": counted }))
             }
         }
     }

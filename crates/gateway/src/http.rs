@@ -1,7 +1,7 @@
 use crate::{Gateway, ObserveError, Outcome};
 use agent_os_contracts::{
     ActionRequest, ArgumentKind, ContractVersion, OperationKind, RiskTier, SourceKind, Trust,
-    TypedArgument,
+    TypedArgument, Usage,
 };
 use agent_os_graphql_inspect::{Field, Unreadable, inspect_http};
 use agent_os_taint_engine::classify_argument;
@@ -14,6 +14,9 @@ use url::Url;
 const PROTOCOL_HEADERS: &[&str] =
     &["accept", "accept-encoding", "connection", "content-length", "content-type"];
 const MAX_PROTOCOL_VALUE: usize = 100;
+/// A tunnel has no known size. Everything after its first byte is reserved while
+/// it is open.
+pub(crate) const TUNNEL_NEEDS: Usage = Usage { tokens: 0, cost_micros: 0, network_bytes: 1 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,8 +149,20 @@ impl Gateway {
         request: &HttpRequest,
         approval: Option<&str>,
     ) -> Result<Outcome, InvalidHttpRequest> {
+        self.authorize_http_use(agent_id, session_id, request, approval, Usage::default())
+    }
+
+    /// [`Self::authorize_http`] for a request that is known to use up `needs`.
+    pub(crate) fn authorize_http_use(
+        &mut self,
+        agent_id: &str,
+        session_id: &str,
+        request: &HttpRequest,
+        approval: Option<&str>,
+        needs: Usage,
+    ) -> Result<Outcome, InvalidHttpRequest> {
         let (action, risk) = action(agent_id, session_id, request)?;
-        Ok(self.authorize(action, risk, approval))
+        Ok(self.authorize_use(self.own(), action, risk, approval, needs))
     }
 
     /// Decides whether to open a tunnel to `origin`, such as
@@ -163,7 +178,7 @@ impl Gateway {
         let argument = TypedArgument { kind: ArgumentKind::Url, value: json!(origin.as_str()) };
         let arguments = BTreeMap::from([("url".to_owned(), argument)]);
         let request = http_action(agent_id, session_id, "CONNECT", arguments);
-        self.authorize(request, RiskTier::High, approval)
+        self.authorize_use(self.own(), request, RiskTier::High, approval, TUNNEL_NEEDS)
     }
 
     /// Decides whether to follow a redirect. The target was chosen by the

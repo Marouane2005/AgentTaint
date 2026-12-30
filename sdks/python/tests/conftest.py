@@ -57,7 +57,7 @@ class Setup:
         self.change(workspace={"root": "workspace", "limits": limits, **settings})
         return root
 
-    def add_agents(self) -> list:
+    def add_agents(self, *more: str) -> list:
         """Returns the capability of the agent the operator starts."""
         gateway = find_gateway()
         subprocess.run([gateway, "capability", "init", self.folder], check=True)
@@ -67,11 +67,11 @@ class Setup:
             agents={"issuer_key": "issuer.key"},
         )
         grant = ["--key", self.folder / "issuer.key", "--agent", "lead", "--session", "s1"]
-        for operation in ("ipc_send", "agent_spawn", "file_open", "file_write"):
+        for operation in ("ipc_send", "agent_spawn", "file_open", "file_write", "mcp_tool"):
             grant += ["--operation", operation]
-        for resource in ("lead", "lead/*", f"{self.folder.resolve()}/workspace/*"):
+        for resource in ("lead", "lead/*", "model.*", f"{self.folder.resolve()}/workspace/*"):
             grant += ["--resource", resource]
-        issue = [gateway, "capability", "issue", *grant, "--children", "1"]
+        issue = [gateway, "capability", "issue", *grant, "--children", "1", *more]
         done = subprocess.run(issue, check=True, capture_output=True)
         return json.loads(done.stdout)
 

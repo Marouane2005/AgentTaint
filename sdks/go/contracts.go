@@ -15,7 +15,7 @@ import (
 )
 
 // ContractVersion is the version of the contracts below.
-const ContractVersion Version = "1.8"
+const ContractVersion Version = "1.9"
 
 // ErrContract says that a message is malformed or of a version this package
 // does not know.
@@ -90,6 +90,8 @@ type (
 	SpanRole string
 	// EventKind is what an event of the audit log records.
 	EventKind string
+	// BudgetKind is "tokens", "cost_micros" or "network_bytes".
+	BudgetKind string
 	// SealKind is "head" or "checkpoint".
 	SealKind string
 )
@@ -124,9 +126,10 @@ var allowed = map[reflect.Type][]string{
 		"decision", "input_observed", "approval_consumed", "approval_granted",
 		"approval_denied", "capability_revoked", "capability_presented", "agent_spawned",
 		"sandbox_ran", "session_stopped", "role_changed", "control_action",
-		"policy_activated", "log_recovered",
+		"policy_activated", "budget_charged", "log_recovered",
 	},
-	reflect.TypeFor[SealKind](): {"head", "checkpoint"},
+	reflect.TypeFor[BudgetKind](): {"tokens", "cost_micros", "network_bytes"},
+	reflect.TypeFor[SealKind]():   {"head", "checkpoint"},
 }
 
 // TypedArgument is one argument of an action. Value is any JSON value.
@@ -265,15 +268,35 @@ type AuditEvent struct {
 	DecisionID      *string   `json:"decision_id"`
 }
 
+// Usage is an amount of everything that is counted against budgets.
+type Usage struct {
+	Tokens uint64 `json:"tokens"`
+	// CostMicros is in millionths of the currency of the operator's price table.
+	CostMicros   uint64 `json:"cost_micros"`
+	NetworkBytes uint64 `json:"network_bytes"`
+}
+
+// BudgetShortage is a budget that is used up, or too small for an action.
+type BudgetShortage struct {
+	Capability string     `json:"capability"`
+	Budget     BudgetKind `json:"budget"`
+	Limit      uint64     `json:"limit"`
+	Used       uint64     `json:"used"`
+	Wanted     uint64     `json:"wanted"`
+}
+
 // DecisionRecord is the payload of a decision event. Capabilities holds the ids
 // of those it was made under, the operator's first. DecidedInUS is how long the
-// gateway took, in microseconds.
+// gateway took, in microseconds. Reserved was set aside for the action before it
+// was released, and Shortages say why it was held as "budget-exhausted".
 type DecisionRecord struct {
-	Decision     PolicyDecision  `json:"decision"`
-	Action       ActionRequest   `json:"action"`
-	Approval     *ApprovalClaims `json:"approval"`
-	Capabilities []string        `json:"capabilities,omitempty" contract:"optional"`
-	DecidedInUS  *uint64         `json:"decided_in_us,omitempty"`
+	Decision     PolicyDecision   `json:"decision"`
+	Action       ActionRequest    `json:"action"`
+	Approval     *ApprovalClaims  `json:"approval"`
+	Capabilities []string         `json:"capabilities,omitempty" contract:"optional"`
+	DecidedInUS  *uint64          `json:"decided_in_us,omitempty"`
+	Reserved     *Usage           `json:"reserved,omitempty"`
+	Shortages    []BudgetShortage `json:"shortages,omitempty" contract:"optional"`
 }
 
 // Seal is a signed statement about the first Size events of a log.
@@ -286,10 +309,15 @@ type Seal struct {
 	TimestampMS     uint64   `json:"timestamp_ms"`
 }
 
-// CapabilityBudget limits what is done with a capability.
+// CapabilityBudget limits what is done with a capability. There is no limit of
+// a kind that is nil.
 type CapabilityBudget struct {
-	MaxCalls    uint64 `json:"max_calls"`
-	MaxChildren uint32 `json:"max_children"`
+	MaxCalls    uint64  `json:"max_calls"`
+	MaxChildren uint32  `json:"max_children"`
+	MaxTokens   *uint64 `json:"max_tokens,omitempty"`
+	// MaxCostMicros is in millionths of the currency of the operator's price table.
+	MaxCostMicros   *uint64 `json:"max_cost_micros,omitempty"`
+	MaxNetworkBytes *uint64 `json:"max_network_bytes,omitempty"`
 }
 
 // CapabilityClaims is what a capability grants.

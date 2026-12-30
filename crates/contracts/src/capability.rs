@@ -17,11 +17,67 @@ impl ResourceScope {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Without one of the last three, there is no limit of that kind. Zero allows
+/// nothing at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityBudget {
     pub max_calls: u64,
     pub max_children: u32,
+    /// Read and written by models, together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// In millionths of the currency that the operator's prices are in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_micros: Option<u64>,
+    /// Sent and received, together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_network_bytes: Option<u64>,
+}
+
+/// What is used in amounts and not in calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetKind {
+    Tokens,
+    CostMicros,
+    NetworkBytes,
+}
+
+impl BudgetKind {
+    pub const ALL: [Self; 3] = [Self::Tokens, Self::CostMicros, Self::NetworkBytes];
+}
+
+impl CapabilityBudget {
+    pub fn limit(&self, kind: BudgetKind) -> Option<u64> {
+        match kind {
+            BudgetKind::Tokens => self.max_tokens,
+            BudgetKind::CostMicros => self.max_cost_micros,
+            BudgetKind::NetworkBytes => self.max_network_bytes,
+        }
+    }
+}
+
+/// An amount of everything that a budget can limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub tokens: u64,
+    pub cost_micros: u64,
+    pub network_bytes: u64,
+}
+
+impl Usage {
+    pub fn of(&self, kind: BudgetKind) -> u64 {
+        match kind {
+            BudgetKind::Tokens => self.tokens,
+            BudgetKind::CostMicros => self.cost_micros,
+            BudgetKind::NetworkBytes => self.network_bytes,
+        }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +136,10 @@ impl CapabilityClaims {
         }
         if child.budget.max_calls > self.budget.max_calls
             || child.budget.max_children > self.budget.max_children
+            || BudgetKind::ALL.into_iter().any(|kind| {
+                let own = self.budget.limit(kind);
+                own.is_some_and(|own| child.budget.limit(kind).is_none_or(|c| c > own))
+            })
         {
             return Err(AttenuationError::Budget);
         }

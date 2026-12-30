@@ -61,7 +61,7 @@ fn capability() -> CapabilityClaims {
         session_id: "s1".into(),
         operations: vec![OperationKind::McpTool, OperationKind::HttpRequest],
         resources: BTreeSet::from([ResourceScope("https://api.example/*".into())]),
-        budget: CapabilityBudget { max_calls: 10, max_children: 2 },
+        budget: CapabilityBudget { max_calls: 10, max_children: 2, ..Default::default() },
         expires_at_ms: 1_000,
         revocation_id: "cap-root".into(),
         parents: vec![],
@@ -189,13 +189,37 @@ fn attenuation_refuses_every_kind_of_escalation() {
         subject_agent: "worker".into(),
         operations: vec![OperationKind::HttpRequest],
         resources: BTreeSet::from([ResourceScope("https://api.example/v1/*".into())]),
-        budget: CapabilityBudget { max_calls: 3, max_children: 0 },
+        budget: CapabilityBudget { max_calls: 3, ..Default::default() },
         expires_at_ms: 900,
         revocation_id: "cap-child".into(),
         parents: vec!["cap-root".into()],
         ..parent.clone()
     };
     assert_eq!(parent.check_attenuation(&child), Ok(()));
+    let limited = |max_tokens, max_cost_micros, max_network_bytes| {
+        let budget = CapabilityBudget {
+            max_tokens,
+            max_cost_micros,
+            max_network_bytes,
+            ..child.budget.clone()
+        };
+        CapabilityClaims { budget, ..child.clone() }
+    };
+    // Where the parent has no limit, the child may have one or not.
+    assert_eq!(parent.check_attenuation(&limited(Some(1), None, Some(0))), Ok(()));
+    let mut thrifty = parent.clone();
+    thrifty.budget = limited(Some(100), Some(200), Some(300)).budget;
+    assert_eq!(thrifty.check_attenuation(&limited(Some(100), Some(0), Some(300))), Ok(()));
+    for greedy in [
+        limited(Some(101), Some(200), Some(300)),
+        limited(Some(100), Some(201), Some(300)),
+        limited(Some(100), Some(200), Some(301)),
+        limited(None, Some(200), Some(300)),
+        limited(Some(100), None, Some(300)),
+        limited(Some(100), Some(200), None),
+    ] {
+        assert_eq!(thrifty.check_attenuation(&greedy), Err(AttenuationError::Budget));
+    }
 
     type Escalate = fn(&mut CapabilityClaims);
     let escalations: [(Escalate, AttenuationError); 7] = [

@@ -99,7 +99,10 @@ fn facts(record: &Record) -> Facts {
             facts.types = &["change"];
         }
         EventKind::LogRecovered => (facts.severity, facts.is_alert) = (7, true),
-        EventKind::InputObserved | EventKind::CapabilityPresented | EventKind::AgentSpawned => {}
+        EventKind::InputObserved
+        | EventKind::CapabilityPresented
+        | EventKind::BudgetCharged
+        | EventKind::AgentSpawned => {}
     }
     facts
 }

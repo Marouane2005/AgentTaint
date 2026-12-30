@@ -41,11 +41,13 @@ A Unix socket; one connection per request; one JSON object on one line; one JSON
 | `{"hello": {}}` | `{"hello": {"contract_version", "session"}}`. Also shows that the gateway is alive. |
 | `{"decide": {"operation", "target", "arguments", "kinds"}}` | `{"allowed": {"id", "operation", "target", "arguments"}}` or `{"refused": {"id", "verdict", "reason", "explanation"}}` |
 | `{"observe": {"origin", "content"}}` | `{"span": id}` |
+| `{"reserve": {"model", "input_tokens", "max_output_tokens"}}` | `{"reserved": {"id", "tokens", "cost_micros"}}` or `{"refused": …}`. Since 1.9. |
+| `{"usage": {"id", "model", "input_tokens", "output_tokens"}}` | `{"counted": {"tokens", "cost_micros"}}`. Since 1.9. |
 
 - `operation` is one of `mcp_tool` (any named operation), `http_request`, `shell_exec`, `file_open`, `file_write`, `ipc_send` and `agent_spawn`. Policies and capabilities refer to it and to `target`.
 - `kinds` is optional and names arguments that are more sensitive than they look: `url`, `host`, `path`, `command`, `recipient` or `opaque`. The operator can set kinds and a risk for a target under `tools` in the configuration, which has the last word. An unknown target has the risk `default_risk`.
 - With `verdict` `CONFIRM`, a person can approve the action. Repeat exactly the same request afterwards.
-- A `capability` next to `decide` says which agent acts, if agents have their own.
+- A `capability` next to `decide` or `reserve` says which agent acts, if agents have their own.
 - Anything wrong is answered with `{"error": text}`. Requests can have up to 4 MiB.
 
 ### What an interceptor has to do
@@ -56,6 +58,26 @@ A Unix socket; one connection per request; one JSON object on one line; one JSON
 4. Call `observe` before the agent sees any content, and withhold the content if that fails.
 
 Decisions made this way are logged, approved, limited and replayed like all others. The socket can only be opened by the user who runs the gateway. An agent that reaches it anyway cannot vouch for anything: content is always untrusted, and calling an argument harmless has no effect.
+
+### Count tokens and money
+
+The program that calls a model for the agents can hold them to the [budgets](../README.md#limit-tokens-money-and-network-traffic) in their capabilities. It has a secret for that, which the operator puts into the file that `reporter_secret_file` names, and sends it as `reporter_secret` with each of the two requests:
+
+```python
+guard = Interceptor("/run/user/1000/interceptors.sock", reporter_secret=secret)
+
+def complete(prompt, capability):
+    # Raises Refused if there is not enough left: then nothing is sent.
+    held = guard.reserve("small-model", count_tokens(prompt), max_output_tokens=2000, capability=capability)
+    answer = model.complete(prompt, max_tokens=2000)
+    guard.report(held["id"], "small-model", input_tokens=answer.input_tokens, output_tokens=answer.output_tokens)
+    return answer
+```
+
+- `model` has to be in the price table of the configuration. Without `max_output_tokens`, the one of the table is reserved.
+- A reservation is a decision like any other, with the operation `mcp_tool` and the target `model.<name>`. The capability has to grant that.
+- Report once. Without a report, all that was reserved stays counted, so report zeros for a request that was never sent.
+- Do not let the agent read the secret. Whoever has it can report less than was used.
 
 ## Sandbox backends
 
