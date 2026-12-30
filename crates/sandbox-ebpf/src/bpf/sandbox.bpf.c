@@ -273,6 +273,23 @@ struct {
 	u64 *value;
 } LOST SEC(".maps");
 
+// The last file a confined thread opened, and whether that open was refused.
+// The ring buffer is not the only place this is kept: the setup check reads it
+// when a granted file fails and the ring has nothing.
+struct {
+	int (*type)[ARRAY];
+	int (*max_entries)[1];
+	u32 *key;
+	char (*value)[PREFIX];
+} LAST_PATH SEC(".maps");
+
+struct {
+	int (*type)[ARRAY];
+	int (*max_entries)[1];
+	u32 *key;
+	u64 *value;
+} LAST_META SEC(".maps");
+
 // --------------------------------------------------------- rules of a policy
 
 static inline u8 active(void)
@@ -592,6 +609,29 @@ static inline void report_open(void)
 	submit(d, 0);
 }
 
+static inline void remember_open(int refused)
+{
+	struct task_struct *task = current_task();
+	struct scratch *s;
+	char *path;
+	u64 *meta;
+	u32 zero = 0;
+
+	if (!confined(task))
+		return;
+	s = task_storage(&SCRATCH, task, 0, STORAGE_CREATE);
+	path = lookup(&LAST_PATH, &zero);
+	meta = lookup(&LAST_META, &zero);
+	if (!s || !path || !meta)
+		return;
+	read_kernel_string(path, PREFIX, s->path);
+	*meta += 1;
+	if (refused)
+		*meta |= 1ULL << 32;
+	else
+		*meta &= ~(1ULL << 32);
+}
+
 SEC("lsm/file_open")
 int file_open(u64 *ctx)
 {
@@ -601,6 +641,7 @@ int file_open(u64 *ctx)
 	int reads = file->f_mode & FMODE_READ || !writes;
 	int refused = judge(&file->f_path, writes ? 2 : 1, (writes ? WRITE : 0) | (reads ? READ : 0));
 
+	remember_open(refused);
 	if (refused)
 		report_open();
 	return refused;

@@ -232,8 +232,17 @@ impl EbpfSandbox {
         } else {
             format!("; {lost} refusals were lost")
         };
+        let last = match enforced.programs.last_open() {
+            Some((path, opens, true)) => {
+                format!("; the last open was {path}, refused, after {opens} opens")
+            }
+            Some((path, opens, false)) => {
+                format!("; the last open was {path}, allowed, after {opens} opens")
+            }
+            None => "; the last open was not recorded".into(),
+        };
         Err(SandboxError::Unenforceable(format!(
-            "the kernel programs have no effect: {reason}{refused}"
+            "the kernel programs have no effect: {reason}{refused}{last}"
         )))
     }
 
