@@ -294,6 +294,14 @@ make dashboard-install && make dashboard-test && make dashboard-lint
 More: [docs/architecture.md](docs/architecture.md), [docs/cedar_policy.md](docs/cedar_policy.md),
 [docs/threat_model.md](docs/threat_model.md).
 
+## Built with AgentTaint
+
+Projects that put AgentTaint in front of real agents:
+
+- [agenttaint-futureagi](https://github.com/Marouane2005/agenttaint-futureagi): crash-resumable engineering agent with Future AGI Observe, Guard and Evaluate.
+- [agenttaint-sprite](https://github.com/Marouane2005/agenttaint-sprite): security and repository ops agent running on Fly.io Sprites.
+- [agenttaint-virtax](https://github.com/Marouane2005/agenttaint-virtax): AgentTaint guarding tool calls inside a KVM virtual machine.
+
 ## Documentation
 
 | Document | Contents |
