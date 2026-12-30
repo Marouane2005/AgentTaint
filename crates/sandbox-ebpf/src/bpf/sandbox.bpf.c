@@ -392,6 +392,21 @@ static inline int is_gone(struct dentry *entry)
 static inline long entry_path(struct scratch *s, struct path *directory, struct dentry *entry,
 			      struct fs_struct *fs);
 
+// `d_path` writes the name. A kernel whose helper prototype does not say that
+// can leave the verifier treating the old bytes as still present, and the
+// grant check then compares a name the helper never wrote. Reading the buffer
+// back through a helper makes those bytes the ones that are compared.
+static inline long path_name(struct scratch *s, struct path *path)
+{
+	long length = d_path(path, s->path, PATH_MAX);
+
+	if (length <= 0)
+		return length;
+	if (read_kernel_string(s->walk, PATH_MAX, s->path) <= 0)
+		return length;
+	return read_kernel_string(s->path, PATH_MAX, s->walk);
+}
+
 // 0 if this thread may use `path`, for writing if `needed` is 2, and no rule in
 // `classes` refuses it.
 static inline int judge(struct path *path, int needed, u32 classes)
@@ -412,10 +427,10 @@ static inline int judge(struct path *path, int needed, u32 classes)
 	// the fallback when that name is missing or matches no grant: inside the
 	// process root the helper can fail, and a walk that stops at a mount can
 	// drop the mount's own name.
-	long length = d_path(path, s->path, PATH_MAX);
+	long length = path_name(s, path);
 	if (RULED && is_gone(path->dentry) != gone) {
 		gone = !gone;
-		length = d_path(path, s->path, PATH_MAX);
+		length = path_name(s, path);
 		if (is_gone(path->dentry) != gone)
 			length = 0;
 	}
