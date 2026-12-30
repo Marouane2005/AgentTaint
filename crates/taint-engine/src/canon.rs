@@ -271,7 +271,42 @@ fn nfkd(text: &str) -> Cow<'_, str> {
         out.extend(rest[..other].nfkd());
         rest = &rest[other..];
     }
-    out.into()
+    // A Latin-1 letter decomposes to a mark that may have to follow a mark
+    // written after it. Canonical order is part of NFKD.
+    if marks_ordered(&out) { out.into() } else { reorder_marks(&out).into() }
+}
+
+fn marks_ordered(text: &str) -> bool {
+    let mut previous = 0;
+    for c in text.chars() {
+        let class = canonical_combining_class(c);
+        if class != 0 && class < previous {
+            return false;
+        }
+        previous = class;
+    }
+    true
+}
+
+/// Stable canonical order of each run of combining marks.
+fn reorder_marks(text: &str) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = start;
+        while chars.get(end).is_some_and(|&c| canonical_combining_class(c) != 0) {
+            end += 1;
+        }
+        if end > start {
+            if let Some(marks) = chars.get_mut(start..end) {
+                marks.sort_by_key(|&c| canonical_combining_class(c));
+            }
+            start = end;
+        } else {
+            start += 1;
+        }
+    }
+    chars.into_iter().collect()
 }
 
 /// Text form used to look for untrusted influence: NFKC, lower case, no
@@ -685,6 +720,13 @@ mod tests {
             let text = c.to_string();
             assert_eq!(nfkd(&text), text.nfkd().collect::<String>(), "{c}");
         }
+    }
+
+    #[test]
+    fn latin1_decomposition_reorders_with_the_next_mark() {
+        let text = "À\u{c55}";
+        assert_eq!(nfkd(text), text.nfkd().collect::<String>());
+        assert_eq!(fold(text), plain_fold(text));
     }
 
     #[test]
