@@ -8,22 +8,26 @@
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
+#[path = "../../../benches/report.rs"]
+mod report;
+
 use agent_os_audit_log::{generate_key_pair, read_verifying_key, verify_log};
 use agent_os_contracts::{SourceKind, Trust};
 use agent_os_gateway::{Config, McpFirewall, Route};
+use report::{at_most, finish, is_short, summary};
 use serde_json::json;
 use std::io::Write;
+use std::process::ExitCode;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
 const P50: Duration = Duration::from_millis(2);
 const P99: Duration = Duration::from_millis(10);
-const TIME: Duration = Duration::from_secs(8);
 /// What an agent does between two calls.
 const PAUSE: Duration = Duration::from_millis(100);
 
 /// One tenant's agent: reads mail and answers it until the time is up.
-fn work(start: &Barrier, tenant: usize) -> Vec<Duration> {
+fn work(start: &Barrier, tenant: usize, time: Duration) -> Vec<Duration> {
     let dir = tempfile::tempdir().unwrap();
     for name in ["log", "approver"] {
         generate_key_pair(dir.path(), name).unwrap();
@@ -43,7 +47,7 @@ fn work(start: &Barrier, tenant: usize) -> Vec<Duration> {
     // Not all in the same moment.
     std::thread::sleep(PAUSE / 64 * u32::try_from(tenant % 64).unwrap());
     let begun = Instant::now();
-    while begun.elapsed() < TIME {
+    while begun.elapsed() < time {
         let id = times.len();
         let (tool, arguments) = match id % 2 {
             0 => ("email.read", json!({"message_id": id.to_string()})),
@@ -69,12 +73,6 @@ fn work(start: &Barrier, tenant: usize) -> Vec<Duration> {
     times
 }
 
-/// Sorts, and takes the values at p50, p99 and the end.
-fn summary(mut times: Vec<Duration>) -> [Duration; 3] {
-    times.sort();
-    [50, 99, 100].map(|percent| times[(times.len() * percent / 100).min(times.len() - 1)])
-}
-
 /// How long the disk takes to keep one record, with nothing else to do.
 fn one_sync() -> Duration {
     let mut file = tempfile::tempfile().unwrap();
@@ -86,25 +84,25 @@ fn one_sync() -> Duration {
     took
 }
 
-fn main() {
-    let mut missed = false;
+fn main() -> ExitCode {
+    let time = Duration::from_secs(if is_short() { 3 } else { 8 });
+    let mut worst = [Duration::ZERO; 2];
     println!("{:<10}{:>12}{:>10}{:>10}{:>10}", "tenants", "decisions/s", "p50", "p99", "max");
     for tenants in [1, 16, 64] {
         let start = Barrier::new(tenants);
         let times: Vec<Duration> = std::thread::scope(|scope| {
             let start = &start;
-            let all: Vec<_> = (0..tenants).map(|t| scope.spawn(move || work(start, t))).collect();
+            let all: Vec<_> =
+                (0..tenants).map(|t| scope.spawn(move || work(start, t, time))).collect();
             all.into_iter().flat_map(|one| one.join().unwrap()).collect()
         });
-        let rate = times.len() as f64 / TIME.as_secs_f64();
+        let rate = times.len() as f64 / time.as_secs_f64();
         let [p50, p99, max] = summary(times);
         println!("{tenants:<10}{rate:>12.0}{p50:>10.2?}{p99:>10.2?}{max:>10.2?}");
-        missed |= p50 > P50 || p99 > P99;
+        worst = [worst[0].max(p50), worst[1].max(p99)];
     }
     let [p50, p99, max] = summary((0..500).map(|_| one_sync()).collect());
     println!("{:<22}{p50:>10.2?}{p99:>10.2?}{max:>10.2?}", "one sync of the disk");
-    if missed {
-        eprintln!("over the target of {P50:?} at p50 or {P99:?} at p99");
-        std::process::exit(1);
-    }
+    let p50 = at_most("MCP decision, up to 64 tenants, p50", worst[0], P50);
+    finish(at_most("MCP decision, up to 64 tenants, p99", worst[1], P99) && p50)
 }

@@ -5,14 +5,18 @@
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
+#[path = "../../../benches/report.rs"]
+mod report;
+
 use agent_os_contracts::*;
 use agent_os_taint_engine::{TaintEngine, classify_argument};
+use report::{at_most, finish, is_short, summary};
 use serde_json::{Value, json};
 use std::hint::black_box;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const SIZE: usize = 64 << 10;
-const RUNS: usize = 1_000;
 /// Slow shapes stop here, so that a regression is reported and not waited for.
 const TIME_PER_SHAPE: Duration = Duration::from_secs(4);
 const TARGET: Duration = Duration::from_millis(5);
@@ -109,7 +113,7 @@ fn arguments() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-fn main() {
+fn main() -> ExitCode {
     let mut engine = TaintEngine::new(&["https://api.corp.example/v1/".into()], 16 << 20).unwrap();
     let mut see = |source, trust, content: String| {
         let input = ObservedInput {
@@ -128,7 +132,8 @@ fn main() {
         see(SourceKind::ToolResult, Trust::Untrusted, page);
     }
 
-    let mut missed = false;
+    let runs = if is_short() { 500 } else { 1_000 };
+    let mut worst = Duration::ZERO;
     println!("{:<22} {:>9} {:>9} {:>9}", "64 KiB argument", "p50", "p99", "max");
     for (shape, name, value) in arguments() {
         let request = ActionRequest {
@@ -149,7 +154,7 @@ fn main() {
             black_box(engine.analyze(&request).unwrap());
         }
         let shape_started = Instant::now();
-        let mut times: Vec<Duration> = (0..RUNS)
+        let times: Vec<Duration> = (0..runs)
             .take_while(|_| shape_started.elapsed() < TIME_PER_SHAPE)
             .map(|_| {
                 let started = Instant::now();
@@ -157,17 +162,10 @@ fn main() {
                 started.elapsed()
             })
             .collect();
-        times.sort_unstable();
-        let (p50, p99, max) = {
-            let at = |percent| times[(times.len() - 1) * percent / 100];
-            (at(50), at(99), at(100))
-        };
-        missed |= p99 > TARGET;
+        let [p50, p99, max] = summary(times);
+        worst = worst.max(p99);
         let ms = |d: Duration| format!("{:.3} ms", d.as_secs_f64() * 1e3);
         println!("{shape:<22} {:>9} {:>9} {:>9}", ms(p50), ms(p99), ms(max));
     }
-    if missed {
-        eprintln!("p99 is above the target of {TARGET:?}");
-        std::process::exit(1);
-    }
+    finish(at_most("64 KiB argument, slowest shape, p99", worst, TARGET))
 }
