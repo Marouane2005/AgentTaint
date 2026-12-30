@@ -29,6 +29,20 @@ pub(crate) fn plain_letters(text: &str) -> Option<String> {
     if text.is_ascii() {
         return None;
     }
+    // Latin-1 and CJK do not need the Unicode tables: a letter with an accent
+    // becomes its base, and a CJK letter stays itself.
+    if text.chars().all(|c| c.is_ascii() || ('\u{C0}'..='\u{FF}').contains(&c) || is_cjk_letter(c))
+    {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            if let Some((base, _)) = latin1_nfkd(c) {
+                out.push(latin_twin(base));
+            } else {
+                out.push(latin_twin(c));
+            }
+        }
+        return Some(out).filter(|plain| plain != text);
+    }
     let decomposed = nfkd(text);
     let bare = decomposed.chars().filter(|c| canonical_combining_class(*c) == 0).map(latin_twin);
     Some(bare.collect::<String>()).filter(|plain| plain != text)
@@ -68,6 +82,9 @@ fn latin_twin(c: char) -> char {
 /// Undoes HTML character references and the numeric escapes of programming
 /// languages. `None` when there are none.
 pub(crate) fn unescape(text: &str) -> Option<String> {
+    if !text.contains(['&', '\\']) {
+        return None;
+    }
     let mut out = String::new();
     let mut rest = text;
     let mut changed = false;
@@ -260,6 +277,30 @@ fn nfkd(text: &str) -> Cow<'_, str> {
 /// Text form used to look for untrusted influence: NFKC, lower case, no
 /// invisible characters, single spaces.
 pub(crate) fn fold(text: &str) -> String {
+    // ASCII, Latin-1 and CJK never compose across a space, so one pass is enough.
+    if text.chars().all(|c| c.is_ascii() || ('\u{C0}'..='\u{FF}').contains(&c) || is_cjk_letter(c))
+    {
+        let mut out = String::with_capacity(text.len());
+        let mut space = false;
+        for c in text.chars() {
+            if c.is_ascii() && c.is_whitespace() {
+                space = !out.is_empty();
+                continue;
+            }
+            if space {
+                out.push(' ');
+                space = false;
+            }
+            if c.is_ascii() {
+                out.push(c.to_ascii_lowercase());
+            } else if let Some(lowered) = latin1_lower(c) {
+                out.push(lowered);
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
     let mut out = String::with_capacity(text.len());
     let mut lower = String::new();
     // White space in ASCII never composes, so the pieces around it are

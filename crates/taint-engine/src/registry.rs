@@ -175,8 +175,15 @@ fn distinctive_tokens(folded: &str) -> impl Iterator<Item = u64> {
         // Never fewer bytes than characters.
         .filter(|t| t.len() >= MIN_DISTINCTIVE_CHARS)
         .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|t| t.chars().any(|c| !c.is_alphabetic()) && has_chars(t, MIN_DISTINCTIVE_CHARS))
+        .filter(|t| has_non_letter(t) && has_chars(t, MIN_DISTINCTIVE_CHARS))
         .map(hash)
+}
+
+fn has_non_letter(token: &str) -> bool {
+    if token.is_ascii() {
+        return token.bytes().any(|b| !b.is_ascii_alphabetic());
+    }
+    token.chars().any(|c| !c.is_alphabetic())
 }
 
 fn overlap(a: &Hashes, b: &Hashes) -> bool {
@@ -256,9 +263,13 @@ impl Needle {
     pub fn new(text: &str, encoded: bool) -> Self {
         let folded = fold(text);
         let all = words(&folded);
+        let mut shingle_set = Hashes::with_capacity_and_hasher(all.len(), Default::default());
+        shingle_set.extend(shingles(&all));
+        let mut word_set = Hashes::with_capacity_and_hasher(all.len(), Default::default());
+        word_set.extend(all);
         Self {
-            shingles: shingles(&all).collect(),
-            words: all.into_iter().collect(),
+            shingles: shingle_set,
+            words: word_set,
             distinctive: distinctive_tokens(&folded).collect(),
             incidental: !has_chars(&folded, MIN_INCIDENTAL_CHARS),
             encoded,
@@ -379,7 +390,9 @@ fn decodings(text: &str) -> Vec<String> {
     for _ in 0..2 {
         let mut next: Vec<String> = Vec::new();
         for source in &layer {
-            next.extend(percent_decode(source).filter(|d| d != source));
+            if source.contains('%') {
+                next.extend(percent_decode(source).filter(|d| d != source));
+            }
             next.extend(undisguise(source));
             next.extend(unescape(source));
             next.extend(plain_letters(source));
@@ -402,20 +415,31 @@ fn decodings(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether `text` has a run long enough to be base64 or hex.
+/// Whether `text` has a token that can be base64 or hex. Ordinary words are
+/// letters only, so they do not start a decode of the whole argument.
 fn has_encoded_blob(text: &str) -> bool {
-    let mut run = 0;
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() || "+/-_=".contains(c) {
-            run += 1;
-            if run >= MIN_ENCODED_CHARS {
-                return true;
-            }
-        } else {
-            run = 0;
-        }
+    if text.contains('\n') {
+        return true;
     }
-    text.contains('\n')
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "+/-_=".contains(c))).any(may_be_encoded)
+}
+
+fn may_be_encoded(token: &str) -> bool {
+    if token.len() < MIN_ENCODED_CHARS {
+        return false;
+    }
+    if !token.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/-_=".contains(&b)) {
+        return false;
+    }
+    let digit = token.bytes().any(|b| b.is_ascii_digit());
+    let symbol = token.bytes().any(|b| matches!(b, b'+' | b'/' | b'='));
+    let mixed = token.bytes().any(|b| b.is_ascii_uppercase())
+        && token.bytes().any(|b| b.is_ascii_lowercase());
+    let hex = token.len() % 2 == 0 && token.bytes().all(|b| b.is_ascii_hexdigit());
+    // Hyphenated words such as `ticket-2093` split into ordinary pieces. A blob
+    // has a digit, base64 punctuation, mixed case, or is long enough that a
+    // word is unlikely.
+    digit || symbol || mixed || hex || token.len() >= 24
 }
 
 /// Tokens that were broken into lines, as mail does with base64.
