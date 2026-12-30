@@ -221,7 +221,7 @@ impl EbpfSandbox {
         Err(SandboxError::Unenforceable(format!("the kernel programs have no effect: {reason}")))
     }
 
-    fn check(&self, enforced: &Enforced) -> Result<(), SandboxError> {
+    fn check(&self, enforced: &mut Enforced) -> Result<(), SandboxError> {
         let spec = enforced.spec.path().as_os_str();
         let check = [self.process_sandbox.as_os_str(), "check".as_ref(), "--spec".as_ref(), spec];
         let output = self
@@ -233,7 +233,18 @@ impl EbpfSandbox {
             return Ok(());
         }
         let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(SandboxError::Unenforceable(format!("the process sandbox refused: {reason}")))
+        let refused: Vec<_> = enforced
+            .programs
+            .denials()
+            .into_iter()
+            .map(|raw| if raw.path.is_empty() { format!("call {}", raw.call) } else { raw.path })
+            .collect();
+        let refused = if refused.is_empty() {
+            String::new()
+        } else {
+            format!("; the kernel refused {}", refused.join(", "))
+        };
+        Err(SandboxError::Unenforceable(format!("the process sandbox refused: {reason}{refused}")))
     }
 
     /// Runs the program and returns the exit code of the process sandbox.
@@ -313,7 +324,7 @@ impl SandboxBackend for EbpfSandbox {
         let spec = sandbox.spec.clone();
         let mut enforced = self.enforce(id, &spec)?;
         self.prove(&enforced)?;
-        self.check(&enforced)?;
+        self.check(&mut enforced)?;
         // What the attempts above were refused is not the program's doing.
         enforced.programs.denials();
         // Last, because the rules may refuse what these attempts need.
