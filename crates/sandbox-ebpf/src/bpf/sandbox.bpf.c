@@ -407,19 +407,24 @@ static inline int judge(struct path *path, int needed, u32 classes)
 	// Another thread can remove it at any time, and the rules must not take one
 	// name for another then.
 	int gone = is_gone(path->dentry);
-	// Walking the mount tree stays inside this process's root. `d_path` is the
-	// fallback when that walk cannot name the file, and the only source of the
-	// " (deleted)" suffix the rules strip below.
-	long length = 0;
-	if (!RULED || !gone)
-		length = entry_path(s, path, path->dentry, task->fs);
-	if (length <= 0)
-		length = d_path(path, s->path, PATH_MAX);
+	// `d_path` is the name the grants were written for, and the only source of
+	// the " (deleted)" suffix the rules strip below. Walking the mount tree is
+	// the fallback when that name is missing or matches no grant: inside the
+	// process root the helper can fail, and a walk that stops at a mount can
+	// drop the mount's own name.
+	long length = d_path(path, s->path, PATH_MAX);
 	if (RULED && is_gone(path->dentry) != gone) {
 		gone = !gone;
 		length = d_path(path, s->path, PATH_MAX);
 		if (is_gone(path->dentry) != gone)
 			length = 0;
+	}
+	if ((!RULED || !gone) &&
+	    (length <= 0 || (s->path[0] == '/' && granted(s, length) < needed))) {
+		long walked = entry_path(s, path, path->dentry, task->fs);
+
+		if (walked > 0)
+			length = walked;
 	}
 	if (length <= 0)
 		s->path[0] = 0;

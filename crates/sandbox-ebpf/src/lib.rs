@@ -206,7 +206,7 @@ impl EbpfSandbox {
 
     /// Tries what must fail. That the programs could be attached does not prove
     /// that the kernel asks them.
-    fn prove(&self, enforced: &Enforced) -> Result<(), SandboxError> {
+    fn prove(&self, enforced: &mut Enforced) -> Result<(), SandboxError> {
         let group = enforced.cgroup.path();
         let tries = [self.helper.as_os_str(), STAGE_ARGUMENT.as_ref(), "try".as_ref()];
         let output = self
@@ -218,7 +218,20 @@ impl EbpfSandbox {
             return Ok(());
         }
         let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(SandboxError::Unenforceable(format!("the kernel programs have no effect: {reason}")))
+        let refused: Vec<_> = enforced
+            .programs
+            .denials()
+            .into_iter()
+            .map(|raw| if raw.path.is_empty() { format!("call {}", raw.call) } else { raw.path })
+            .collect();
+        let refused = if refused.is_empty() {
+            String::new()
+        } else {
+            format!("; the kernel refused {}", refused.join(", "))
+        };
+        Err(SandboxError::Unenforceable(format!(
+            "the kernel programs have no effect: {reason}{refused}"
+        )))
     }
 
     fn check(&self, enforced: &mut Enforced) -> Result<(), SandboxError> {
@@ -327,7 +340,7 @@ impl SandboxBackend for EbpfSandbox {
         }
         let spec = sandbox.spec.clone();
         let mut enforced = self.enforce(id, &spec)?;
-        self.prove(&enforced)?;
+        self.prove(&mut enforced)?;
         self.check(&mut enforced)?;
         // What the attempts above were refused is not the program's doing.
         enforced.programs.denials();
