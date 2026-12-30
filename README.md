@@ -304,6 +304,7 @@ Projects that put AgentTaint in front of real agents:
 - [agenttaint-genesis](https://github.com/Marouane2005/agenttaint-genesis): enterprise MCP security gateway and SQLite WAL audit service for SmartSNG GENESIS Winter 2027.
 - [agenttaint-callin](https://github.com/Marouane2005/agenttaint-callin): Safe Actions voice firewall for Callin.io AI phone agents.
 - [agenttaint-coinstats](https://github.com/Marouane2005/agenttaint-coinstats): AgentTaint guarding a crypto trading agent built on the CoinStats API.
+- [agenttaint-convex](https://github.com/Marouane2005/agenttaint-convex): Taintline, a real-time AgentTaint approval console for MCP agents built with Convex and Mastra.
 
 ## Documentation
 
