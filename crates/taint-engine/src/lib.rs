@@ -348,7 +348,7 @@ impl TaintAnalyzer for TaintEngine {
                 return Err(TaintError::TooLarge(format!("argument {name:?}")));
             }
             let mut leaves = Vec::new();
-            decompose(argument.kind, &argument.value, "", &mut leaves);
+            decompose(name, argument.kind, &argument.value, "", &mut leaves);
             budget =
                 budget.checked_sub(leaves.iter().map(Leaf::span_count).sum()).ok_or_else(|| {
                     TaintError::TooLarge(format!("argument {name:?} has too many parts"))

@@ -117,6 +117,25 @@ fn invariant_16_other_major_versions_and_unclear_requests_are_refused() {
 }
 
 #[test]
+fn invariant_05_an_interceptor_cannot_borrow_the_trust_in_the_sandbox() {
+    let mut setup = balanced();
+    setup.config.allowlist = vec!["make".into()];
+    let socket = listen(&setup, setup.firewall());
+    let run = |target: &str| {
+        let kinds = json!({"command": "command"});
+        let run = json!({"decide": {
+            "operation": "shell_exec", "target": target,
+            "arguments": {"command": "make install"}, "kinds": kinds,
+        }});
+        asked(&socket, run)
+    };
+    // Only the workspace runs commands in a sandbox.
+    let host = run("build-host");
+    assert_eq!(host["refused"]["verdict"], "CONFIRM", "{host}");
+    assert!(run("workspace")["error"].is_string());
+}
+
+#[test]
 fn invariant_09_agents_act_under_their_own_capability() {
     let office = Office::new();
     let grant = |name: &str, resource: &str| {

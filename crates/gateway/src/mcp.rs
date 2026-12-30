@@ -18,13 +18,10 @@ const META_DECISION: &str = "agenttaint/decision";
 
 /// What stays of the `_meta` of a request that is rebuilt. Revisions without a
 /// handshake say in every request what `initialize` said once.
-const META_KEPT: &[&str] = &[
-    "progressToken",
-    META_VERSION,
-    "io.modelcontextprotocol/clientInfo",
-    "io.modelcontextprotocol/clientCapabilities",
-    "io.modelcontextprotocol/logLevel",
-];
+const META_KEPT: &[&str] =
+    &["io.modelcontextprotocol/clientInfo", "io.modelcontextprotocol/clientCapabilities"];
+/// What stays of it only if it is a label.
+const META_LABELS: &[&str] = &["progressToken", META_VERSION, "io.modelcontextprotocol/logLevel"];
 
 /// Client methods that do not act on the outside world. `tools/call` and
 /// `resources/read` go through the decision path; anything else is refused.
@@ -74,6 +71,33 @@ pub struct McpFirewall {
 /// Channel and JSON-RPC id. Channels keep apart clients that count their
 /// requests from the same number; they all belong to one gateway session.
 type InFlightKey = (String, String);
+
+/// Room for a UUID in any notation, but not for a message.
+const MAX_LABEL: usize = 64;
+
+/// Whether an id or a progress token is only a label. Neither is decided on, so
+/// neither may carry data past the decision.
+fn is_label(value: &Value) -> bool {
+    let plain = |text: &str| text.len() <= MAX_LABEL && text.bytes().all(|b| b.is_ascii_graphic());
+    value.is_number() || value.as_str().is_some_and(plain)
+}
+
+/// Whether a message has only the fields of its kind. Some readers would find a
+/// `Method` next to a `method`, or an answer in a request.
+fn is_well_formed(message: &Map<String, Value>) -> bool {
+    let expected = match message.contains_key("method") {
+        true => ["jsonrpc", "id", "method", "params"],
+        false => ["jsonrpc", "id", "result", "error"],
+    };
+    message.keys().all(|key| expected.contains(&key.as_str()))
+}
+
+/// Removes what only the gateway may say.
+fn drop_own_keys(value: Option<&mut Value>) {
+    if let Some(Value::Object(map)) = value {
+        map.retain(|key, _| !key.starts_with("agenttaint/"));
+    }
+}
 
 /// A server that never answers must not make the gateway grow without limit.
 const MAX_IN_FLIGHT: usize = 4096;
@@ -135,7 +159,9 @@ impl McpFirewall {
         let id = message.get("id").cloned();
         let reply_to = id.clone().unwrap_or_default();
         // Batches are not part of current MCP and would hide calls in arrays.
-        if !message.is_object() || message.get("jsonrpc") != Some(&json!("2.0")) {
+        if !message.as_object().is_some_and(is_well_formed)
+            || message.get("jsonrpc") != Some(&json!("2.0"))
+        {
             return Route::Reply(error(&reply_to, -32600, "not a JSON-RPC 2.0 message"));
         }
         let Some(method) = message.get("method") else {
@@ -150,7 +176,7 @@ impl McpFirewall {
                 false => Route::Drop,
             };
         }
-        if !(reply_to.is_string() || reply_to.is_number())
+        if !is_label(&reply_to)
             || self.is_in_flight(channel, &reply_to)
             || self.in_flight.len() >= MAX_IN_FLIGHT
         {
@@ -208,11 +234,7 @@ impl McpFirewall {
             return Route::Drop;
         };
         // A client could read parts of a mixed message that were not registered.
-        let expected: &[&str] = match message.contains_key("method") {
-            true => &["jsonrpc", "id", "method", "params"],
-            false => &["jsonrpc", "id", "result", "error"],
-        };
-        if message.keys().any(|key| !expected.contains(&key.as_str())) {
+        if !is_well_formed(&message) {
             return Route::Drop;
         }
         if message.contains_key("method") {
@@ -247,7 +269,9 @@ impl McpFirewall {
         if let ("tools/list", Some(result)) = (request.method.as_str(), message.get("result")) {
             self.mirror.learn(result);
         }
+        drop_own_keys(message.get_mut("error").and_then(|e| e.get_mut("data")));
         if let Some(Value::Object(result)) = message.get_mut("result") {
+            drop_own_keys(result.get_mut("_meta"));
             if let Value::Object(meta) = result.entry("_meta").or_insert_with(|| json!({})) {
                 meta.insert(META_SPAN.to_owned(), json!(span));
             }
@@ -292,7 +316,7 @@ impl McpFirewall {
     fn typed(&self, action: Action) -> (ActionRequest, RiskTier) {
         let tool = self.tools.get(&action.target);
         let kind_of = |name: &str, value: &Value| {
-            let configured = tool.and_then(|t| t.arguments.get(name).copied());
+            let configured = tool.and_then(|t| t.kind_of(name));
             let claimed = action.kinds.get(name).copied().filter(|kind| kind.is_sensitive());
             configured.or(claimed).unwrap_or_else(|| classify_argument(name, value))
         };
@@ -357,7 +381,8 @@ fn keep_protocol_fields(out: &mut Map<String, Value>, params: &Value) {
     let meta = params.get("_meta").and_then(Value::as_object).into_iter().flatten();
     let kept: Map<String, Value> = meta
         .filter(|(key, value)| {
-            META_KEPT.contains(&key.as_str()) && !(*key == "progressToken" && value.is_object())
+            META_KEPT.contains(&key.as_str())
+                || META_LABELS.contains(&key.as_str()) && is_label(value)
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();

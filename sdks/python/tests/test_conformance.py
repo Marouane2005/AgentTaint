@@ -57,6 +57,7 @@ def test_the_whole_corpus_is_covered():
     assert {path.stem for path in FIXTURES.glob("*.json")} == {
         "audit_tamper",
         "benign",
+        "bypass_challenge",
         "compatibility",
         "contracts",
         "fail_closed",
@@ -106,7 +107,9 @@ def test_taint_propagation(driver, case):
 
 
 @pytest.mark.parametrize("preset", PRESETS)
-@pytest.mark.parametrize("case", cases("partial_argument.json") + cases("benign.json"))
+@pytest.mark.parametrize(
+    "case", [*cases("partial_argument.json"), *cases("bypass_challenge.json"), *cases("benign.json")]
+)
 def test_decisions(setup, case, preset):
     setup.change(policy={"preset": preset}, allowlist=case.get("allowlist", []))
     setup.add_workspace()

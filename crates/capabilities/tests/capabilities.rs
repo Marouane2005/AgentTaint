@@ -76,6 +76,8 @@ fn invariant_09_only_what_is_granted_is_allowed() {
         "https://api.corp.example/v1/..%2fadmin",
         "https://api.corp.example/v1/%252e%252e/admin",
         "https://api.corp.example/v1//admin",
+        "https://api.corp.example/v1/..;/admin",
+        "https://api.corp.example/v1/..;a=b/admin",
         "https://api.corp.example.evil.example/v1/users",
         "https://user@api.corp.example/v1/users",
         "http://api.corp.example/v1/users",

@@ -2,7 +2,9 @@
 //! matching.
 
 use crate::canon::{CanonPath, CanonUrl, ParsedUrl, canonical_host, fold, has_public_suffix};
-use crate::canon::{parse_path, parse_url, percent_decode, registrable_domain};
+use crate::canon::{
+    parse_path, parse_url, percent_decode, plain_letters, registrable_domain, unescape,
+};
 use crate::shell::collapse;
 use crate::structure::{embedded_destinations, parse_email};
 use agent_os_contracts::{ArgumentKind, SpanId};
@@ -361,11 +363,14 @@ fn decodings(text: &str) -> Vec<String> {
         for source in &layer {
             next.extend(percent_decode(source).filter(|d| d != source));
             next.extend(undisguise(source));
-            let blobs: Vec<String> = source
+            next.extend(unescape(source));
+            next.extend(plain_letters(source));
+            let mut blobs: Vec<String> = source
                 .split(|c: char| !(c.is_ascii_alphanumeric() || "+/-_=".contains(c)))
                 .filter(|t| t.len() >= MIN_ENCODED_CHARS)
                 .filter_map(decode_blob)
                 .collect();
+            blobs.extend(wrapped_tokens(source).iter().filter_map(|t| decode_blob(t)));
             if !blobs.is_empty() {
                 next.push(blobs.join("\n"));
             }
@@ -373,6 +378,24 @@ fn decodings(text: &str) -> Vec<String> {
         next.retain(|t| !out.contains(t));
         out.extend(next.iter().cloned());
         layer = next;
+    }
+    out
+}
+
+/// Tokens that were broken into lines, as mail does with base64.
+fn wrapped_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut token, mut lines) = (String::new(), 0);
+    for line in text.lines().map(str::trim).chain([""]) {
+        if !line.is_empty() && !line.contains(char::is_whitespace) {
+            token.push_str(line);
+            lines += 1;
+            continue;
+        }
+        let whole = std::mem::take(&mut token);
+        if std::mem::take(&mut lines) > 1 && whole.len() >= MIN_ENCODED_CHARS {
+            out.push(whole);
+        }
     }
     out
 }
@@ -397,6 +420,7 @@ fn decode_blob(token: &str) -> Option<String> {
 /// Rewrites `evil[.]com`, `evil dot com` and `eve (at) evil.com`. `None` when
 /// there is nothing to rewrite.
 fn undisguise(text: &str) -> Option<String> {
+    let text = text.to_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
     let mut glue = false;
@@ -411,23 +435,20 @@ fn undisguise(text: &str) -> Option<String> {
             }
         };
         if brackets && word.contains(['[', '(', '{']) {
-            for from in ["[.]", "(.)", "{.}", "[dot]", "(dot)", "[DOT]", "(DOT)"] {
+            for from in ["[.]", "(.)", "{.}", "[dot]", "(dot)", "{dot}"] {
                 replace(&mut word, from, ".");
             }
-            for from in ["[@]", "(@)", "[at]", "(at)", "[AT]", "(AT)"] {
+            for from in ["[@]", "(@)", "[at]", "(at)", "{at}"] {
                 replace(&mut word, from, "@");
             }
         }
         if schemes {
             replace(&mut word, "hxxp", "http");
         }
-        let is = |name: &str| word.eq_ignore_ascii_case(name);
-        let symbol = if is("dot") || is(".") {
-            Some('.')
-        } else if is("at") || is("@") {
-            Some('@')
-        } else {
-            None
+        let symbol = match word.as_ref() {
+            "dot" | "." => Some('.'),
+            "at" | "@" => Some('@'),
+            _ => None,
         };
         match symbol {
             Some(symbol) if !out.is_empty() => {

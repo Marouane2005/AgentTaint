@@ -15,6 +15,7 @@ use cedar_policy::{
     PolicySet, Request, Schema, ValidationMode, Validator,
 };
 use facts::Facts;
+pub use facts::WORKSPACE;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 

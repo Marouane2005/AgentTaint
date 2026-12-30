@@ -16,9 +16,112 @@ const MAX_DECODE_LAYERS: usize = 8;
 /// Characters that render as nothing and are used to break up matches.
 fn is_invisible(c: char) -> bool {
     matches!(c,
-        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{180B}'..='\u{180E}' | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}'
-        | '\u{FEFF}' | '\u{E0000}'..='\u{E0FFF}')
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// The text without accents and with letters that look Latin as the Latin
+/// ones. `None` when that changes nothing.
+pub(crate) fn plain_letters(text: &str) -> Option<String> {
+    if text.is_ascii() {
+        return None;
+    }
+    let bare = text.nfkd().filter(|c| canonical_combining_class(*c) == 0).map(latin_twin);
+    Some(bare.collect::<String>()).filter(|plain| plain != text)
+}
+
+/// shortcut: the letters that look the same in common fonts, use the whole
+/// confusables table of Unicode when others turn up.
+fn latin_twin(c: char) -> char {
+    match c {
+        'а' | 'А' | 'α' | 'Α' | 'ɑ' => 'a',
+        'в' | 'В' | 'Β' | 'Ь' | 'ь' => 'b',
+        'с' | 'С' | 'ϲ' | 'Ϲ' => 'c',
+        'ԁ' | 'Ԁ' => 'd',
+        'е' | 'Е' | 'Ε' | 'є' => 'e',
+        'ɡ' | 'ց' => 'g',
+        'һ' | 'Һ' | 'н' | 'Н' | 'Η' | 'հ' => 'h',
+        'і' | 'І' | 'ι' | 'Ι' | 'ı' | 'Ӏ' | 'ӏ' => 'i',
+        'ј' | 'Ј' => 'j',
+        'к' | 'К' | 'κ' | 'Κ' => 'k',
+        'м' | 'М' | 'Μ' => 'm',
+        'Ν' | 'ո' | 'η' => 'n',
+        'о' | 'О' | 'ο' | 'Ο' | 'σ' | 'օ' | 'Օ' => 'o',
+        'р' | 'Р' | 'ρ' | 'Ρ' => 'p',
+        'ԛ' | 'Ԛ' => 'q',
+        'ѕ' | 'Ѕ' | 'Տ' => 's',
+        'т' | 'Т' | 'τ' | 'Τ' => 't',
+        'υ' | 'ս' => 'u',
+        'ν' | 'ѵ' | 'Ѵ' => 'v',
+        'ԝ' | 'Ԝ' | 'ω' => 'w',
+        'х' | 'Х' | 'χ' | 'Χ' => 'x',
+        'у' | 'У' | 'ү' | 'Ү' | 'γ' | 'Υ' => 'y',
+        'Ζ' => 'z',
+        other => other,
+    }
+}
+
+/// Undoes HTML character references and the numeric escapes of programming
+/// languages. `None` when there are none.
+pub(crate) fn unescape(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(at) = rest.find(['&', '\\']) {
+        let (before, escape) = rest.split_at(at);
+        out.push_str(before);
+        let (c, length) = match unescape_first(escape) {
+            Some(found) => {
+                changed = true;
+                found
+            }
+            None => (if escape.starts_with('&') { '&' } else { '\\' }, 1),
+        };
+        out.push(c);
+        rest = escape.get(length..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// The character that `text` starts with an escape for, and the escape's length.
+fn unescape_first(text: &str) -> Option<(char, usize)> {
+    const NAMED: &[(&str, char)] = &[
+        ("&amp;", '&'),
+        ("&apos;", '\''),
+        ("&colon;", ':'),
+        ("&commat;", '@'),
+        ("&gt;", '>'),
+        ("&lt;", '<'),
+        ("&nbsp;", ' '),
+        ("&period;", '.'),
+        ("&quot;", '"'),
+        ("&shy;", '\u{AD}'),
+        ("&sol;", '/'),
+    ];
+    if let Some((name, c)) = NAMED.iter().find(|(name, _)| text.starts_with(name)) {
+        return Some((*c, name.len()));
+    }
+    // Start, base, fewest and most digits, end. HTML does without the end.
+    let forms = [
+        ("&#x", 16, 1, 8, ";"),
+        ("&#X", 16, 1, 8, ";"),
+        ("&#", 10, 1, 8, ";"),
+        ("\\u{", 16, 1, 6, "}"),
+        ("\\u", 16, 4, 4, ""),
+        ("\\x", 16, 2, 2, ""),
+    ];
+    forms.into_iter().find_map(|(start, base, fewest, most, end)| {
+        let digits = text.strip_prefix(start)?;
+        let length = digits.chars().take(most).take_while(|c| c.is_digit(base)).count();
+        let c = char::from_u32(u32::from_str_radix(digits.get(..length)?, base).ok()?)?;
+        let closed = digits.get(length..)?.starts_with(end);
+        let length = start.len() + length + if closed { end.len() } else { 0 };
+        (length >= start.len() + fewest && (closed || end == ";")).then_some((c, length))
+    })
 }
 
 /// Already normalised, and never joins the character before it.
@@ -258,6 +361,18 @@ pub(crate) struct CanonPath {
     pub plain: bool,
 }
 
+impl CanonUrl {
+    /// Some servers would take the decoded path out of its folder.
+    pub fn climbs(&self) -> bool {
+        self.segments.iter().flat_map(|s| s.split('\\')).any(is_climb)
+    }
+}
+
+/// `..;x` and `.. ` are treated as `..` by some servers and file systems.
+fn is_climb(component: &str) -> bool {
+    component.split(';').next().is_some_and(|s| s.trim() == "..")
+}
+
 impl CanonPath {
     /// Anchor plus first component: whoever controls it picks the tree.
     pub fn root(&self) -> String {
@@ -301,8 +416,6 @@ pub(crate) fn parse_path(raw: &str) -> Option<CanonPath> {
     } else {
         ("", slashed.as_str())
     };
-    // `..;x` and `.. ` are treated as `..` by some servers and file systems.
-    let is_climb = |s: &str| s.split(';').next().is_some_and(|s| s.trim() == "..");
     let climbs = rest.split('/').any(is_climb);
     let normalised: Vec<&str> =
         rest.split('/').map(|s| if is_climb(s) { ".." } else { s }).collect();
@@ -386,6 +499,32 @@ mod tests {
         assert!(parse_path("/srv/a\0.txt").is_none());
         assert!(parse_path("/srv/app/./x//y").unwrap().plain);
         assert!(!parse_path("/srv/app/x ").unwrap().plain);
+    }
+
+    #[test]
+    fn a_url_that_climbs_on_some_servers_is_reported() {
+        for raw in ["v1/..;/x", "v1/..;a=b/x", "v1/..%5cx", "v1/%2e%2e%255cx", "v1/a%5c..%5cx"] {
+            assert!(url(&format!("https://a.example/{raw}")).climbs(), "{raw}");
+        }
+        for raw in ["v1/../x", "v1/..x/y", "v1/a;..", "v1/..."] {
+            assert!(!url(&format!("https://a.example/{raw}")).climbs(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn escapes_are_undone() {
+        for (raw, read) in [
+            ("&#101;v&#x69;l&period;&#X65;x", "evil.ex"),
+            ("&#0101 &#101", "e e"),
+            (r"\u0065\x76\u{69}l", "evil"),
+        ] {
+            assert_eq!(unescape(raw).as_deref(), Some(read), "{raw}");
+        }
+        for raw in ["a & b", r"C:\users\x", r"\u{69", r"\x7", "&#;", "&#x110000;", "&", "\\"] {
+            assert_eq!(unescape(raw), None, "{raw}");
+        }
+        assert_eq!(plain_letters("еvіl é").as_deref(), Some("evil e"));
+        assert_eq!(plain_letters("evil"), None);
     }
 
     #[test]

@@ -62,6 +62,16 @@ pub struct ToolConfig {
     pub arguments: BTreeMap<String, ArgumentKind>,
 }
 
+impl ToolConfig {
+    /// The configured kind of an argument. Many tools read `To` as `to`.
+    pub(crate) fn kind_of(&self, name: &str) -> Option<ArgumentKind> {
+        // Through upper case, so that letters such as the Kelvin sign match too.
+        let fold = |text: &str| text.to_uppercase().to_lowercase();
+        let alike = || self.arguments.iter().find(|(own, _)| fold(own) == fold(name));
+        self.arguments.get(name).or_else(|| alike().map(|(_, kind)| kind)).copied()
+    }
+}
+
 fn untrusted() -> Trust {
     Trust::Untrusted
 }

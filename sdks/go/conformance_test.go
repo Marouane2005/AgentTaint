@@ -20,8 +20,9 @@ func TestWholeCorpusIsCovered(t *testing.T) {
 	for _, file := range must(os.ReadDir(root + "/conformance/fixtures"))(t) {
 		names = append(names, file.Name())
 	}
-	equal(t, strings.Join(names, " "), "audit_tamper.json benign.json compatibility.json contracts.json "+
-		"fail_closed.json partial_argument.json taint_propagation.json")
+	equal(t, strings.Join(names, " "), "audit_tamper.json benign.json bypass_challenge.json "+
+		"compatibility.json contracts.json fail_closed.json partial_argument.json "+
+		"taint_propagation.json")
 }
 
 // again reads a contract and writes it, or returns nil if it is refused.
@@ -234,7 +235,7 @@ func (c *decisionCase) decide(t *testing.T, g *Gateway) Verdict {
 }
 
 func TestDecisions(t *testing.T) {
-	for _, file := range []string{"partial_argument.json", "benign.json"} {
+	for _, file := range []string{"partial_argument.json", "bypass_challenge.json", "benign.json"} {
 		for _, c := range fixture[struct{ Cases []decisionCase }](t, file).Cases {
 			for i, preset := range presets {
 				t.Run(c.Name+"/"+preset, func(t *testing.T) {

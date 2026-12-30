@@ -12,6 +12,7 @@ use agent_os_contracts::{
     SourceKind, Trust, TypedArgument,
 };
 pub use agent_os_kernel_bus::{ask, bind};
+pub(crate) use agent_os_policy_engine::WORKSPACE;
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -122,7 +123,7 @@ fn action(
         agent_id: agent_id.to_owned(),
         session_id: session_id.to_owned(),
         operation,
-        target: "workspace".to_owned(),
+        target: WORKSPACE.to_owned(),
         arguments,
         declared_lineage: BTreeMap::new(),
         observed_inputs: Vec::new(),

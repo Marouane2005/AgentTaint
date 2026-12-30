@@ -115,7 +115,7 @@ mod tests {
             let span = |text: &&str| UntrustedSpan { id: "t".into(), views: views(text) };
             let texts: Vec<_> = texts.iter().map(span).collect();
             let mut leaves = Vec::new();
-            decompose(ArgumentKind::Recipient, &value.into(), "", &mut leaves);
+            decompose("x", ArgumentKind::Recipient, &value.into(), "", &mut leaves);
             assert!(leaves.iter().all(|l| sources(&l.form, &texts).is_empty()), "{value}");
         }
     }

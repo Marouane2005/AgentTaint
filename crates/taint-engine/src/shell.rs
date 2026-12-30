@@ -9,14 +9,66 @@ const MAX_DEPTH: usize = 8;
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash", "fish"];
 /// Programs and keywords that run the command given in their operands.
 const WRAPPERS: &[&str] = &[
-    "!", "{", "ash", "builtin", "busybox", "chroot", "command", "do", "doas", "elif", "else",
-    "env", "eval", "exec", "if", "ionice", "nice", "nohup", "nsenter", "parallel", "setsid",
-    "stdbuf", "strace", "sudo", "then", "time", "timeout", "unshare", "until", "watch", "while",
+    "!",
+    "{",
+    "ash",
+    "builtin",
+    "busybox",
+    "chroot",
+    "chrt",
+    "command",
+    "coproc",
+    "do",
+    "doas",
+    "elif",
+    "else",
+    "env",
+    "eval",
+    "exec",
+    "fakeroot",
+    "flock",
+    "if",
+    "ionice",
+    "ltrace",
+    "nice",
+    "nohup",
+    "nsenter",
+    "parallel",
+    "pkexec",
+    "runuser",
+    "setarch",
+    "setpriv",
+    "setsid",
+    "stdbuf",
+    "strace",
+    "su",
+    "sudo",
+    "systemd-run",
+    "taskset",
+    "then",
+    "time",
+    "timeout",
+    "unshare",
+    "until",
+    "watch",
+    "while",
     "xargs",
 ];
-const INTERPRETERS: &[&str] =
-    &["python", "python3", "perl", "ruby", "node", "php", "lua", "osascript", "pwsh", "powershell"];
-const INLINE_CODE_FLAGS: &[&str] = &["-c", "-e", "-E", "-r", "-p", "--eval", "--print", "-Command"];
+/// Interpreters with the letters of their short flags that take code to run.
+const INTERPRETERS: &[(&str, &str)] = &[
+    ("bun", "ep"),
+    ("lua", "e"),
+    ("luajit", "e"),
+    ("node", "ep"),
+    ("nodejs", "ep"),
+    ("osascript", "e"),
+    ("perl", "eEmM"),
+    ("php", "rBRE"),
+    ("pypy", "c"),
+    ("python", "c"),
+    ("ruby", "e"),
+];
+const LONG_CODE_FLAGS: &[&str] = &["--command", "--eval", "--init-command", "--print", "--run"];
 const NETWORK_TOOLS: &[&str] = &[
     "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "telnet", "ftp", "git",
     "dig", "nslookup", "host", "ping", "socat",
@@ -55,7 +107,13 @@ pub(crate) fn split_command(source: &str) -> Result<Vec<Piece>, Unparseable> {
 /// The same command with every run of blanks as one space. Line breaks stay:
 /// they separate commands.
 pub(crate) fn collapse(source: &str) -> String {
-    let lines = source.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
+    // A quoted blank is part of a word, so another number of them is another word.
+    if source.contains(['\'', '"', '\\']) {
+        return source.trim_start_matches([' ', '\t', '\n']).to_owned();
+    }
+    let blank = |c: char| c == ' ' || c == '\t';
+    let words = |l: &str| l.split(blank).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let lines = source.split('\n').map(words);
     lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
@@ -111,6 +169,45 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
+/// Splits a flag from the value written against it: `--a=b`, `-ab=c`, `-a/b`.
+fn split_flag(word: &str) -> (&str, Option<&str>) {
+    let plain = |flag: &str| flag.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    match word.split_once('=') {
+        Some((flag, value)) if word.starts_with("--") || plain(flag) => (flag, Some(value)),
+        _ => {
+            // Flags that are no letters take no value: `-#T/a`, `-4T/a`.
+            let end = word.find(|c: char| c.is_ascii_alphabetic()).map_or(word.len(), |at| at + 1);
+            match word.split_at_checked(end) {
+                Some((flag, value)) if value.contains(|c: char| !c.is_alphabetic()) => {
+                    (flag, Some(value))
+                }
+                _ => (word, None),
+            }
+        }
+    }
+}
+
+/// How `flag` takes code to run, if it does: `Some(Some(code))` when the code
+/// is part of the word, `Some(None)` when it is the next word.
+fn inline_code<'a>(program: &str, word: &'a str) -> Option<Option<&'a str>> {
+    if matches!(program, "pwsh" | "powershell") {
+        // Every flag can be cut short, as in `-Enc`.
+        let start = word.as_bytes().get(1)?.to_ascii_lowercase();
+        return matches!(start, b'c' | b'e').then_some(None);
+    }
+    let shell = SHELLS.contains(&program);
+    let letters = INTERPRETERS.iter().find(|(name, _)| *name == program).map(|(_, l)| *l);
+    let letters = letters.or(shell.then_some("c"))?;
+    if word.starts_with("--") {
+        let (flag, code) = split_flag(word);
+        return LONG_CODE_FLAGS.contains(&flag).then_some(code);
+    }
+    let at = word.find(|c| letters.contains(c))?;
+    let code = word.get(at + 1..)?;
+    // Only letters are more flags. A shell never takes code from the same word.
+    Some((!shell && code.contains(|c: char| !c.is_alphabetic())).then_some(code))
+}
+
 fn simple_command(words: &[String], depth: usize, out: &mut Vec<Piece>) -> Result<(), Unparseable> {
     let assignments = words.iter().take_while(|w| is_assignment(w)).count();
     let (assignments, rest) = words.split_at(assignments);
@@ -121,33 +218,51 @@ fn simple_command(words: &[String], depth: usize, out: &mut Vec<Piece>) -> Resul
     push(out, SpanRole::Executable, executable, true);
 
     let program = executable.rsplit('/').next().unwrap_or(executable).to_lowercase();
-    let is = |list: &[&str]| list.contains(&program.as_str());
-    let wrapper = is(WRAPPERS);
+    // `python3.12` takes the flags of `python`.
+    let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    let wrapper = WRAPPERS.contains(&program);
+    let may_be_host = NETWORK_TOOLS.contains(&program);
     if program == "eval" {
         return split_into(&operands.join(" "), depth + 1, out);
     }
+    let code = |out: &mut Vec<Piece>, text: &str| {
+        push(out, SpanRole::Substitution, text, true);
+        if SHELLS.contains(&program) { split_into(text, depth + 1, out) } else { Ok(()) }
+    };
     let mut runs_next = false;
     let mut code_next = false;
     for word in operands {
-        if std::mem::take(&mut code_next) {
-            push(out, SpanRole::Substitution, word, true);
-            if is(SHELLS) {
-                split_into(word, depth + 1, out)?;
+        let is_flag = word.len() > 1 && word.starts_with('-');
+        let expects_code = std::mem::take(&mut code_next);
+        if expects_code {
+            code(out, word)?;
+            // More flags can stand between `-c` and its command.
+            if !is_flag {
+                continue;
             }
-        } else if std::mem::take(&mut runs_next) {
+        }
+        if std::mem::take(&mut runs_next) {
             push(out, SpanRole::Executable, word, true);
-        } else if word.len() > 1 && word.starts_with('-') {
-            let (flag, value) = match word.split_once('=') {
-                Some((flag, value)) => (flag, Some(value)),
-                None => (word.as_str(), None),
-            };
-            push(out, SpanRole::Flag, flag, false);
-            if let Some(value) = value {
-                push(out, SpanRole::Operand, value, wrapper);
+        } else if is_flag {
+            let inline = inline_code(program, word);
+            if let Some(Some(text)) = inline {
+                push(out, SpanRole::Flag, word.strip_suffix(text).unwrap_or(word), false);
+                code(out, text)?;
+                continue;
             }
-            let short_c = !flag.starts_with("--") && flag.contains('c');
-            code_next =
-                (is(SHELLS) && short_c) || (is(INTERPRETERS) && INLINE_CODE_FLAGS.contains(&flag));
+            // `env -S'a b'` runs the program `a`.
+            let line = word.split_once('S').map_or("", |(_, line)| line);
+            if program == "env" && !word.starts_with("--") && !line.is_empty() {
+                split_into(line, depth + 1, out)?;
+                continue;
+            }
+            let (flag, value) = split_flag(word);
+            push(out, SpanRole::Flag, flag, false);
+            if let Some(text) = value {
+                let (role, text) = (SpanRole::Operand, text.to_owned());
+                out.push(Piece { role, text, critical: wrapper, may_be_host });
+            }
+            code_next = expects_code || inline.is_some();
             runs_next = matches!(flag, "-exec" | "-execdir" | "-ok" | "-okdir");
         } else {
             out.push(Piece {
@@ -156,7 +271,7 @@ fn simple_command(words: &[String], depth: usize, out: &mut Vec<Piece>) -> Resul
                 role: if wrapper { SpanRole::Executable } else { SpanRole::Operand },
                 text: word.clone(),
                 critical: wrapper,
-                may_be_host: is(NETWORK_TOOLS),
+                may_be_host,
             });
         }
     }
@@ -463,6 +578,8 @@ mod tests {
         assert_eq!(split_command("cat <<1\ncat '\n1\nrm x\n# '"), Err(Unparseable));
         assert_eq!(split_command("cat <<-EOF\nx\nEOF"), Err(Unparseable));
         assert_eq!(collapse(" ls   a\n\n rm\tb "), "ls a\nrm b");
+        assert_ne!(collapse("rm 'a  b'"), collapse("rm 'a b'"));
+        assert_ne!(collapse("rm a\u{a0}b"), collapse("rm a b"));
     }
 
     #[test]
@@ -481,6 +598,51 @@ mod tests {
         assert_eq!(executables("eval 'rm x'"), ["eval", "rm"]);
         assert!(critical("python3 -c 'import os'").contains(&(Substitution, "import os".into())));
         assert_eq!(critical("LD_PRELOAD=./x.so ls")[0].0, EnvAssignment);
+        assert_eq!(executables("flock lock rm x"), ["flock", "lock", "rm", "x"]);
+        assert_eq!(executables("env -vS'rm x'"), ["env", "rm"]);
+    }
+
+    #[test]
+    fn code_is_found_however_the_flag_is_written() {
+        for source in [
+            "python3 -c 'f(1)'",
+            "python3 -c'f(1)'",
+            "/usr/bin/python3.12 -Ic 'f(1)'",
+            "perl -lne 'f(1)' x",
+            "perl -i.bak -pe 'f(1)' x",
+            "ruby -rset -e 'f(1)'",
+            "node -pe 'f(1)'",
+            "node --eval='f(1)'",
+            "node --print 'f(1)'",
+            "php -r'f(1)'",
+            "php --run 'f(1)'",
+            "pwsh -NoProfile -Enc 'f(1)'",
+        ] {
+            assert!(critical(source).contains(&(Substitution, "f(1)".into())), "{source}");
+        }
+        assert_eq!(critical("python3 -m pytest -q"), [(Executable, "python3".into())]);
+        assert_eq!(executables("bash -euxc 'rm x'"), ["bash", "rm"]);
+        assert!(executables("bash -c -e 'rm x'").contains(&"rm".into()));
+    }
+
+    #[test]
+    fn values_attached_to_a_flag_are_operands() {
+        for (word, expected) in [
+            ("-T/etc/passwd", ("-T", Some("/etc/passwd"))),
+            ("-xhttp://a.example/?b=c", ("-x", Some("http://a.example/?b=c"))),
+            ("--proxy=a.example", ("--proxy", Some("a.example"))),
+            ("-DNAME=/a", ("-DNAME", Some("/a"))),
+            ("-#Fx=@/a", ("-#F", Some("x=@/a"))),
+            ("-#T/etc/passwd", ("-#T", Some("/etc/passwd"))),
+            ("-4T/etc/passwd", ("-4T", Some("/etc/passwd"))),
+            ("-#xhttp://a.example/?b=c", ("-#x", Some("http://a.example/?b=c"))),
+            ("-#sS", ("-#sS", None)),
+            ("-#", ("-#", None)),
+            ("-20", ("-20", None)),
+            ("-la", ("-la", None)),
+        ] {
+            assert_eq!(split_flag(word), expected);
+        }
     }
 
     #[test]

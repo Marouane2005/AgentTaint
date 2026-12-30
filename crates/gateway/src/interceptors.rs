@@ -9,7 +9,7 @@
 //! as untrusted, risk comes from the configuration, and an argument can be
 //! called more sensitive than the gateway thinks, but not less.
 
-use crate::workspace::refusal;
+use crate::workspace::{WORKSPACE, refusal};
 use crate::{Chain, McpFirewall, Outcome};
 use agent_os_contracts::{ArgumentKind, ContractVersion, OperationKind, SourceKind, Trust};
 use serde::Deserialize;
@@ -86,6 +86,10 @@ impl Interceptors {
             Ask::Hello {} => {
                 let version = ContractVersion::CURRENT;
                 Ok(json!({ "hello": { "contract_version": version, "session": session } }))
+            }
+            // Commands in the workspace run in a sandbox, which policies count on.
+            Ask::Decide(action) if action.target == WORKSPACE => {
+                Err(format!("the target {WORKSPACE:?} is the gateway's own"))
             }
             Ask::Decide(action) => match firewall.decide_action(action, chain) {
                 // The interceptor carries out what was checked, not what it sent.

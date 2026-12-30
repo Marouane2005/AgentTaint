@@ -556,7 +556,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
 | [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, fleet dashboard, replay, `agenttaint-gateway`. |
 
-[`conformance/`](conformance) holds the language-neutral test cases, and [`compat/agenttaint-python`](compat/agenttaint-python) those of the original Python AgentTaint with every difference in a decision. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered.
+[`conformance/`](conformance) holds the language-neutral test cases, and [`compat/agenttaint-python`](compat/agenttaint-python) those of the original Python AgentTaint with every difference in a decision. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered. [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) lists what an internal review tried and found.
 
 ## Develop
 

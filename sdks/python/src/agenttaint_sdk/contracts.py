@@ -498,7 +498,8 @@ class NetworkPolicy(Contract):
         if value == "deny_all":
             return cls()
         inner = value.get("proxy_only") if isinstance(value, dict) and len(value) == 1 else None
-        if not isinstance(inner, dict) or not isinstance(inner.get("address"), str):
+        closed = isinstance(inner, dict) and inner.keys() == {"address"}
+        if not closed or not isinstance(inner["address"], str):
             raise ContractError(f"unknown network policy {value!r}")
         return cls(inner["address"])
 
