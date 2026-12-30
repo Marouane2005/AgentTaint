@@ -244,7 +244,11 @@ impl EbpfSandbox {
         } else {
             format!("; the kernel refused {}", refused.join(", "))
         };
-        Err(SandboxError::Unenforceable(format!("the process sandbox refused: {reason}{refused}")))
+        let lost = enforced.programs.lost();
+        let lost = if lost == 0 { String::new() } else { format!("; {lost} refusals were lost") };
+        Err(SandboxError::Unenforceable(format!(
+            "the process sandbox refused: {reason}{refused}{lost}"
+        )))
     }
 
     /// Runs the program and returns the exit code of the process sandbox.

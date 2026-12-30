@@ -68,7 +68,10 @@ fn prove(group: &Path) -> Result<(), String> {
     }
     // Port 1 is never the proxy's: nothing useful listens there.
     match TcpStream::connect("127.0.0.1:1") {
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => Ok(()),
-        other => Err(format!("a connection that is not to the proxy: {other:?}")),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {}
+        other => return Err(format!("a connection that is not to the proxy: {other:?}")),
     }
+    // A path the sandbox always grants. If this fails, the programs are
+    // refusing the setup itself, not only what lies outside the spec.
+    File::open("/proc/self/status").map(drop).map_err(|e| format!("a granted file: {e}"))
 }

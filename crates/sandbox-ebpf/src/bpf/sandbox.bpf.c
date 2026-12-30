@@ -389,6 +389,9 @@ static inline int is_gone(struct dentry *entry)
 	return !entry->d_hash.pprev && entry->d_parent != entry;
 }
 
+static inline long entry_path(struct scratch *s, struct path *directory, struct dentry *entry,
+			      struct fs_struct *fs);
+
 // 0 if this thread may use `path`, for writing if `needed` is 2, and no rule in
 // `classes` refuses it.
 static inline int judge(struct path *path, int needed, u32 classes)
@@ -404,7 +407,14 @@ static inline int judge(struct path *path, int needed, u32 classes)
 	// Another thread can remove it at any time, and the rules must not take one
 	// name for another then.
 	int gone = is_gone(path->dentry);
-	long length = d_path(path, s->path, PATH_MAX);
+	// Walking the mount tree stays inside this process's root. `d_path` is the
+	// fallback when that walk cannot name the file, and the only source of the
+	// " (deleted)" suffix the rules strip below.
+	long length = 0;
+	if (!RULED || !gone)
+		length = entry_path(s, path, path->dentry, task->fs);
+	if (length <= 0)
+		length = d_path(path, s->path, PATH_MAX);
 	if (RULED && is_gone(path->dentry) != gone) {
 		gone = !gone;
 		length = d_path(path, s->path, PATH_MAX);
