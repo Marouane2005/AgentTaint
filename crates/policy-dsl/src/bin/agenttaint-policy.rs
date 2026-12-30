@@ -25,6 +25,7 @@ enum Command {
     /// Print Cedar policies in this language. They decide the same.
     Migrate { file: PathBuf },
     /// Serve an editor over stdin and stdout, as a language server.
+    /// `agenttaint-gateway lsp` does the same and also simulates decisions.
     Lsp,
 }
 
@@ -37,7 +38,7 @@ fn main() -> ExitCode {
         Command::Compile { file } => convert(&file, compile),
         Command::Migrate { file } => convert(&file, migrate),
         Command::Lsp => {
-            lsp::serve(std::io::stdin().lock(), std::io::stdout()).map_err(|e| e.to_string())
+            lsp::serve(std::io::stdin().lock(), std::io::stdout(), None).map_err(|e| e.to_string())
         }
     };
     match done {

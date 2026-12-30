@@ -15,6 +15,7 @@ mod config;
 mod control;
 pub mod dashboard;
 pub mod egress;
+pub mod evaluate;
 pub mod fleet;
 mod http;
 pub mod interceptors;
