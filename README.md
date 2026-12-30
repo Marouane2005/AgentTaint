@@ -303,6 +303,7 @@ Projects that put AgentTaint in front of real agents:
 - [agenttaint-virtax](https://github.com/Marouane2005/agenttaint-virtax): AgentTaint guarding tool calls inside a KVM virtual machine.
 - [agenttaint-genesis](https://github.com/Marouane2005/agenttaint-genesis): enterprise MCP security gateway and SQLite WAL audit service for SmartSNG GENESIS Winter 2027.
 - [agenttaint-callin](https://github.com/Marouane2005/agenttaint-callin): Safe Actions voice firewall for Callin.io AI phone agents.
+- [agenttaint-coinstats](https://github.com/Marouane2005/agenttaint-coinstats): AgentTaint guarding a crypto trading agent built on the CoinStats API.
 
 ## Documentation
 
