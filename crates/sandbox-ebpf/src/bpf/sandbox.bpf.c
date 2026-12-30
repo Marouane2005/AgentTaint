@@ -546,6 +546,37 @@ static inline int is_directory(struct dentry *entry)
 	return (mode & S_IFMT) == S_IFDIR;
 }
 
+// sys_exit is what normally records a refusal. On some kernels that tracepoint
+// does not run for a confined thread, and the path that was refused is then
+// lost. Recording it here keeps the setup check able to name the file.
+static inline void report_open(void)
+{
+	struct task_struct *task = current_task();
+	struct scratch *s = task_storage(&SCRATCH, task, 0, STORAGE_CREATE);
+	struct denial *d;
+
+	if (!s)
+		return;
+	d = reserve(&DENIALS, sizeof(*d), 0);
+	if (!d) {
+		u32 zero = 0;
+		u64 *lost = lookup(&LOST, &zero);
+
+		if (lost)
+			__sync_fetch_and_add(lost, 1);
+		return;
+	}
+	__builtin_memset(d, 0, sizeof(*d));
+	d->pid = current_pid_tgid() >> 32;
+	d->call = OPENAT;
+	d->error = EACCES;
+	d->rule = s->rule;
+	d->slot = s->slot;
+	current_comm(d->comm, sizeof(d->comm));
+	read_kernel_string(d->path, sizeof(d->path), s->path);
+	submit(d, 0);
+}
+
 SEC("lsm/file_open")
 int file_open(u64 *ctx)
 {
@@ -553,8 +584,11 @@ int file_open(u64 *ctx)
 
 	int writes = file->f_mode & FMODE_WRITE || file->f_flags & O_TRUNC;
 	int reads = file->f_mode & FMODE_READ || !writes;
+	int refused = judge(&file->f_path, writes ? 2 : 1, (writes ? WRITE : 0) | (reads ? READ : 0));
 
-	return judge(&file->f_path, writes ? 2 : 1, (writes ? WRITE : 0) | (reads ? READ : 0));
+	if (refused)
+		report_open();
+	return refused;
 }
 
 // A file that is not granted must not be moved to where it would be, nor be

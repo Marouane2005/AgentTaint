@@ -224,10 +224,13 @@ impl EbpfSandbox {
             .into_iter()
             .map(|raw| if raw.path.is_empty() { format!("call {}", raw.call) } else { raw.path })
             .collect();
-        let refused = if refused.is_empty() {
-            String::new()
-        } else {
+        let lost = enforced.programs.lost();
+        let refused = if !refused.is_empty() {
             format!("; the kernel refused {}", refused.join(", "))
+        } else if lost == 0 {
+            "; the kernel recorded no refusal".into()
+        } else {
+            format!("; {lost} refusals were lost")
         };
         Err(SandboxError::Unenforceable(format!(
             "the kernel programs have no effect: {reason}{refused}"

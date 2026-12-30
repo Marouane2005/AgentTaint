@@ -57,6 +57,9 @@ fn prove(group: &Path) -> Result<(), String> {
     // Never granted, and readable to everyone but for the programs.
     let file = group.join("cgroup.events");
     File::open(&file).map_err(|e| format!("open {}: {e}", file.display()))?;
+    for path in ["/etc/passwd", "/proc/self/status"] {
+        File::open(path).map(drop).map_err(|e| format!("open {path}: {e}"))?;
+    }
     set_no_new_privs().map_err(|e| format!("forbid new privileges: {e}"))?;
     match File::open(&file) {
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {}
@@ -71,7 +74,10 @@ fn prove(group: &Path) -> Result<(), String> {
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {}
         other => return Err(format!("a connection that is not to the proxy: {other:?}")),
     }
-    // A path the sandbox always grants. If this fails, the programs are
+    // Paths the sandbox always grants. If one of these fails, the programs are
     // refusing the setup itself, not only what lies outside the spec.
-    File::open("/proc/self/status").map(drop).map_err(|e| format!("a granted file: {e}"))
+    for path in ["/etc/passwd", "/proc/self/status"] {
+        File::open(path).map(drop).map_err(|e| format!("a granted file {path}: {e}"))?;
+    }
+    Ok(())
 }
