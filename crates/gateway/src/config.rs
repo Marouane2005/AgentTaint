@@ -1,5 +1,6 @@
 use crate::Role;
 use crate::policy_bundle::{Activation, BundleError, PolicyBundleConfig};
+use crate::privacy::PrivacyConfig;
 use agent_os_audit_log::{
     KeyError, SigningKey, VerifyingKey, read_signing_key, read_verifying_key,
 };
@@ -265,6 +266,9 @@ pub struct Config {
     /// Without it, only copies elsewhere show that the log was rewritten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchoring: Option<AnchoringConfig>,
+    /// Without it, the log has destinations, commands and excerpts in clear text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<PrivacyConfig>,
     pub approver_public_key: PathBuf,
     /// Where `approve` leaves tokens for held calls.
     pub approvals_dir: PathBuf,
@@ -279,7 +283,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<AgentsConfig>,
     /// Everything needed to make the decisions again goes to this file, in clear
-    /// text. Off if left out.
+    /// text unless there is `privacy`. Off if left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<PathBuf>,
     /// Without it, only links with an access token open the dashboard.
@@ -377,6 +381,7 @@ impl Config {
             audit_signing_key: "log.key".into(),
             checkpoint_every: checkpoint_every(),
             anchoring: None,
+            privacy: None,
             approver_public_key: "approver.pub".into(),
             approvals_dir: "approvals".into(),
             egress_allow_internal: Vec::new(),
@@ -435,6 +440,9 @@ impl Config {
         }
         config.recording = config.recording.take().map(|file| base.join(file));
         config.policy_file = config.policy_file.take().map(|file| base.join(file));
+        if let Some(privacy) = &mut config.privacy {
+            privacy.keys = base.join(&privacy.keys);
+        }
         if let Some(bundle) = &mut config.policy_bundle {
             bundle.file = base.join(&bundle.file);
             for key in &mut bundle.publisher_public_keys {
@@ -505,6 +513,7 @@ impl Config {
                 .chain(fleet_key)
                 .chain(witness)
                 .chain(certificates.map(|a| &a.certificates))
+                .chain(config.privacy.iter().map(|p| &p.keys))
                 .chain(&config.recording)
                 .chain(&config.policy_file)
                 .chain(bundle)

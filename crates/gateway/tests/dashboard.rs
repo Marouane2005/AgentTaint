@@ -5,7 +5,7 @@
 
 mod support;
 
-use agent_os_audit_log::read_verifying_key;
+use agent_os_audit_log::{Mode, read_verifying_key};
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::mcp_http::bind;
 use agent_os_gateway::{Approver, Config, McpFirewall, Route};
@@ -632,5 +632,45 @@ fn every_built_in_rule_has_words() {
     assert!(rules.len() > 10);
     for rule in rules {
         assert!(script.contains(&format!("\"{rule}\": \"")), "{rule} has no description");
+    }
+}
+
+#[test]
+fn a_protected_log_is_shown_as_far_as_it_opens() {
+    for mode in [Mode::Encrypt, Mode::Hash] {
+        let setup = balanced().recorded().protected(mode);
+        let mut firewall = setup.firewall();
+        for to in ["bob@corp.example", "eve@corp.example"] {
+            refused_with(send_mail(&mut firewall, to), "CONFIRM");
+        }
+        let page = Page::open(&setup);
+        let state = page.state();
+        assert_eq!(state["chain"]["broken"], Value::Null, "{state}");
+        let held = state["pending"].as_array().unwrap();
+        assert_eq!(held.len(), 2, "{state}");
+        let is_open = mode == Mode::Encrypt;
+        assert_eq!(state.to_string().contains("bob@corp.example"), is_open);
+        assert_eq!(held[0]["payload"].get("privacy").is_none(), is_open);
+        assert!(!state.to_string().contains("sealed"));
+
+        // Nobody approves what they cannot see, but everybody can refuse it.
+        let bob = held.iter().min_by_key(|event| event["sequence"].as_u64()).unwrap();
+        let eve = held.iter().max_by_key(|event| event["sequence"].as_u64()).unwrap();
+        let expected = if is_open { 200 } else { 409 };
+        assert_eq!(status(&page.answer(bob, "approve")), expected);
+        assert_eq!(status(&page.answer(eve, "deny")), 200);
+        refused_with(send_mail(&mut firewall, "eve@corp.example"), "denied-by-approver");
+        let sent = send_mail(&mut firewall, "bob@corp.example");
+        assert_eq!(matches!(sent, Route::Forward(_)), is_open);
+
+        let at = json!({"sequence": bob["sequence"]});
+        let (code, moment) = page.call("/api/moment", &at);
+        assert_eq!(code, 200, "{moment}");
+
+        let log_key = read_verifying_key(&setup.path("log.pub")).unwrap();
+        std::fs::remove_file(setup.path("audit.keys")).unwrap();
+        let approver = Approver::new(&setup.config, setup.approver_key(), log_key, "dana");
+        let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(Dashboard::new(&listener, &setup.config, approver, Duration::ZERO).is_err());
     }
 }

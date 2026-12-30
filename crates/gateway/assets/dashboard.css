@@ -116,6 +116,7 @@ h2 { font-size: 20px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2
 .facts dt { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; max-width: 160px; }
 .value { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
 .why { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.why + .note { margin-top: 12px; }
 .why h4 { margin: 0 0 6px; font-size: 13px; font-weight: 500; }
 .why li { display: flex; gap: 10px; padding: 3px 0; overflow-wrap: anywhere; }
 .why li > span { min-width: 0; }

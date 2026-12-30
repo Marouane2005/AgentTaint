@@ -5,9 +5,12 @@
 //! by byte. The log is signed and the recording is not: one that was changed
 //! leads to other events than the log has.
 
-use crate::world::{Call, World};
+use crate::privacy::Privacy;
+use crate::world::{Call, World, open_step, place_of_run};
 use crate::{Config, Gateway, Memory, taint_engine};
-use agent_os_audit_log::{LogReader, Record, VerifyError, VerifyingKey};
+use agent_os_audit_log::{
+    Keyring, LogReader, PrivacyError, Record, VerifyError, VerifyingKey, reveal, unseal,
+};
 use agent_os_contracts::{
     AuditError, AuditEvent, AuditSink, ContractVersion, EventKind, GENESIS_HASH, PolicyDecision,
     PolicyEngine, PolicyInput, Verdict, sha256_hex,
@@ -69,6 +72,8 @@ pub enum ReplayError {
     Strayed(u64),
     #[error(transparent)]
     Policy(#[from] PolicyLoadError),
+    #[error("cannot read everything: {0}")]
+    Privacy(#[from] PrivacyError),
 }
 
 /// Another verdict that a changed policy would give.
@@ -210,6 +215,7 @@ pub struct Replay {
     log: Arc<Vec<Record>>,
     recording: Recording,
     runs: Vec<(Run, Vec<Entry>)>,
+    keys: Option<Keyring>,
 }
 
 /// Events that one request leads to at the most, or a few more.
@@ -221,7 +227,13 @@ impl Replay {
         LogReader::new(log, key).read_new(|record| records.push(record.clone()))?;
         let recording = Recording::open(recording)?;
         let runs = recording.runs().to_vec();
-        Ok(Self { log: Arc::new(records), recording, runs })
+        Ok(Self { log: Arc::new(records), recording, runs, keys: None })
+    }
+
+    /// Takes the keys of a protected log. Its recording is encrypted with them.
+    #[must_use]
+    pub fn with_keys(self, keys: Option<Keyring>) -> Self {
+        Self { keys, ..self }
     }
 
     /// [`Self::open`] while a gateway may be writing. The request it is busy
@@ -271,7 +283,8 @@ impl Replay {
         let index = usize::try_from(sequence).unwrap_or(usize::MAX);
         let event = self.log.get(index).cloned().ok_or_else(unrecorded)?;
         let input = lock(&seen).input.take();
-        Ok(Moment { event, call: self.recording.read(*entry)?.call, input })
+        let step = open_step(self.recording.read(*entry)?, self.keys.as_ref())?;
+        Ok(Moment { event, call: step.call, input })
     }
 
     fn run_all(&mut self, other: Option<Arc<CedarPolicyEngine>>) -> Result<Report, ReplayError> {
@@ -333,15 +346,23 @@ impl Replay {
             }
         }
         let failed = |why: String| ReplayError::Setup(index + 1, why);
-        let setup: Setup =
-            serde_json::from_value(run.setup.clone()).map_err(|e| failed(e.to_string()))?;
+        let keys = self.keys.as_ref();
+        let (setup, key) = unseal(keys, &place_of_run(run.first), run.setup.clone())?;
+        let setup: Setup = serde_json::from_value(setup).map_err(|e| failed(e.to_string()))?;
+        // It is encrypted with the key that was the newest then.
+        let privacy = setup.config.privacy.as_ref().map(|p| {
+            let keys = keys.zip(key.as_deref()).and_then(|(keys, id)| keys.as_of(id));
+            keys.map(|keys| Privacy { mode: p.mode, keys })
+                .ok_or_else(|| failed("its configuration is not encrypted".to_owned()))
+        });
+        let privacy = privacy.transpose()?;
         let approver = Setup::key(&setup.approver).ok_or_else(|| failed("bad key".into()))?;
         let issuer = setup.issuer.as_deref().and_then(Setup::key);
         let mut memory = Memory::new(&setup.config, approver, issuer)
             .map_err(|error| failed(error.to_string()))?;
         let mut previous = GENESIS_HASH.to_owned();
         for record in self.log.iter().filter(|r| r.event.sequence < run.first) {
-            memory.restore(record);
+            memory.restore(&*reveal(keys, record)?);
             previous = record.hash().map_err(io::Error::from)?;
         }
         *lock(seen) = Seen { next: run.first, previous, ..Seen::default() };
@@ -351,7 +372,7 @@ impl Replay {
         let audit = Compare { log: Arc::clone(&self.log), seen: Arc::clone(seen) };
         let world = World::Played { answers: VecDeque::new(), strayed: false };
         let (taint, watch, audit) = (Box::new(taint), Box::new(watch), Box::new(audit));
-        Ok(Gateway::assemble(&setup.config, memory, taint, watch, audit, world))
+        Ok(Gateway::assemble(&setup.config, memory, taint, watch, audit, privacy, world))
     }
 
     fn step(
@@ -360,7 +381,7 @@ impl Replay {
         entry: Entry,
         seen: &Shared,
     ) -> Result<(), ReplayError> {
-        let step = self.recording.read(entry)?;
+        let step = open_step(self.recording.read(entry)?, self.keys.as_ref())?;
         let call = serde_json::from_value(step.call).map_err(io::Error::from)?;
         gateway.world = World::Played { answers: step.answers.into(), strayed: false };
         // What the caller got is in the events, or is an error without any.

@@ -34,7 +34,7 @@ Gateway, plugins and SDKs can be replaced in any order. Only a signed policy bun
 
 A replay makes every decision again, with the rules that are built into the gateway, and those can change with a minor version. A recording can therefore only be replayed by a gateway of the version that made it; another one says which version that is. With a new file, replays and the simulations on the dashboard work for everything since the upgrade. For older sessions, keep the old `agenttaint-gateway`.
 
-To go back, do the same with the old programs. They refuse settings they do not know, a policy bundle made for the newer version, and a log with a kind of event they do not know, such as the `policy_activated` that came with 1.7. In that case, give them a new log as well.
+To go back, do the same with the old programs. They refuse settings they do not know, a policy bundle made for the newer version, and a log with a kind of event they do not know, such as the `policy_activated` that came with 1.7. In that case, give them a new log as well. The same goes for a [protected log](AUDIT_PRIVACY.md): gateways from before it take the hashes for the values, and would not remember what was denied.
 
 ## To a new major version
 

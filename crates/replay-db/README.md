@@ -6,7 +6,7 @@ A recording is a file with one JSON object per line: a run for every start of th
 
 `Recorder` returns once a step is on disk. An unfinished line at the end is what an interrupted write left, and is dropped.
 
-**The recording holds everything the agent read and wrote, in clear text.** Only the user of the gateway can open it. It has no signature: a replay compares it with the audit log, which has one.
+**The recording holds everything the agent read and wrote, in clear text unless the gateway has `privacy` configured.** Only the user of the gateway can open it. It has no signature: a replay compares it with the audit log, which has one.
 
 - **Contract version:** none; the steps are the gateway's own.
 - **Invariants:** 12, together with `gateway`.

@@ -1,6 +1,8 @@
 //! Command line of the AgentTaint Gateway.
 
-use agent_os_audit_log::{generate_key_pair, read_signing_key, read_verifying_key, verify_log};
+use agent_os_audit_log::{
+    Keyring, LogReader, generate_key_pair, read_signing_key, read_verifying_key, reveal, verify_log,
+};
 use agent_os_capabilities::{Chain, delegate, ids, issue, revoke};
 use agent_os_contracts::{
     CapabilityBudget, CapabilityClaims, ContractVersion, OperationKind, ResourceScope, SourceKind,
@@ -179,6 +181,26 @@ enum Command {
         /// change.
         #[arg(long, conflicts_with = "at")]
         compare: Option<PathBuf>,
+        /// The keys, if the log is protected.
+        #[arg(long)]
+        keys: Option<PathBuf>,
+    },
+    /// Make and use the keys that `privacy` in the configuration protects the
+    /// audit log with.
+    AuditKey {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+    /// Check a protected audit log and print its events in clear text, one JSON
+    /// object per line. Exits with 1 at the first that does not open.
+    Reveal {
+        log: PathBuf,
+        /// Public key of the log (log.pub).
+        #[arg(long)]
+        public_key: PathBuf,
+        /// The file named by `privacy.keys` in the configuration.
+        #[arg(long)]
+        keys: PathBuf,
     },
     /// Write both logs into a new folder that `agenttaint-verify-bundle` checks
     /// offline, with the policies used and the events in CEF and ECS for a SIEM.
@@ -267,6 +289,18 @@ struct Session {
     /// It names the session, so `--session` has to be given too.
     #[arg(long, requires = "session")]
     capability: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Write a new file with one key.
+    Init { file: PathBuf },
+    /// Add a key to the file. Gateways use it from their next start on. The
+    /// earlier ones stay, for what is in the log already.
+    Rotate { file: PathBuf },
+    /// Read one value from stdin and print what stands for it in the log, under
+    /// each key, the newest first.
+    Hash { file: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -548,9 +582,11 @@ fn run() -> ExitCode {
         Command::Stop { config, session, key, approver } => {
             stop(&config, &session, &key, &approver)
         }
-        Command::Replay { log, recording, public_key, at, compare } => {
-            replay(&log, &recording, &public_key, at, compare.as_deref())
+        Command::Replay { log, recording, public_key, at, compare, keys } => {
+            replay((&log, &recording), &public_key, keys.as_deref(), at, compare.as_deref())
         }
+        Command::AuditKey { action } => audit_key(&action),
+        Command::Reveal { log, public_key, keys } => show_revealed(&log, &public_key, &keys),
         Command::Evaluate { session } => evaluate(&session),
         Command::Approve {
             config,
@@ -1027,14 +1063,54 @@ fn export(approver: &Approver, folder: &Path) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn audit_key(action: &KeyAction) -> Result<ExitCode, Failure> {
+    let keys = match action {
+        KeyAction::Init { file } => Keyring::create(file)?,
+        KeyAction::Rotate { file } => Keyring::rotate(file)?,
+        KeyAction::Hash { file } => {
+            let keys = Keyring::read(file)?;
+            let mut value = String::new();
+            io::stdin().lock().read_line(&mut value)?;
+            for hash in keys.hashes(value.trim_end_matches(['\r', '\n'])) {
+                println!("{hash}");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    println!("New events are protected with the key {}.", keys.ids().last().unwrap_or_default());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_revealed(log: &Path, public_key: &Path, keys: &Path) -> Result<ExitCode, Failure> {
+    let (key, keys) = (read_verifying_key(public_key)?, Keyring::read(keys)?);
+    if let Err(error) = verify_log(log, &key, &[]) {
+        eprintln!("NOT INTACT: {error}");
+        return Ok(ExitCode::FAILURE);
+    }
+    let mut done: Result<(), Failure> = Ok(());
+    LogReader::new(log, key).read_new(|record| {
+        if done.is_ok() {
+            let line = reveal(Some(&keys), record).map_err(Failure::from);
+            done = line.and_then(|record| Ok(respond(&serde_json::to_string(&*record)?)?));
+        }
+    })?;
+    if let Err(error) = done {
+        eprintln!("agenttaint-gateway: {error}");
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn replay(
-    log: &Path,
-    recording: &Path,
+    (log, recording): (&Path, &Path),
     public_key: &Path,
+    keys: Option<&Path>,
     at: Option<u64>,
     compare: Option<&Path>,
 ) -> Result<ExitCode, Failure> {
-    let mut replay = Replay::open(log, read_verifying_key(public_key)?, recording)?;
+    let keys = keys.map(Keyring::read).transpose()?;
+    let replay = Replay::open(log, read_verifying_key(public_key)?, recording)?;
+    let mut replay = replay.with_keys(keys);
     if let Some(sequence) = at {
         println!("{}", serde_json::to_string_pretty(&replay.moment(sequence)?)?);
         return Ok(ExitCode::SUCCESS);

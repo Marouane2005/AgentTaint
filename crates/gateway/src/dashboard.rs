@@ -16,7 +16,7 @@ use crate::wire::{self, Reply, allow_body, finish, read_request};
 use crate::{
     Approver, CapabilityConfig, Config, Memory, Resolution, ResolveError, explain, system_clock,
 };
-use agent_os_audit_log::{LogReader, Record, VerifyError, is_fresh};
+use agent_os_audit_log::{Keyring, LogReader, Record, VerifyError, is_fresh, reveal, show};
 use agent_os_contracts::{DecisionRecord, EventKind, Verdict, sha256_hex};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,6 +61,8 @@ struct Deeds {
 struct View {
     /// What the gateway knows from its log: budgets, revocations, stops.
     memory: Memory,
+    /// Of the gateway's log, if it is protected.
+    keys: Option<Keyring>,
     /// By session and agent.
     deeds: HashMap<(String, String), Deeds>,
     stopped: BTreeSet<String>,
@@ -84,9 +86,14 @@ struct View {
 impl View {
     fn record(&mut self, record: &Record, log: &str) {
         let event = &record.event;
-        let mut payload: Value = serde_json::from_str(record.payload.get()).unwrap_or_default();
+        let (mut payload, hidden) = show(self.keys.as_ref(), record);
+        if let Some(error) = hidden {
+            self.broken.get_or_insert_with(|| error.to_string());
+        }
         if log == GATEWAY {
-            self.memory.restore(record);
+            if let Ok(record) = reveal(self.keys.as_ref(), record) {
+                self.memory.restore(&record);
+            }
         } else {
             self.people.restore(record);
         }
@@ -315,6 +322,7 @@ impl Dashboard {
         let readable = Config { agents: None, ..config.clone() };
         let view = View {
             memory: Memory::new(&readable, approver.public_key(), issuer)?,
+            keys: approver.keys()?,
             deeds: HashMap::new(),
             stopped: BTreeSet::new(),
             people: People::default(),
@@ -534,8 +542,9 @@ impl Dashboard {
             Err(TryLockError::Poisoned(lock)) => lock.into_inner(),
             Ok(lock) => lock,
         };
+        let keys = self.approver.keys().map_err(|e| failure(500, e))?;
         Replay::open_running(self.approver.log(), self.approver.log_key(), recording)
-            .and_then(|mut replay| run(&mut replay))
+            .and_then(|replay| run(&mut replay.with_keys(keys)))
             .map_err(|e| failure(422, e))
     }
 
@@ -628,7 +637,9 @@ impl Dashboard {
             // The token itself stays here; the browser has no use for it.
             Ok(_) => Ok(json_reply(200, &json!({ "minutes": self.valid_for.as_secs() / 60 }))),
             Err(error @ ResolveError::NotHeld) => Err(failure(404, error)),
-            Err(error @ ResolveError::AlreadyResolved) => Err(failure(409, error)),
+            Err(error @ (ResolveError::AlreadyResolved | ResolveError::Hidden)) => {
+                Err(failure(409, error))
+            }
             Err(error) => Err(failure(500, error)),
         }
     }

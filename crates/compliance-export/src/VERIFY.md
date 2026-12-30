@@ -36,4 +36,4 @@ agenttaint-verify audit.log --public-key log.pub --witness witness.txt --timesta
 
 Events after the last anchored checkpoint, whose number it prints, are vouched for by the log key alone.
 
-The logs contain addresses, paths, recipients and commands in clear text. Keep the bundle confidential.
+The logs contain addresses, paths, recipients and commands, in clear text unless an event has a field `privacy`: then they are replaced by keyed hashes (`hmac-sha256:…`), or are encrypted as well. Everything above verifies without the keys. Keep the bundle confidential.

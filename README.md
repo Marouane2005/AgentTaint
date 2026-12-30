@@ -295,7 +295,7 @@ Everybody with a role sees decisions and the log. A new role takes effect at onc
 
 The page answers only on this machine. Somebody else reaches it through a tunnel with the same port, such as `ssh -L 8810:127.0.0.1:8810 host`; `--listen` sets another one.
 
-Replays and simulations need `recording`. Everything done on the page is recorded under the person's name in `approvals/control.log`, signed with the approver's key, before it happens. So is what a role did not allow. That includes looking at a recorded event, because the recording is in clear text.
+Replays and simulations need `recording`. Everything done on the page is recorded under the person's name in `approvals/control.log`, signed with the approver's key, before it happens. So is what a role did not allow. That includes looking at a recorded event, because the recording has everything the agent read.
 
 #### Sign in with an identity provider
 
@@ -334,7 +334,26 @@ agenttaint-verify demo/audit.log --public-key demo/log.pub
 
 This works offline and needs only the log files and the public key. After a crash or a power failure `audit.log.journal` is one of them: it has the latest events until the gateway is started again. To detect a rollback of all the log files, [anchor the log](#anchor-the-log), collect it on another machine as described below, or keep copies of lines from `audit.log.checkpoints` there and pass each one with `--anchor`.
 
-URLs, paths, recipients and commands are logged in full because an approver has to see them. Other text and secrets are logged as digests, except for the short excerpts that serve as evidence. Treat the log as confidential.
+URLs, paths, recipients and commands are logged in full because an approver has to see them. Other text and secrets are logged as digests, except for the short excerpts that serve as evidence. Treat the log as confidential, or [protect it](#protect-what-the-log-says).
+
+### Protect what the log says
+
+```sh
+agenttaint-gateway audit-key init demo/audit.keys
+```
+
+```json
+"privacy": {"mode": "encrypt", "keys": "audit.keys"}
+```
+
+From the next start on, arguments, excerpts, origins and digests of content are in the log only as keyed hashes. With `encrypt`, whoever has the keys can still read the text; with `hash`, nobody can, and held actions can only be denied. The log verifies without the keys, and the gateway, the dashboard and the approver's commands take them from the configuration. If a key is missing or wrong, they do not start.
+
+```sh
+agenttaint-gateway audit-key rotate demo/audit.keys                  # a new key from the next start on
+agenttaint-gateway reveal demo/audit.log --public-key demo/log.pub --keys demo/audit.keys
+```
+
+[docs/AUDIT_PRIVACY.md](docs/AUDIT_PRIVACY.md) says what stays readable, how keys are changed and removed, and what this does not protect from.
 
 ### Anchor the log
 
@@ -395,6 +414,7 @@ agenttaint-gateway fleet serve --config fleet/fleet.json --key fleet/fleet.key -
     "acme": {
       "berlin": {
         "public_key": "berlin.pub",
+        "log_keys": "berlin.keys",
         "approver": {"log": "berlin-approver", "public_key": "berlin-approver.pub"},
         "recording": "berlin.recording"
       }
@@ -403,7 +423,7 @@ agenttaint-gateway fleet serve --config fleet/fleet.json --key fleet/fleet.key -
 }
 ```
 
-`approver` is the collected `control.log` of that gateway, and `recording` a copy of its recording that you bring here yourself. Both can be left out. Without `approver`, only answers that the gateway used are counted.
+`approver` is the collected `control.log` of that gateway, and `recording` a copy of its recording that you bring here yourself. `log_keys` is a copy of the [keys](docs/AUDIT_PRIVACY.md) of a protected log. All three can be left out. Without `approver`, only answers that the gateway used are counted. Without `log_keys`, the page shows only what everybody can read in a protected log, and nobody can approve there what it does not show.
 
 - **Overview:** decisions, blocks, holds, approvals, time per decision and last contact, for all, per tenant and per gateway.
 - **Search:** any text in any event of all logs, by tenant, gateway, time and decision, and everything else that happened in the same session. With a `recording`, what was known at that moment.
@@ -502,9 +522,11 @@ agenttaint-gateway replay demo/audit.log $R --at 7                    # all that
 agenttaint-gateway replay demo/audit.log $R --compare new/agenttaint.json   # what another policy would change
 ```
 
+A [protected log](#protect-what-the-log-says) also needs `--keys demo/audit.keys`.
+
 The first one fails at the first event that differs from the signed log, so it also notices a changed recording. `--at` prints the full request and the origin of every part of it. `--compare` lists the policy verdicts that would change, and takes everything before each decision as it was.
 
-Use the version of the gateway that made the recording, while no gateway is writing to it. **The recording holds everything the agent read and wrote, in clear text.** Keep it as safe as that.
+Use the version of the gateway that made the recording, while no gateway is writing to it. **The recording holds everything the agent read and wrote, in clear text unless there is `privacy`.** Keep it as safe as that.
 
 ## Configuration
 
@@ -522,6 +544,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
+| `privacy` | [Protects what the log says](docs/AUDIT_PRIVACY.md): `mode` (`hash` or `encrypt`) and `keys`, a file outside the workspace. In clear text if left out. |
 | `sign_in` | Lets people [sign in to the dashboard](#sign-in-with-an-identity-provider) at an OpenID Connect provider. |
 | `fleet` | Lets people [answer and stop from a fleet page](#answer-and-stop-from-the-fleet-page), and hand over policy bundles. Off if left out. |
 | `default_risk` | For tools not listed. `high` by default. |

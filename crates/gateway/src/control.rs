@@ -259,6 +259,7 @@ fn carry_out(
         Ok(_) => Ok(Outcome::Done { minutes }),
         Err(ResolveError::NotHeld) => refused("not-held"),
         Err(ResolveError::AlreadyResolved) => refused("already-answered"),
+        Err(ResolveError::Hidden) => refused("action-not-visible"),
         Err(error) => Err(error.into()),
     }
 }

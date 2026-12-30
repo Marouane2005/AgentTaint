@@ -55,13 +55,16 @@ const cards = new Map();
 function card(event, isNew) {
   const { action, decision } = event.payload;
   const status = el("p", { role: "status" });
-  const buttons = !may("answer") ? [] : [["Deny", "deny", "act"], ["Approve once", "approve", "act primary"]].map(([label, answer, style]) =>
+  // Nobody can approve what they cannot see.
+  const answers = [["Deny", "deny", "act"], ["Approve once", "approve", "act primary"]].slice(0, event.payload.privacy ? 1 : 2);
+  const buttons = !may("answer") ? [] : answers.map(([label, answer, style]) =>
     el("button", { class: style, "aria-label": `${label}: ${action.target}`, onclick: () => respond(answer) }, label));
   const time = el("span", {});
   const node = el("article", { class: isNew ? "card new" : "card" },
     el("header", {}, el("h3", {}, `${action.agent_id} wants to run ${action.target}`), time),
-    el("div", { class: "content" }, argumentList(action), reasons(decision)),
+    el("div", { class: "content" }, argumentList(action), reasons(decision), hidden(event)),
     el("footer", {}, status, ...buttons));
+  if (event.payload.privacy) status.textContent = "What cannot be seen here can only be denied.";
   if (!buttons.length) status.textContent = `Waiting for somebody who may answer. As ${me.role}, you may not.`;
   const entry = { node, time, at: event.time, answered: false, settle };
 

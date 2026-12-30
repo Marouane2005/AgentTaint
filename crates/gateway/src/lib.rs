@@ -26,6 +26,7 @@ mod oidc;
 pub mod oidc;
 mod policies;
 pub mod policy_bundle;
+mod privacy;
 pub mod replay;
 mod roles;
 #[cfg(not(fuzzing))]
@@ -46,9 +47,13 @@ pub use config::{
 pub use control::{ControlConfig, apply};
 pub use http::{HttpRequest, InvalidHttpRequest};
 pub use mcp::{McpFirewall, Route};
+pub use privacy::PrivacyConfig;
 pub use roles::{Right, Role};
 
-use agent_os_audit_log::{ApprovalError, ApprovalLedger, OpenError, Record, VerifyingKey};
+use agent_os_audit_log::{
+    ApprovalError, ApprovalLedger, KeyError, OpenError, Place, PrivacyError, Record, VerifyingKey,
+    reveal,
+};
 use agent_os_capabilities::{CapabilityLedger, ids, is_id};
 use agent_os_contracts::{
     ActionRequest, ArgumentKind, AuditError, AuditSink, CapabilityClaims, ContractVersion,
@@ -60,11 +65,14 @@ use agent_os_policy_engine::{CedarPolicyEngine, PolicyLoadError};
 use agent_os_replay_db::{Recorder, Run};
 use agent_os_taint_engine::{InvalidAllowlistEntry, TaintEngine};
 use agents::Swarms;
+use privacy::Privacy;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use world::{Call, World, Write};
 
@@ -80,6 +88,10 @@ pub enum StartError {
     Audit(#[from] OpenError),
     #[error("cannot anchor the audit log: {0}")]
     Anchoring(std::io::Error),
+    #[error("the keys of the audit log: {0}")]
+    PrivacyKeys(#[from] KeyError),
+    #[error("cannot go on with this log: {0}")]
+    Privacy(#[from] PrivacyError),
     #[error("cannot record: {0}")]
     Recording(#[from] std::io::Error),
 }
@@ -165,6 +177,8 @@ pub struct Gateway {
     observed: HashMap<String, Vec<SpanId>>,
     /// Where approvers leave signed answers to held decisions.
     answers: Option<PathBuf>,
+    /// Set when the log is protected.
+    privacy: Option<Arc<Privacy>>,
     world: World,
 }
 
@@ -227,12 +241,12 @@ pub fn system_clock() -> u64 {
 impl Gateway {
     pub fn new(parts: Components) -> Self {
         let (observed, world) = (HashMap::new(), World::Live);
-        Self { parts, rights: None, swarms: None, observed, answers: None, world }
+        Self { parts, rights: None, swarms: None, observed, answers: None, privacy: None, world }
     }
 
     /// Builds a gateway from configuration. Fails if the policy does not load
     /// or is older than the one before, or the existing audit log does not
-    /// verify.
+    /// verify or cannot be read with the keys that are there.
     pub fn open(config: &Config) -> Result<Self, StartError> {
         config.demand_policy()?;
         let policy = Box::new(CedarPolicyEngine::new(config.policy.clone())?);
@@ -240,21 +254,32 @@ impl Gateway {
         let approver = config.approver_key()?;
         let issuer = config.capabilities.as_ref().map(CapabilityConfig::issuer_key).transpose()?;
         let mut memory = Memory::new(config, approver, issuer)?;
+        let privacy = config.privacy.as_ref().map(PrivacyConfig::open).transpose()?;
+        let keys = privacy.as_ref().map(|p| &p.keys);
         let now = system_clock();
-        let mut audit = anchors::open_log(config, now, |record| memory.restore(record))?;
+        let mut readable = Ok(());
+        let mut audit = anchors::open_log(config, now, |record| match reveal(keys, record) {
+            Ok(record) => memory.restore(&record),
+            // Without it, a denial or a budget could be forgotten.
+            Err(error) if readable.is_ok() => readable = Err(error),
+            Err(_) => {}
+        })?;
+        readable?;
         policy_bundle::activate(config, &memory.activations, &mut audit, now)?;
         let mut world = World::Live;
         if let Some(path) = &config.recording {
             let mut recorder = Recorder::open(path)?;
-            recorder.start(&Run {
-                first: audit.next_sequence(),
-                program: env!("CARGO_PKG_VERSION").to_owned(),
-                setup: serde_json::to_value(replay::Setup::new(config, approver, issuer))
-                    .map_err(std::io::Error::from)?,
-            })?;
+            let first = audit.next_sequence();
+            let mut setup = serde_json::to_value(replay::Setup::new(config, approver, issuer))
+                .map_err(std::io::Error::from)?;
+            if let Some(keys) = keys {
+                setup = keys.seal(&world::place_of_run(first), &setup)?;
+            }
+            let program = env!("CARGO_PKG_VERSION").to_owned();
+            recorder.start(&Run { first, program, setup })?;
             world = World::Recorded(recorder, None);
         }
-        Ok(Self::assemble(config, memory, taint, policy, Box::new(audit), world))
+        Ok(Self::assemble(config, memory, taint, policy, Box::new(audit), privacy, world))
     }
 
     fn assemble(
@@ -263,6 +288,7 @@ impl Gateway {
         taint: Box<dyn TaintAnalyzer>,
         policy: Box<dyn PolicyEngine>,
         audit: Box<dyn AuditSink>,
+        privacy: Option<Privacy>,
         world: World,
     ) -> Self {
         Self {
@@ -278,6 +304,7 @@ impl Gateway {
             swarms: memory.swarms,
             observed: memory.observed,
             answers: Some(config.approvals_dir.clone()),
+            privacy: privacy.map(Arc::new),
             world,
         }
     }
@@ -314,7 +341,14 @@ impl Gateway {
         }
         let audit = &mut self.parts.audit;
         let before = audit.next_sequence();
-        let done = audit.append(session_id, kind, payload, decision_id, now);
+        let place = Place { sequence: before, session_id, kind, decision_id, timestamp_ms: now };
+        let stored = match &self.privacy {
+            Some(privacy) => privacy.protect(place, payload).map(Cow::Owned),
+            None => Ok(Cow::Borrowed(payload)),
+        };
+        let done = stored
+            .map_err(|e| AuditError(e.to_string()))
+            .and_then(|stored| audit.append(session_id, kind, &stored, decision_id, now));
         self.world.note(&match done {
             Ok(_) => Write::Done,
             Err(_) if audit.next_sequence() > before => Write::Unsealed,
@@ -337,7 +371,8 @@ impl Gateway {
 
     /// If this fails, the caller must not get what it asked for.
     fn finish(&mut self) -> Result<(), AuditError> {
-        self.world.finish(self.parts.audit.next_sequence())
+        let keys = self.privacy.as_ref().map(|p| &p.keys);
+        self.world.finish(self.parts.audit.next_sequence(), keys)
     }
 
     /// Registers content on its way to the agent. If this fails the content
@@ -454,7 +489,8 @@ impl Gateway {
         }
         let session = request.session_id.clone();
         request.observed_inputs = self.observed.get(&session).cloned().unwrap_or_default();
-        let digest = request.digest();
+        let plain_digest = request.digest();
+        let digest = self.log_digest(&plain_digest, &session);
         let policy_digest = self.parts.policy.policy_digest().to_owned();
 
         let settled = self
@@ -525,8 +561,16 @@ impl Gateway {
 
         // Sequence numbers are never reused, so they tell repeated actions apart.
         let nonce = self.parts.audit.next_sequence();
-        let fail =
-            |reason: &str| PolicyDecision::fail_closed(&request, nonce, &policy_digest, reason);
+        let privacy = self.privacy.clone();
+        let keyed = |mut decision: PolicyDecision| {
+            if let Some(privacy) = &privacy {
+                privacy.key_digests(&mut decision, &digest);
+            }
+            decision
+        };
+        let fail = |reason: &str| {
+            keyed(PolicyDecision::fail_closed(&request, nonce, &policy_digest, reason))
+        };
         let analysis = catch_unwind(AssertUnwindSafe(|| self.parts.taint.analyze(&request)));
         let input = PolicyInput {
             contract_version: ContractVersion::CURRENT,
@@ -538,7 +582,7 @@ impl Gateway {
         };
         let evaluated = catch_unwind(AssertUnwindSafe(|| self.parts.policy.evaluate(&input)));
         let mut decision = match evaluated {
-            Ok(decision) if decision.action_digest == digest => decision,
+            Ok(decision) if decision.action_digest == plain_digest => keyed(decision),
             Ok(_) => fail("decision-for-another-action"),
             Err(_) => fail("policy-engine-failure"),
         };
@@ -598,6 +642,16 @@ impl Gateway {
             }
             Verdict::Block => Outcome::Blocked(decision),
         }
+    }
+
+    /// The digest that the log has for an action. One that was denied or held
+    /// before the key changed, or before there was one, keeps what it had.
+    fn log_digest(&self, digest: &str, session: &str) -> String {
+        let Some(privacy) = &self.privacy else { return digest.to_owned() };
+        let mut all = privacy.keys.digests(digest);
+        all.push(digest.to_owned());
+        let known = all.iter().position(|d| self.parts.approvals.knows(d, session));
+        all.swap_remove(known.unwrap_or(0))
     }
 
     /// What approvers left for earlier, identical actions.

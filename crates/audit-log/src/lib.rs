@@ -11,12 +11,15 @@
 //!
 //! While it is written to, `<log>.journal` has the latest appends as well. They
 //! are on disk there before they are in the others.
+//!
+//! What a payload says can be protected with a [`Keyring`] before it is appended.
 
 mod anchor;
 mod approval;
 mod journal;
 mod keys;
 mod merkle;
+mod privacy;
 mod seal;
 mod store;
 mod timestamp;
@@ -30,6 +33,7 @@ pub use approval::{
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use journal::Stored;
 pub use keys::{KeyError, generate_key_pair, read_signing_key, read_verifying_key};
+pub use privacy::{HASHED, Keyring, Mode, Place, PrivacyError, protection, reveal, show, unseal};
 pub use seal::{Seal, SealKind, SignedSeal};
 pub use store::{AuditLog, OpenError};
 pub use timestamp::{Authority, Stamp, StampError, Timestamps, request};
