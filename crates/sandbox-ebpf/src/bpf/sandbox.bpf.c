@@ -92,7 +92,7 @@ struct bpf_sock_addr {
 	u32 user_port;
 };
 
-enum { ARRAY = 2, LPM_TRIE = 11, RINGBUF = 27, TASK_STORAGE = 29 };
+enum { ARRAY = 2, PERCPU_ARRAY = 6, LPM_TRIE = 11, RINGBUF = 27, TASK_STORAGE = 29 };
 
 static void *(*lookup)(void *map, const void *key) = (void *)1;
 static u64 (*current_pid_tgid)(void) = (void *)14;
@@ -237,8 +237,13 @@ struct scratch {
 	struct dentry *entry, *root;
 	struct vfsmount *mnt, *root_mnt;
 	u32 at, is_whole;
-	char walk[PATH_MAX + NAME_MAX + 1];
 };
+
+// Kernel 7 allocates task storage with kmalloc_nolock, which cannot hold more
+// than 8 KiB. The path walk needs a second PATH_MAX buffer, and keeping both
+// in the task made every allocation fail. A failed allocation refuses the open,
+// so a granted file such as /etc/passwd came back as permission denied.
+_Static_assert(sizeof(struct scratch) <= 6144, "task storage must fit in 8 KiB");
 
 struct {
 	int (*type)[TASK_STORAGE];
@@ -246,6 +251,22 @@ struct {
 	int *key;
 	struct scratch *value;
 } SCRATCH SEC(".maps");
+
+// One walk buffer per processor. The programs that use it cannot sleep, so
+// another thread cannot take the buffer before the walk has copied the path.
+struct {
+	int (*type)[PERCPU_ARRAY];
+	int (*max_entries)[1];
+	u32 *key;
+	char (*value)[PATH_MAX + NAME_MAX + 1];
+} WALK SEC(".maps");
+
+static inline char *walk_buffer(void)
+{
+	u32 zero = 0;
+
+	return lookup(&WALK, &zero);
+}
 
 struct denial {
 	u32 pid;
@@ -359,8 +380,12 @@ static __attribute__((noinline)) int by_path(struct scratch *s, long length, u32
 	read_kernel(q->text, QUESTION, s->path);
 	// One slash ends a folder, and two end a path that is meant exactly.
 	if (end <= QUESTION - 2) {
-		q->text[end] = '/';
-		q->text[end + 1] = '/';
+		// Write both slashes through one pointer. Indexing the second slash
+		// from `length` lets the compiler drop the bound the check just made.
+		char *slash = &q->text[end];
+
+		slash[0] = '/';
+		slash[1] = '/';
 		size = end + 2;
 	}
 	for (int try = 0; try < TRIES; try++) {
@@ -417,11 +442,13 @@ static inline long path_name(struct scratch *s, struct path *path)
 {
 	long length = d_path(path, s->path, PATH_MAX);
 
-	if (length <= 0)
+	char *walk = walk_buffer();
+
+	if (length <= 0 || !walk)
 		return length;
-	if (read_kernel_string(s->walk, PATH_MAX, s->path) <= 0)
+	if (read_kernel_string(walk, PATH_MAX, s->path) <= 0)
 		return length;
-	return read_kernel_string(s->path, PATH_MAX, s->walk);
+	return read_kernel_string(s->path, PATH_MAX, walk);
 }
 
 // 0 if this thread may use `path`, for writing if `needed` is 2, and no rule in
@@ -485,8 +512,12 @@ static long step_up(u64 step, struct walk *walk)
 	struct scratch *s = walk->s;
 	struct dentry *entry = s->entry, *top = 0, *parent = 0;
 	struct vfsmount *mnt = s->mnt;
+	char *path = walk_buffer();
 	u32 name_length = 0;
 	const char *name = 0;
+
+	if (!path)
+		return 1;
 
 	(void)step;
 	if (entry == s->root && mnt == s->root_mnt)
@@ -519,8 +550,8 @@ static long step_up(u64 step, struct walk *walk)
 	__asm__ volatile("" : "+r"(at), "+r"(length));
 	if (at >= PATH_MAX || length > NAME_MAX)
 		return 1;
-	s->walk[at] = '/';
-	if (read_kernel(&s->walk[at + 1], length, name))
+	path[at] = '/';
+	if (read_kernel(&path[at + 1], length, name))
 		return 1;
 	s->at = at;
 	s->entry = parent;
@@ -537,19 +568,22 @@ static inline long entry_path(struct scratch *s, struct path *directory, struct 
 			      struct fs_struct *fs)
 {
 	struct walk walk = { s };
+	char *path = walk_buffer();
 
+	if (!path)
+		return 0;
 	s->entry = entry;
 	s->mnt = directory->mnt;
 	FETCH(s->root, fs->root.dentry);
 	FETCH(s->root_mnt, fs->root.mnt);
 	s->is_whole = 0;
 	s->at = PATH_MAX - 1;
-	s->walk[PATH_MAX - 1] = 0;
+	path[PATH_MAX - 1] = 0;
 	repeat(DEPTH, step_up, &walk, 0);
 	u32 at = s->at;
 	if (!s->is_whole || at >= PATH_MAX)
 		return 0;
-	return read_kernel_string(s->path, PATH_MAX, &s->walk[at]);
+	return read_kernel_string(s->path, PATH_MAX, &path[at]);
 }
 
 // The same as `judge`, for the rules only, and for an entry of a directory.
