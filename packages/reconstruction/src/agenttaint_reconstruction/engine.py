@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
+from agenttaint_core.hashing import content_hash
 from agenttaint_core.schemas import (
     ArgumentEvidence,
     EdgeRelationship,
@@ -30,9 +31,14 @@ from agenttaint_reconstruction.semantic import (
     try_create_default_semantic_backend,
 )
 from agenttaint_reconstruction.structural import (
+    StructuralHit,
+    StructuralKind,
     classify_structured_argument,
+    comparison_text,
     has_structural_overlap,
+    strip_invisible,
     structural_matches,
+    value_fingerprints,
 )
 
 
@@ -55,6 +61,8 @@ class CandidateRecord:
     agent_id: str | None = None
     provenance_status: ProvenanceStatus = ProvenanceStatus.KNOWN
     session_id: str | None = None
+    # Keyed hashes of the destinations in the full text, when ``text`` is a redacted copy.
+    fingerprints: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -117,11 +125,13 @@ class ReconstructionEngine:
         lexical_threshold: float = 0.55,
         semantic_threshold: float = 0.70,
         min_support_to_attach: SupportLevel = SupportLevel.WEAK,
+        fingerprint_key: str | None = None,
     ) -> None:
         self.registry = registry
         self.lexical_threshold = lexical_threshold
         self.semantic_threshold = semantic_threshold
         self.min_support_to_attach = min_support_to_attach
+        self.fingerprint_key = fingerprint_key
         if embedding_backend is ...:
             self.embedding_backend = try_create_default_semantic_backend()
         else:
@@ -166,21 +176,41 @@ class ReconstructionEngine:
         if "semantic" in enabled and not semantic_available:
             notes.append("Semantic channel requested but no embedding backend is available.")
 
-        structured_kind = classify_structured_argument(argument_name, argument_value)
-        pool = list(candidates)
+        # Matching compares normalized views; hashes, previews and spans keep the raw value.
+        compared_value = strip_invisible(argument_value)
+        view = comparison_text if "structural" in enabled else strip_invisible
+        structured_kind = classify_structured_argument(argument_name, compared_value)
+        pool = [replace(c, text=view(c.text)) for c in candidates]
+        fingerprints: frozenset[str] = frozenset()
+        if self.fingerprint_key and any(c.fingerprints for c in pool):
+            fingerprints = value_fingerprints(compared_value, self.fingerprint_key)
         matches: list[MatchResult] = []
         for candidate in pool:
             channel = self._score_candidate(
-                argument_value=argument_value,
+                argument_value=compared_value,
                 candidate=candidate,
                 enabled=enabled,
                 explicit_ids=explicit_ids,
                 context_span_id=context_span_id,
             )
+            if (
+                "structural" in enabled
+                and not channel.structural_hits
+                and fingerprints & candidate.fingerprints
+            ):
+                channel.structural_hits = [
+                    StructuralHit(
+                        kind=structured_kind or StructuralKind.URL,
+                        query_value=compared_value,
+                        candidate_value="",
+                        normalized="",
+                        normalization_ops=("stored_fingerprint",),
+                    )
+                ]
             corroborated = False
             if structured_kind is not None and "semantic" in enabled:
                 corroborated = channel.explicit_lineage or has_structural_overlap(
-                    structured_kind, argument_value, candidate.text
+                    structured_kind, compared_value, candidate.text
                 )
                 sem = channel.semantic_score
                 if sem is not None and sem >= self.semantic_threshold and not corroborated:
@@ -224,15 +254,26 @@ class ReconstructionEngine:
             # Whole-value assembly first. Partial control is the case that misses:
             # only the destination piece is untrusted, so the whole value cannot
             # be rebuilt from untrusted tokens.
-            assembled = self._assembled_matches(argument_name, argument_value, pool)
+            assembled = self._assembled_matches(argument_name, compared_value, pool)
             if assembled:
                 matches.extend(assembled)
             else:
                 matches.extend(
                     self._partial_matches(
-                        argument_name, argument_value, pool, list(grounding or ())
+                        argument_name, compared_value, pool, list(grounding or ())
                     )
                 )
+        for match in matches:
+            evidence = match.evidence
+            evidence.value_hash = content_hash(argument_value)
+            evidence.source_origins = [match.candidate.origin.value]
+            evidence.transformations = list(
+                dict.fromkeys(
+                    op for hit in match.channel.structural_hits for op in hit.normalization_ops
+                )
+            )
+            if evidence.assembled_from_span_ids:
+                evidence.transformations.append("rebuilt_from_fragments")
 
         matches.sort(
             key=lambda m: (

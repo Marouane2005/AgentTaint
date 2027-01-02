@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import re
 import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
+
+from agenttaint_core.crypto import hmac_sign
 
 from agenttaint_reconstruction.canonicalization import canonicalize_path, canonicalize_url
 
@@ -52,6 +55,68 @@ class StructuralHit:
     candidate_value: str
     normalized: str
     normalization_ops: tuple[str, ...] = ()
+
+
+# Characters that render as nothing. Dropped before matching so ``evil\u200b.example``
+# compares equal to ``evil.example``; the raw text is still what gets stored and shown.
+_INVISIBLE_RE = re.compile(
+    "[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]"
+)
+_ENCODED_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
+_HEX_RE = re.compile(r"(?:[0-9A-Fa-f]{2}){6,}")
+MAX_PERCENT_DECODES = 3
+
+
+def strip_invisible(text: str) -> str:
+    """Remove zero-width, soft-hyphen and bidi control characters."""
+    return _INVISIBLE_RE.sub("", text)
+
+
+def _decode_token(token: str) -> list[str]:
+    raw: list[bytes] = []
+    if _HEX_RE.fullmatch(token):
+        raw.append(bytes.fromhex(token))
+    body = token.rstrip("=").replace("+", "-").replace("/", "_")
+    if len(body) % 4 != 1:
+        try:
+            raw.append(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        except ValueError:
+            pass
+    return [b.decode("ascii") for b in raw if b.isascii() and b.decode("ascii").isprintable()]
+
+
+@lru_cache(maxsize=1024)
+def comparison_text(text: str) -> str:
+    """``text`` as the matchers should read it.
+
+    Invisible characters are removed. Emails, URLs, IPs and paths that only appear
+    after percent-decoding (up to three layers), base64 or hex are appended, so a
+    destination hidden by a common encoding is matched like one written in the clear.
+    Text without such a value is returned unchanged apart from invisible characters.
+    """
+    clean = strip_invisible(text)
+    decoded: list[str] = []
+    layer = clean
+    for _ in range(MAX_PERCENT_DECODES):
+        following = unquote(layer)
+        if following == layer:
+            break
+        decoded.append(following)
+        layer = following
+    for source in (clean, *decoded[-1:]):
+        for token in _ENCODED_TOKEN_RE.findall(source):
+            decoded.extend(_decode_token(token))
+    if not decoded:
+        return clean
+    seen = {(v.kind, v.normalized) for v in extract_structural_values(clean)}
+    hidden: list[str] = []
+    for plain in decoded:
+        for value in extract_structural_values(plain):
+            key = (value.kind, value.normalized)
+            if value.kind is not StructuralKind.SHELL_TOKEN and key not in seen:
+                seen.add(key)
+                hidden.append(value.raw)
+    return "\n".join([clean, *hidden])
 
 
 def normalize_email(value: str) -> str:
@@ -98,6 +163,19 @@ def normalize_ip(value: str) -> str | None:
         return str(ipaddress.ip_address(value.strip()))
     except ValueError:
         return None
+
+
+def value_fingerprints(text: str, key: str) -> frozenset[str]:
+    """Keyed hashes of the emails, URLs, IPs and paths in ``text``.
+
+    Stored with a span so a later process can recognise a destination without the
+    database holding it in the clear.
+    """
+    return frozenset(
+        hmac_sign(key, f"agenttaint-value:v1:{v.kind.value}:{v.normalized}")[:32]
+        for v in extract_structural_values(comparison_text(text))
+        if v.kind is not StructuralKind.SHELL_TOKEN
+    )
 
 
 def extract_structural_values(text: str) -> list[StructuralValue]:
