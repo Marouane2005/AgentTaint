@@ -31,6 +31,7 @@ describe("Confirmations approval screen", () => {
             policy_id: "confirm-unknown-high-risk",
             arguments_redacted: { to: "[REDACTED_EMAIL]" },
             arguments_hash: "ab".repeat(32),
+            targets: { to: ["new-vendor@example.test"] },
             explanation: "needs a human",
             status: "PENDING",
             expires_at: "2026-11-18T12:00:00+00:00",
@@ -52,6 +53,9 @@ describe("Confirmations approval screen", () => {
     });
     fireEvent.click(screen.getByText("Unlock approvals"));
     await waitFor(() => expect(screen.getByText("Approve once")).toBeInTheDocument());
+    // The exact destination is in view; the raw details start collapsed.
+    expect(screen.getByText("new-vendor@example.test")).toBeInTheDocument();
+    expect(screen.getByText("confirm-unknown-high-risk").closest("details")?.open).toBe(false);
     fireEvent.click(screen.getByText("Approve once"));
     await waitFor(() => expect(screen.getByText(/APPROVED: email.send/)).toBeInTheDocument());
     const approveCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/approve"));

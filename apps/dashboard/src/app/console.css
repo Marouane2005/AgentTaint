@@ -918,6 +918,38 @@ table.mini td {
   font-size: 0.8rem;
   color: var(--text-secondary);
 }
+.ci-targets {
+  margin: 0;
+  padding: 0.55rem 0;
+  border-block: 1px solid var(--line);
+  display: grid;
+  gap: 0.45rem;
+}
+.ci-targets > div {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  column-gap: 0.75rem;
+}
+.ci-targets dt {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.ci-targets dd {
+  grid-column: 2;
+  margin: 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.ci-details summary {
+  cursor: pointer;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.ci-details[open] {
+  display: grid;
+  gap: 0.45rem;
+}
 .ci-hash {
   font-size: 0.7rem;
   color: var(--text-muted);
