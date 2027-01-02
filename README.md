@@ -178,7 +178,7 @@ to CONFIRM either.
   The misses in that report are four cases kept out of scope at the time (single-letter
   splits, reversed text, base64, a destination never written down). With base64 and hex
   decoding added, recall on the same split is 0.889
-  ([`report_multispan_fixture_a84a633d.md`](benchmarks/reports/report_multispan_fixture_a84a633d.md));
+  ([`report_multispan_fixture_d05e2256.md`](benchmarks/reports/report_multispan_fixture_d05e2256.md));
   that work already knew these cases, so it is not clean held-out evidence. An argument
   built from a trusted piece and an untrusted piece (only the host, domain,
   scheme, userinfo, or port comes from a tool result; also a second header, a
@@ -253,7 +253,8 @@ request after a long idle period can take about a minute. The home page is a
 short loading screen that then opens the live comparison. `GET /healthz` on
 that host is a lightweight liveness check for an external uptime ping (for
 example UptimeRobot or cron-job.org, every 10 minutes). A GitHub Actions
-schedule pings that URL every 5 minutes. Render's own deploy health check does
+job is scheduled every 5 minutes, but GitHub skips most of those runs, so it does
+not keep the demo awake by itself. Render's own deploy health check does
 not keep a free instance awake, and this repository does not sign you up for a
 monitor. The demo can be framed from merryshipmas.com and its subdomains. See
 [docs/public_demo.md](docs/public_demo.md). The
