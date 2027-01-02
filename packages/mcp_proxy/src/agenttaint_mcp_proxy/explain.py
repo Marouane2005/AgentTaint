@@ -201,3 +201,13 @@ def explain_decision(
         decision, rule_text=rule_text, session_untrusted_seen=session_untrusted_seen
     )
     return decision
+
+
+def preview_view(decision: ToolCallDecision) -> dict[str, Any]:
+    """A decision as the agent may see it: the same keys, without the matched evidence.
+
+    Preview runs nothing, so an injected agent could otherwise use it to rephrase a call
+    until no evidence matches.
+    """
+    hidden = decision.model_copy(update={"reason": None, "reasons": [], "evidence": []})
+    return hidden.model_dump(mode="json")

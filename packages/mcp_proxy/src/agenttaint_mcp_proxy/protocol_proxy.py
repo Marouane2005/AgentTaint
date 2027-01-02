@@ -36,6 +36,7 @@ from mcp.server.stdio import stdio_server
 
 from agenttaint_mcp_proxy.backends import ToolSpec
 from agenttaint_mcp_proxy.errors import EnforcementError
+from agenttaint_mcp_proxy.explain import preview_view
 from agenttaint_mcp_proxy.gateway import SecurityGateway
 from agenttaint_mcp_proxy.server import build_gateway_from_paths
 from agenttaint_mcp_proxy.wire import (
@@ -164,7 +165,8 @@ def _labelled_parts(result: types.CallToolResult) -> list[tuple[str, dict[str, A
         return (getattr(item, "meta", None) or {}).get(SOURCE_META_KEY)
 
     whole = ref(result)
-    blocks = [(str(b.text), ref(b)) for b in result.content if getattr(b, "text", None)]
+    texts = [(getattr(b, "text", None), ref(b)) for b in result.content]
+    blocks = [(str(text), own) for text, own in texts if text]
     if any(own for _, own in blocks):
         return [(text, own or whole) for text, own in blocks]
     if not blocks:
@@ -345,7 +347,7 @@ def build_protocol_server(
                     session_id=preview_session,
                 )
             )
-            return _text_result(decision.model_dump(mode="json"))
+            return _text_result(preview_view(decision))
 
         try:
             wire = extract_wire_metadata(arguments or {})

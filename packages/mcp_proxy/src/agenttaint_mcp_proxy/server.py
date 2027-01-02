@@ -38,6 +38,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from agenttaint_mcp_proxy.backends import MappingBackend, ToolBackend, ToolSpec
 from agenttaint_mcp_proxy.errors import EnforcementError
+from agenttaint_mcp_proxy.explain import preview_view
 from agenttaint_mcp_proxy.gateway import SecurityGateway
 from agenttaint_mcp_proxy.wire import (
     AGENTTAINT_META_KEY,
@@ -324,7 +325,7 @@ def create_security_proxy(
             candidates=_candidate_records(wire.candidates),
             session_id=effective_session,
         )
-        return decision.model_dump(mode="json")
+        return preview_view(decision)
 
     @mcp.tool(
         name="agenttaint.audit_summary",
