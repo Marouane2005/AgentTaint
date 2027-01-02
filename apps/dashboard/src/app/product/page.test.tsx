@@ -120,6 +120,20 @@ describe("Product page", () => {
     expect(explain.textContent).toContain("otel: true");
   });
 
+  it("describes the unreleased v2 kernel and lists the projects", () => {
+    render(<ProductPage />);
+    const v2 = document.getElementById("v2") as HTMLElement;
+    expect(v2.textContent).toContain("Not released");
+    expect(v2.textContent).toContain("REWIND recovery journal");
+    expect(within(v2).getByRole("link", { name: "v2 branch" })).toHaveAttribute(
+      "href",
+      "https://github.com/Marouane2005/AgentTaint/tree/v2",
+    );
+    const built = document.getElementById("built-with") as HTMLElement;
+    expect(within(built).getAllByRole("link")).toHaveLength(6);
+    expect(built.textContent).not.toContain("coinstats");
+  });
+
   it("reports the committed DeepSeek-V4.1-Flash AgentDojo figures without claiming a gain", () => {
     render(<ProductPage />);
     const results = document.getElementById("results") as HTMLElement;

@@ -179,6 +179,27 @@ html[data-theme="light"] .site {
   border: 1px solid var(--cyan-border); border-radius: 999px; padding: 1px 8px; vertical-align: middle;
 }
 
+/* Demo video, v2 kernel and projects: monochrome, ruled with hairlines. */
+.demo-video { margin: 24px 0 0; max-width: 760px; }
+.demo-video video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--line-strong); border-radius: 10px; }
+.demo-video figcaption { margin-top: 8px; }
+.site .mono-band .eyebrow { color: var(--text-muted); }
+.site .mono-band a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.site .mono-band :focus-visible { outline-color: var(--text); }
+.v2-grid, .built-list {
+  display: grid; gap: 1px; margin: 0; padding: 0; list-style: none; background: var(--line);
+  border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+}
+.v2-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.built-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.v2-grid > div, .built-list li { background: var(--bg-panel); padding: 18px 20px; }
+.v2-grid dt { font-weight: 600; margin-bottom: 6px; }
+.v2-grid dd { margin: 0; color: var(--text-secondary); line-height: 1.6; }
+.built-list li { display: grid; gap: 4px; align-content: start; overflow-wrap: anywhere; }
+.built-list a { font-family: var(--font-mono); font-size: 0.92rem; justify-self: start; }
+.built-list span { color: var(--text-secondary); line-height: 1.55; font-size: 0.95rem; }
+.v2-tests { font-variant-numeric: tabular-nums; }
+
 /* Explanations */
 .split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 24px; align-items: start; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
@@ -285,6 +306,10 @@ html[data-theme="light"] .site {
   .hero-cta .btn { flex: 1 1 100%; }
   .code { font-size: 0.8rem; }
   .compare tbody th { width: auto; }
+  .v2-grid, .built-list { grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 721px) and (max-width: 960px) {
+  .v2-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .site *, .site *::before, .site *::after { transition: none !important; scroll-behavior: auto !important; }

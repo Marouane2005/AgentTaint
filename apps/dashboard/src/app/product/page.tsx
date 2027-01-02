@@ -51,6 +51,45 @@ const OPERATE = `agenttaint log --why
 agenttaint log --json
 agenttaint report --since 24h --format markdown`;
 
+const V2_URL = `${GITHUB_URL}/tree/v2`;
+
+/** Each item is described in the v2 branch README or docs/REWIND_LAYER.md. */
+const V2_FEATURES: [string, string][] = [
+  [
+    "Rust gateway",
+    "A firewall for MCP tool calls (stdio and Streamable HTTP) and outgoing HTTP and HTTPS requests. For HTTPS, only host and port are visible.",
+  ],
+  [
+    "REWIND recovery journal",
+    "With a tool contract, each covered call is journaled before it is sent. A call with an unknown outcome is never repeated on its own: a person settles it.",
+  ],
+  [
+    "Signed policy bundles",
+    "A versioned policy, signed by its publisher. The gateway checks the signature at every start.",
+  ],
+  [
+    "Anchored audit log",
+    "Hash-chained, with signed checkpoints that can go to an external witness file, an RFC 3161 timestamp authority, or both.",
+  ],
+  [
+    "Capabilities and sandbox",
+    "Delegable, revocable tokens with call budgets, and a Linux sandbox that grants a command only what its spec lists.",
+  ],
+  [
+    "Dashboards and SDKs",
+    "Approve held calls, replay decisions and watch many gateways. SDKs for Python, TypeScript and Go.",
+  ],
+];
+
+const BUILT_WITH: [string, string][] = [
+  ["agenttaint-futureagi", "Crash-resumable engineering agent orchestrated with Future AGI."],
+  ["agenttaint-sprite", "Security and repository ops agent on Fly.io Sprites."],
+  ["agenttaint-virtax", "Tool calls guarded inside a KVM virtual machine."],
+  ["agenttaint-genesis", "Enterprise MCP security gateway and audit service."],
+  ["agenttaint-callin", "Voice firewall for Callin.io AI phone agents."],
+  ["agenttaint-convex", "Real-time approval console for MCP agents, on Convex and Mastra."],
+];
+
 type Feature = { title: string; body: string; fresh?: boolean };
 
 const FEATURES: Feature[] = [
@@ -235,6 +274,54 @@ export default function ProductPage() {
             {" · "}
             <Link href="/challenge">Try to bypass it →</Link>
           </p>
+          <figure className="demo-video">
+            <video controls playsInline preload="none" poster="/media/demo-60s.jpg" aria-label="AgentTaint demo video">
+              <source src="/media/demo-60s.mp4" type="video/mp4" />
+              <track kind="captions" src="/media/demo-60s.vtt" srcLang="en" label="English" default />
+            </video>
+            <figcaption className="fine">
+              Short walkthrough of the Python proxy: the same email with and without AgentTaint.
+            </figcaption>
+          </figure>
+        </section>
+
+        <section className="band mono-band" id="v2" aria-labelledby="v2-title">
+          <p className="eyebrow">In development</p>
+          <h2 id="v2-title">AgentTaint v2: a Rust kernel</h2>
+          <p className="section-lead">
+            The same question, who chose each argument, answered by a new Rust core. Not released
+            yet: build it from source from the{" "}
+            <a href={V2_URL} rel="noopener">
+              v2 branch
+            </a>
+            . The 1.0.1 package on this page is unchanged.
+          </p>
+          <dl className="v2-grid">
+            {V2_FEATURES.map(([title, body]) => (
+              <div key={title}>
+                <dt>{title}</dt>
+                <dd>{body}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="fine v2-tests">
+            Local verification of the latest merge: three Python SDK suite runs passed 805, 500
+            and 492 tests. The Rust, TypeScript and Go suites also passed, some after reruns.
+          </p>
+        </section>
+
+        <section className="band mono-band" id="built-with" aria-labelledby="built-title">
+          <h2 id="built-title">Built with AgentTaint</h2>
+          <ul className="built-list">
+            {BUILT_WITH.map(([repo, body]) => (
+              <li key={repo}>
+                <a href={`https://github.com/Marouane2005/${repo}`} rel="noopener">
+                  {repo}
+                </a>
+                <span>{body}</span>
+              </li>
+            ))}
+          </ul>
         </section>
 
         <section className="band" id="features" aria-labelledby="features-title">
