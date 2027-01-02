@@ -1,0 +1,60 @@
+# The sandbox in real virtual machines (tier T3). Documented in
+# crates/sandbox-microvm/README.md.
+name: microVM
+
+on:
+  push:
+  # Never pull_request_target: this runs the code of the pull request, and one
+  # from a fork must not see a secret. The job uses none.
+  pull_request:
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: Run on your own runner with the labels self-hosted, linux, x64 and kvm
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kvm:
+    # The standard runner has /dev/kvm and is free for public repositories.
+    # Larger runners are not, so none can be chosen.
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "linux", "x64", "kvm"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env:
+      # With this set, a test that gets no machine fails.
+      AGENTTAINT_MICROVM: ${{ github.workspace }}/target/microvm/machine.json
+      # The runner is a virtual machine itself.
+      AGENTTAINT_SLOWER: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Your own runner has to have both already.
+      - if: runner.environment == 'github-hosted'
+        run: |
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update && sudo apt-get install --yes squashfs-tools
+      - run: >
+          rustup toolchain install 1.85.1 --profile minimal
+          --target x86_64-unknown-linux-musl && rustup default 1.85.1
+      - run: scripts/microvm-parts.sh
+      # Fails if KVM or a part is missing.
+      - run: cargo run --locked -p agent-os-sandbox-microvm --bin agenttaint-sandbox-microvm -- probe
+      # The conformance suite in new machines, and what holds for restored ones.
+      - run: cargo test --locked -p agent-os-sandbox-microvm
+      # Two agents of two gateways in machines from one snapshot.
+      - run: cargo test --locked -p agent-os-gateway --test microvm
+      # The conformance suite again, in machines that start from a snapshot.
+      - run: |
+          rm -rf target/microvm/warm
+          cargo run --locked -p agent-os-sandbox-microvm --bin agenttaint-sandbox-microvm -- snapshot --memory-mib 640 target/microvm/warm
+          sed 's/^{/{"snapshot": "warm",/' target/microvm/machine.json > target/microvm/warm.json
+          AGENTTAINT_MICROVM=$PWD/target/microvm/warm.json cargo test --locked -p agent-os-sandbox-microvm --test sandbox
