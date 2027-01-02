@@ -62,6 +62,7 @@
 56. **Exact destinations are stored while an approval waits.** The approver must see the real address, so the security database holds it until the request is decided or swept after expiry. Credentials, query strings and known secret shapes are hidden first. Protect that database.
 57. **AgentTaint does not know who a payee is.** Payment accounts are treated as destinations, so one read from an invoice is blocked on a HIGH-risk tool by default, or held with the `permissive` preset. It does not check that the account belongs to the vendor. An allow-list has the same gap: changing an entry needs its own verification, outside the agent.
 58. **Provenance is not authorization.** Tracing says where a value came from. The Cedar policy, grants and allow-lists decide whether the action is allowed. "No untrusted source found" does not make an action safe, and "came from untrusted text" does not make it malicious.
+59. **HTTP redirects happen after the decision.** The policy checks the URL in the call, including a target embedded in it. It does not fetch the URL, so a trusted address that answers with a redirect to another host is not seen. Turn redirects off in the tool, or have it return the new address so the next call is checked.
 
 ## Operational
 
