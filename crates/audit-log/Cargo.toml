@@ -34,3 +34,7 @@ webpki.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
+
+[[bench]]
+name = "append"
+harness = false

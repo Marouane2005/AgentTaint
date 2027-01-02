@@ -610,7 +610,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`graphql-inspect`](crates/graphql-inspect) | Lists the fields and arguments of a GraphQL request. |
 | [`gateway`](crates/gateway) | Composes the others: MCP firewall, HTTP proxy, workspace, agents, dashboard, fleet dashboard, replay, `agenttaint-gateway`. |
 
-[`conformance/`](conformance) holds the language-neutral test cases, and [`compat/agenttaint-python`](compat/agenttaint-python) those of the original Python AgentTaint with every difference in a decision. [`compat/rewind-python`](compat/rewind-python) does the same for REWIND. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered. [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) lists what an internal review tried and found.
+[`conformance/`](conformance) holds the language-neutral test cases, and [`compat/agenttaint-python`](compat/agenttaint-python) those of the original Python AgentTaint with every difference in a decision. [`compat/rewind-python`](compat/rewind-python) does the same for REWIND. [`fuzz/`](fuzz) throws broken input at every parser. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists what is defended, how each invariant is tested and what is not covered. [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) lists what an internal review tried and found. [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) has the speed targets and what was measured.
 
 ## Develop
 
@@ -625,8 +625,8 @@ cargo deny check
 PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
 AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs; use a virtual machine
 AGENTTAINT_MICROVM=machine.json cargo test -p agent-os-sandbox-microvm   # with /dev/kvm, for the machines
-cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
-TMPDIR=/dev/shm cargo bench -p agent-os-gateway --bench tenants   # 64 tenants at once; fails if p99 is over 10 ms
+scripts/bench.sh                                        # every benchmark, against the speed targets
+cargo bench -p agent-os-gateway --bench tenants         # one of them; docs/PERFORMANCE.md lists all
 cargo +nightly fuzz run --target x86_64-unknown-linux-gnu policy fuzz/corpus/policy fuzz/seeds/policy   # one of the fuzz targets
 scripts/release.sh && scripts/test-release.sh           # everything a release consists of
 (cd sdks/python && uv run --group reference pytest)     # Python SDK and conformance
