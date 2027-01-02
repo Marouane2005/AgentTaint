@@ -46,7 +46,7 @@ button { cursor: pointer; }
 
 .bar {
   position: sticky; top: 0; z-index: 2;
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 24px;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr); align-items: center; gap: 24px;
   height: 56px; padding: 0 max(24px, calc((100% - 1072px) / 2));
   background: var(--paper); border-bottom: 1px solid var(--line);
 }
@@ -54,12 +54,12 @@ button { cursor: pointer; }
 .brand svg { width: 20px; height: 20px; }
 .brand path { fill: none; stroke: currentColor; stroke-width: 2; }
 .brand rect { fill: currentColor; }
-.tabs { position: relative; display: flex; align-self: stretch; }
-.tabs button { padding: 0 14px; border: 0; background: none; color: var(--soft); transition: color .15s; }
+.tabs { position: relative; display: flex; align-self: stretch; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tabs button { flex: none; padding: 0 14px; border: 0; background: none; color: var(--soft); white-space: nowrap; transition: color .15s; }
 .tabs button:hover, .tabs [aria-selected=true] { color: var(--ink); }
 .tabs button:focus-visible { outline-offset: -4px; }
 .marker {
-  position: absolute; bottom: -1px; left: 0; width: 1px; height: 2px;
+  position: absolute; bottom: 0; left: 0; width: 1px; height: 2px;
   background: var(--ink); transform-origin: 0 0; transition: transform .28s var(--ease);
 }
 .count {
@@ -308,9 +308,7 @@ td .mark { display: inline-block; vertical-align: middle; }
 @media (max-width: 720px) {
   .bar { grid-template-columns: 1fr auto; gap: 0; height: auto; padding: 0 16px; }
   .brand { height: 48px; }
-  .tabs { grid-row: 2; grid-column: 1 / -1; height: 44px; margin: 0 -16px; padding: 0 2px; overflow-x: auto; scrollbar-width: none; }
-  .tabs button { flex: none; }
-  .marker { bottom: 0; }
+  .tabs { grid-row: 2; grid-column: 1 / -1; height: 44px; margin: 0 -16px; padding: 0 2px; }
   .bar .extra { display: none; }
   main { padding: 24px 16px 48px; }
   .segments { width: 100%; }
