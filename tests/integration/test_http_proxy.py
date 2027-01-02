@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -136,7 +137,8 @@ async def test_remote_http_backend_is_protected(
                 stopped = await session.call_tool(
                     "email.send", {"to": "nobody@example.com", "subject": "x", "body": "y"}
                 )
-                assert '"decision": "ALLOW"' not in stopped.content[0].text  # type: ignore[union-attr]
+                payload = json.loads(stopped.content[0].text)  # type: ignore[union-attr]
+                assert payload["decision"] in {"BLOCK", "CONFIRM"}
     finally:
         for task in reversed(tasks):
             task.cancel()
@@ -173,3 +175,9 @@ def test_source_description_labels_each_chunk() -> None:
     assert parts == [("c1", {"chunk_id": "1"}), ("c2", {"chunk_id": "2"})]
     plain = CallToolResult(content=[TextContent(type="text", text=x) for x in "ab"])
     assert _labelled_parts(plain) == [("a\nb", None)]
+
+    # Too many chunks share one span, and one untrusted label lowers all of it.
+    low = chunk(0)
+    low.meta = {SOURCE_META_KEY: {"trust_label": "untrusted"}}
+    many = _labelled_parts(CallToolResult(content=[low, *(chunk(n) for n in range(40))]))
+    assert len(many) == 1 and many[0][1] == {"trust_label": "untrusted"}

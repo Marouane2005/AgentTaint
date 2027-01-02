@@ -27,7 +27,7 @@ import anyio
 import anyio.to_thread
 import mcp.types as types
 from agenttaint_core.config import ConfigurationError, resolve_confirm_secret
-from agenttaint_core.schemas import DecisionOutcome
+from agenttaint_core.schemas import DecisionOutcome, Origin
 from anyio.lowlevel import checkpoint
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -123,7 +123,11 @@ async def connect_backend(
     if url:
         # Imported here: only remote backends need it, and older SDK 1.x lacks the name.
         import httpx
-        from mcp.client.streamable_http import streamable_http_client
+
+        try:
+            from mcp.client.streamable_http import streamable_http_client
+        except ImportError as exc:
+            raise BackendUrlError("backend.url needs a newer mcp 1.x package") from exc
 
         token = os.environ.get("AGENTTAINT_BACKEND_TOKEN", "").strip() or None
         problem = backend_url_problem(url, token)
@@ -150,6 +154,8 @@ async def connect_backend(
 
 
 SOURCE_META_KEY = "agenttaint/source"
+# One result must not push earlier untrusted text out of the session window.
+MAX_LABELLED_BLOCKS = 32
 
 
 def _labelled_parts(result: types.CallToolResult) -> list[tuple[str, dict[str, Any] | None]]:
@@ -158,7 +164,7 @@ def _labelled_parts(result: types.CallToolResult) -> list[tuple[str, dict[str, A
     A server may put ``{"source_id", "chunk_id", "document_revision", "trust_label"}``
     under ``_meta["agenttaint/source"]`` of the result or of single text blocks. When
     blocks carry their own description, each becomes its own span so a later decision can
-    name the chunk.
+    name the chunk. Above ``MAX_LABELLED_BLOCKS`` the blocks share one span.
     """
 
     def ref(item: Any) -> Any:
@@ -168,6 +174,11 @@ def _labelled_parts(result: types.CallToolResult) -> list[tuple[str, dict[str, A
     texts = [(getattr(b, "text", None), ref(b)) for b in result.content]
     blocks = [(str(text), own) for text, own in texts if text]
     if any(own for _, own in blocks):
+        if len(blocks) > MAX_LABELLED_BLOCKS:
+            labels = [r.get("trust_label") for _, r in blocks if isinstance(r, dict)]
+            if any(str(label).casefold() == "untrusted" for label in labels):
+                whole = {**(whole if isinstance(whole, dict) else {}), "trust_label": "untrusted"}
+            return [("\n".join(text for text, _ in blocks), whole)]
         return [(text, own or whole) for text, own in blocks]
     if not blocks:
         return [(json.dumps({"isError": result.isError}, sort_keys=True), whole)]
@@ -195,7 +206,6 @@ class _ListingBackend:
 def _candidate_records(raw: list[dict[str, Any]] | None) -> list[Any]:
     if not raw:
         return []
-    from agenttaint_core.schemas import Origin
     from agenttaint_reconstruction.engine import CandidateRecord
 
     out: list[Any] = []
@@ -455,7 +465,7 @@ def build_protocol_server(
             )
             for text, ref in parts
         ]
-        span = spans[0]
+        span = next((s for s in spans if s.origin is Origin.UNTRUSTED_TOOL), spans[0])
         outcome.decision.explanation = (
             f"{outcome.decision.explanation} Provenance span={span.span_id} "
             f"origin={span.origin.value}."

@@ -19,13 +19,15 @@ from agenttaint_reconstruction.canonicalization import canonicalize_host, canoni
 
 from agenttaint_mcp_proxy.explain import _CONTROL_RE
 
-MAX_TARGET = 200
+# Long values are cut in the middle: a host (253 characters at most) at either end stays whole.
+MAX_TARGET = 600
 MAX_TARGETS_PER_ARGUMENT = 20
 FILE_ARGUMENTS = frozenset(
     {"attachment", "attachments", "file", "files", "file_path", "filename", "path", "paths"}
 )
 # shortcut: larger files are bound by size and mtime only, raise if they need a content hash.
 MAX_HASHED_BYTES = 64 * 1024 * 1024
+_ADDRESS_RE = re.compile(r"(?<=@)[^\s@<>\"',;]+")
 _SECRET_RE = re.compile(
     r"(?i)\b((?:authorization:\s*)?bearer|api[_-]?key|token|secret|password|passwd)([\s:=]+)\S+"
 )
@@ -46,12 +48,11 @@ def display_target(value: str) -> str:
             text += " (credentials hidden)"
         if url.query:
             text += f" (query hidden, {len(url.query)} characters)"
-    elif text.count("@") == 1 and " " not in text:
-        local, _, domain = text.partition("@")
-        text = f"{local}@{canonicalize_host(domain)[0] or domain}"
     else:
         text = _SECRET_RE.sub(r"\1\2[HIDDEN]", text)
-    return text if len(text) <= MAX_TARGET else text[: MAX_TARGET - 1] + "…"
+        text = _ADDRESS_RE.sub(lambda m: canonicalize_host(m[0])[0] or m[0], text)
+    half = MAX_TARGET // 2
+    return text if len(text) <= MAX_TARGET else f"{text[:half]} … {text[-half:]}"
 
 
 def file_digests(arguments: Mapping[str, Any]) -> dict[str, str]:
