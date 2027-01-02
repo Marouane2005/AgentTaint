@@ -70,6 +70,8 @@ pub enum ReplayError {
     /// The same events, but not for the same reasons.
     #[error("the request behind event {0} was handled in another way")]
     Strayed(u64),
+    #[error("the request behind event {0} led to no decision")]
+    NoDecision(u64),
     #[error(transparent)]
     Policy(#[from] PolicyLoadError),
     #[error("cannot read everything: {0}")]
@@ -270,21 +272,48 @@ impl Replay {
 
     /// Goes to any event: what was asked then, and what was known.
     pub fn moment(&mut self, sequence: u64) -> Result<Moment, ReplayError> {
+        let seen = Shared::default();
+        let (mut gateway, entry) = self.before(sequence, &seen)?;
+        self.step(&mut gateway, entry, &seen)?;
+        let index = usize::try_from(sequence).unwrap_or(usize::MAX);
+        let event = self.log.get(index).cloned().ok_or(ReplayError::Unrecorded(sequence))?;
+        let input = lock(&seen).input.take();
+        let step = open_step(self.recording.read(entry)?, self.keys.as_ref())?;
+        Ok(Moment { event, call: step.call, input })
+    }
+
+    /// What was decided on the request behind an event, and what would be under
+    /// `policy`. Everything before it is taken as it was.
+    pub fn simulate(
+        &mut self,
+        sequence: u64,
+        policy: PolicyConfig,
+    ) -> Result<(PolicyDecision, PolicyDecision), ReplayError> {
+        let policy = CedarPolicyEngine::new(policy)?;
+        let seen = Shared::default();
+        let decided = |gateway: Gateway| gateway.decided.ok_or(ReplayError::NoDecision(sequence));
+        // First as it was, which shows that the recording is right.
+        let (mut gateway, entry) = self.before(sequence, &seen)?;
+        self.step(&mut gateway, entry, &seen)?;
+        let recorded = decided(gateway)?;
+        let (mut gateway, entry) = self.before(sequence, &seen)?;
+        gateway.parts.policy = Box::new(policy);
+        self.play(&mut gateway, entry)?;
+        Ok((recorded, decided(gateway)?))
+    }
+
+    /// The gateway right before the request behind an event, and that request.
+    fn before(&mut self, sequence: u64, seen: &Shared) -> Result<(Gateway, Entry), ReplayError> {
         let unrecorded = || ReplayError::Unrecorded(sequence);
         let (run, step) = self.recording.find(sequence).ok_or_else(unrecorded)?;
         let (start, entries) = self.runs.get(run).cloned().ok_or_else(unrecorded)?;
-        let seen = Shared::default();
-        let mut gateway = self.gateway(run, &start, None, &seen)?;
-        for entry in entries.iter().take(step + 1) {
-            lock(&seen).input = None;
-            self.step(&mut gateway, *entry, &seen)?;
+        let mut gateway = self.gateway(run, &start, None, seen)?;
+        for entry in entries.iter().take(step) {
+            self.step(&mut gateway, *entry, seen)?;
         }
-        let entry = entries.get(step).ok_or_else(unrecorded)?;
-        let index = usize::try_from(sequence).unwrap_or(usize::MAX);
-        let event = self.log.get(index).cloned().ok_or_else(unrecorded)?;
-        let input = lock(&seen).input.take();
-        let step = open_step(self.recording.read(*entry)?, self.keys.as_ref())?;
-        Ok(Moment { event, call: step.call, input })
+        lock(seen).input = None;
+        gateway.decided = None;
+        Ok((gateway, *entries.get(step).ok_or_else(unrecorded)?))
     }
 
     fn run_all(&mut self, other: Option<Arc<CedarPolicyEngine>>) -> Result<Report, ReplayError> {
@@ -376,12 +405,8 @@ impl Replay {
         Ok(Gateway::assemble(&setup.config, memory, taint, watch, audit, privacy, world))
     }
 
-    fn step(
-        &mut self,
-        gateway: &mut Gateway,
-        entry: Entry,
-        seen: &Shared,
-    ) -> Result<(), ReplayError> {
+    /// Hands a recorded request to `gateway`.
+    fn play(&mut self, gateway: &mut Gateway, entry: Entry) -> Result<(), ReplayError> {
         let step = open_step(self.recording.read(entry)?, self.keys.as_ref())?;
         let call = serde_json::from_value(step.call).map_err(io::Error::from)?;
         gateway.world = World::Played { answers: step.answers.into(), strayed: false };
@@ -409,6 +434,17 @@ impl Replay {
                 let _ = gateway.add_entry(&session, decision_id.as_deref(), entry);
             }
         }
+        Ok(())
+    }
+
+    /// [`Self::play`], and compares what comes of it with the log.
+    fn step(
+        &mut self,
+        gateway: &mut Gateway,
+        entry: Entry,
+        seen: &Shared,
+    ) -> Result<(), ReplayError> {
+        self.play(gateway, entry)?;
         if let Some((sequence, expected, found)) = lock(seen).different.take() {
             return Err(ReplayError::Different { sequence, expected, found });
         }

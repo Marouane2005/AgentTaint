@@ -20,7 +20,7 @@ It is a port of [REWIND](https://github.com/Marouane2005/rewind) 0.6.0 (Python, 
 - A server that ends, hangs up or answers with something else than an answer leaves the call `IN_DOUBT`. The agent gets `UPSTREAM_TERMINATED`.
 - `notifications/cancelled` is recorded as `CANCEL_REQUESTED` before it is passed on. The call may take effect all the same, so an answer after that is withheld and the call is in doubt.
 
-This applies to `tools/call` through `agenttaint-gateway proxy` (stdio) and `serve` (HTTP, with answers as JSON or as an event stream). `resources/read`, the egress proxy, workspace commands, messages between agents and other interceptors are not journaled. `agenttaint-gateway evaluate` forwards nothing, and so neither checks a contract nor journals.
+This applies to `tools/call` through `agenttaint-gateway proxy` (stdio) and `serve` (HTTP, with answers as JSON or as an event stream). `resources/read`, the egress proxy, workspace commands, messages between agents and other interceptors are not journaled. `agenttaint-gateway evaluate`, `simulate` and `lsp` forward nothing, and so neither check a contract nor journal: a call that they let through can still be refused for its contract.
 
 ### One log
 

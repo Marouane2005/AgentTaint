@@ -148,6 +148,7 @@ A timeout (2) is measured after the work is done: a slow decision is refused, no
 - The approver's log is not anchored.
 - Without `privacy`, the log contains destinations, commands and short excerpts in clear text, and so does a compliance bundle. [AUDIT_PRIVACY.md](AUDIT_PRIVACY.md) has what `privacy` protects from and what it does not.
 - A recording for replays contains everything the agent read and wrote, in clear text unless there is `privacy`. It is not signed. A replay notices a changed request, but not a changed answer that no decision depended on.
+- A simulation on the command line or in an editor is not recorded anywhere. For a recorded event, it prints excerpts of what the agent read, to somebody who can read the recording anyway; with `privacy`, that takes the keys. It releases nothing.
 
 **Calls in doubt**
 

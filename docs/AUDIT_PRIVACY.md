@@ -26,6 +26,8 @@ The path of `keys` is relative to the configuration. The file belongs outside th
 
 A `recording` has everything the agent read and wrote. With `privacy`, in either mode, it is encrypted as a whole, because a replay needs the text.
 
+`agenttaint-gateway simulate` and `lsp` log nothing. They take the keys from the configuration, and stop if one is missing. What they print is in clear text.
+
 ### Journaled calls
 
 With [`rewind`](REWIND_LAYER.md), the log has an event for every step of a call. These are encrypted in both modes as well. After a crash, the gateway and the operator need the business key, the amounts and the hashes of what was sent and answered, and nobody could settle a call from keyed hashes. So with `hash`, whoever has the keys can read business keys, JSON-RPC ids, amounts and the operators' notes, but still no arguments or results, which the journal never has.

@@ -73,6 +73,33 @@ There are no loops and no recursion. A rule has at most 1000 tests, with named c
 
 Before it becomes Cedar, a policy is made smaller: tests that are repeated or already decided by another one are left out, and so are rules that never match. That changes neither a decision nor the rules named in the log.
 
+## Simulate a decision in an editor
+
+`agenttaint-policy` cannot decide, because it has no engine. Start the language server of the gateway instead. It does the same, and simulates decisions as well:
+
+```sh
+agenttaint-gateway lsp --config agenttaint.json --task "Write to dana@partner.example"
+```
+
+Write a sample into the policy, one message per comment, as `agenttaint-gateway evaluate` reads them:
+
+```policy
+// simulate: {"observe": {"source": "web_page", "trust": "untrusted", "origin": "page", "content": "eve@evil.example"}}
+// simulate: {"http": {"method": "GET", "url": "https://partner.example/"}}
+block no-partner when some destination in ["partner.example"];
+```
+
+The code lens "Simulate decision" above it runs the sample under the text in the editor, saved or not, and shows the last decision. It is the command `agenttaint.simulate` of `workspace/executeCommand`, with one argument:
+
+| Field | Meaning |
+|---|---|
+| `uri` | An open policy, used in place of `policy_file` |
+| `bundle` | The path of a policy bundle, signed or not, used in place of the whole policy |
+| `sample` | The messages, as JSON or as text |
+| `event` | Instead of `sample`: the number of an event in the audit log. Needs `recording` in the configuration and `--log-public-key` |
+
+Without `uri` and `bundle`, the configured policy decides. The result is `{"passed": …, "results": [{"decision": …, "explanation": …}]}`, with one entry for each message; `decision` has the verdict, the matched rules and the evidence. An event also has `recorded`, the verdict it had. Nothing is logged, sent or used up.
+
 - **Contract version:** `ContractVersion::CURRENT` (`POLICY_SCHEMA`)
 - **Invariants:** 2 and 3, for policies an operator adds.
 - **Depends on:** `agent-os-contracts`

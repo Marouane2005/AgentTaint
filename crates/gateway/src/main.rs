@@ -13,6 +13,7 @@ use agent_os_contracts::{
 use agent_os_gateway::agents::Agents;
 use agent_os_gateway::dashboard::Dashboard;
 use agent_os_gateway::egress::Egress;
+use agent_os_gateway::evaluate::{self, Candidate, Simulation, simulate, simulate_event};
 use agent_os_gateway::fleet::{self, Fleet};
 use agent_os_gateway::interceptors::Interceptors;
 use agent_os_gateway::mcp_http::{McpHttp, bind};
@@ -20,9 +21,9 @@ use agent_os_gateway::policy_bundle::{BundleFile, PolicyBundle, install};
 use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
-    Approver, Config, HttpRequest, McpFirewall, Outcome, Resolution, Route, anchor, apply, explain,
-    system_clock,
+    Approver, Config, McpFirewall, Resolution, Route, anchor, apply, explain, system_clock,
 };
+use agent_os_policy_dsl::lsp;
 use agent_os_policy_engine::{PolicyConfig, Preset};
 use clap::{Args, Parser, Subcommand};
 use serde::Deserialize;
@@ -129,6 +130,43 @@ enum Command {
     Evaluate {
         #[command(flatten)]
         session: Session,
+    },
+    /// Decide messages like `evaluate`, or a recorded one again, without any
+    /// effect: nothing is logged, and no approval or budget is used up. Prints
+    /// each decision with the rules that matched and the reasons. The session
+    /// starts empty, whatever the log has. Exits with 1 if anything would not be
+    /// let through.
+    Simulate {
+        #[command(flatten)]
+        session: Session,
+        /// Use this file in place of `policy_file`.
+        #[arg(long, conflicts_with = "bundle")]
+        policy: Option<PathBuf>,
+        /// Use this policy bundle in place of the whole policy. Its signature is
+        /// not checked.
+        #[arg(long)]
+        bundle: Option<PathBuf>,
+        /// Decide the request behind this event of the audit log, with all that
+        /// was known then, instead of messages from stdin. Needs `recording` in
+        /// the configuration.
+        #[arg(
+            long,
+            requires = "log_public_key",
+            conflicts_with_all = ["task", "session", "capability"]
+        )]
+        event: Option<u64>,
+        /// Public key of the audit log.
+        #[arg(long)]
+        log_public_key: Option<PathBuf>,
+    },
+    /// Serve an editor over stdin and stdout, like `agenttaint-policy lsp`, and
+    /// also simulate decisions with the policy that is open in it.
+    Lsp {
+        #[command(flatten)]
+        session: Session,
+        /// Public key of the audit log, to simulate recorded events.
+        #[arg(long)]
+        log_public_key: Option<PathBuf>,
     },
     /// Show a held decision and, with --yes, approve it once or, with --deny,
     /// refuse it for the rest of its session.
@@ -600,6 +638,16 @@ fn run() -> ExitCode {
         Command::AuditKey { action } => audit_key(&action),
         Command::Reveal { log, public_key, keys } => show_revealed(&log, &public_key, &keys),
         Command::Evaluate { session } => evaluate(&session),
+        Command::Simulate { session, policy, bundle, event, log_public_key } => simulate_sample(
+            &session,
+            policy.as_deref(),
+            bundle.as_deref(),
+            event,
+            log_public_key.as_deref(),
+        ),
+        Command::Lsp { session, log_public_key } => {
+            serve_editor(&session, log_public_key.as_deref())
+        }
         Command::Approve {
             config,
             decision_id,
@@ -805,28 +853,6 @@ fn policy_bundle(action: BundleAction) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// An `observe` line of `evaluate`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Observed {
-    source: SourceKind,
-    trust: Trust,
-    origin: String,
-    content: String,
-}
-
-/// A `redirect` line of `evaluate`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Redirect {
-    from: HttpRequest,
-    location: String,
-}
-
-fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Failure> {
-    Ok(T::deserialize(value)?)
-}
-
 fn evaluate(session: &Session) -> Result<ExitCode, Failure> {
     // Nothing is forwarded here, so there is nothing to journal.
     let config = Config { rewind: None, ..Config::load(&session.config)? };
@@ -838,62 +864,109 @@ fn evaluate(session: &Session) -> Result<ExitCode, Failure> {
         if line.trim().is_empty() {
             continue;
         }
-        let parsed: Value = serde_json::from_str(&line).unwrap_or_default();
-        let shown = if let Some(action) = parsed.get("http").or(parsed.get("redirect")) {
-            let (agent, id) = (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
-            let gateway = firewall.gateway();
-            let outcome = if parsed.get("http").is_some() {
-                parse(action).and_then(|request: HttpRequest| {
-                    Ok(gateway.authorize_http(&agent, &id, &request, None)?)
-                })
-            } else {
-                parse(action).and_then(|Redirect { from, location }| {
-                    Ok(gateway.authorize_redirect(&agent, &id, &from, &location, None)?)
-                })
-            };
-            all_passed &= matches!(outcome, Ok(Outcome::Released(_)));
-            match outcome {
-                Ok(outcome) => json!({ "decision": outcome.decision() }),
-                Err(error) => json!({ "error": error.to_string() }),
-            }
-        } else if let Some(asked) = parsed.get("workspace") {
-            let (agent, id) = (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
-            let outcome = parse(asked).and_then(|request| {
-                let root = root.as_deref().ok_or("the configuration has no workspace")?;
-                Ok(firewall.gateway().authorize_workspace(&agent, &id, root, &request)?)
-            });
-            all_passed &= matches!(outcome, Ok(Outcome::Released(_)));
-            match outcome {
-                Ok(outcome) => json!({ "decision": outcome.decision() }),
-                Err(error) => json!({ "error": error.to_string() }),
-            }
-        } else if let Some(observed) = parsed.get("observe") {
-            let id = firewall.session_id().to_owned();
-            let span = parse(observed).and_then(|Observed { source, trust, origin, content }| {
-                Ok(firewall.gateway().observe(&id, source, trust, &origin, content)?)
-            });
-            all_passed &= span.is_ok();
-            match span {
-                Ok(span) => json!({ "span": span }),
-                Err(error) => json!({ "error": error.to_string() }),
-            }
-        } else {
-            let from_server = parsed.get("result").or(parsed.get("error")).is_some();
-            let route = match from_server {
-                true => firewall.from_server(&line),
-                false => firewall.from_client(&line),
-            };
-            all_passed &= matches!(route, Route::Forward(_));
-            let message = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
-            match &route {
-                Route::Forward(text) => json!({ "forward": message(text) }),
-                Route::Reply(text) => json!({ "reply": message(text) }),
-                Route::Drop => json!({ "drop": true }),
-            }
-        };
+        let (passed, shown) = evaluate::evaluate(&mut firewall, root.as_deref(), &line);
+        all_passed &= passed;
         println!("{shown}");
     }
     Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Decides a sample, or the recorded event `event`, as `config` with this policy
+/// would.
+fn simulation(
+    session: &Session,
+    log_public_key: Option<&Path>,
+    policy: Candidate,
+    event: Option<u64>,
+    sample: &[String],
+) -> Result<Simulation, Failure> {
+    let config = policy.load(&session.config)?;
+    if let Some(sequence) = event {
+        let key = log_public_key.ok_or("an event needs --log-public-key")?;
+        let recording = config.recording.as_deref().ok_or(
+            "the configuration has no `recording`, and the log leaves out what the agent had read",
+        )?;
+        let key = read_verifying_key(key)?;
+        let keys = config.privacy.as_ref().map(|p| Keyring::read(&p.keys)).transpose()?;
+        let replay = Replay::open_running(&config.audit_log, key, recording)?;
+        let mut replay = replay.with_keys(keys);
+        return Ok(simulate_event(&mut replay, sequence, &config)?);
+    }
+    let chain = session.capability.as_deref().map(read_chain).transpose()?.unwrap_or_default();
+    let id = session.session.as_deref().unwrap_or("simulation");
+    if sample.iter().all(|line| line.trim().is_empty()) {
+        return Err("there is nothing to simulate".into());
+    }
+    let sample = sample.iter().map(String::as_str);
+    Ok(simulate(&config, id, chain, session.task.as_deref(), sample)?)
+}
+
+fn simulate_sample(
+    session: &Session,
+    policy: Option<&Path>,
+    bundle: Option<&Path>,
+    event: Option<u64>,
+    log_public_key: Option<&Path>,
+) -> Result<ExitCode, Failure> {
+    let text = policy.or(bundle).map(read_text).transpose()?.unwrap_or_default();
+    let candidate = match (policy, bundle) {
+        (Some(path), _) => Candidate::File { path, text: &text },
+        (_, Some(_)) => Candidate::Bundle(&text),
+        _ => Candidate::Configured,
+    };
+    let sample = match event {
+        Some(_) => Vec::new(),
+        None => io::stdin().lock().lines().collect::<Result<_, _>>()?,
+    };
+    let done = simulation(session, log_public_key, candidate, event, &sample)?;
+    for shown in &done.results {
+        println!("{shown}");
+    }
+    Ok(if done.passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// The argument of the editor's command.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    /// An open policy. Its text is used as it is in the editor.
+    uri: Option<String>,
+    bundle: Option<PathBuf>,
+    /// Lines as `evaluate` reads them, as text or as JSON.
+    #[serde(default)]
+    sample: Vec<Value>,
+    event: Option<u64>,
+}
+
+fn serve_editor(session: &Session, log_public_key: Option<&Path>) -> Result<ExitCode, Failure> {
+    let simulate = |asked: &Value, open: Option<&str>| -> Result<(String, Value), Failure> {
+        let Asked { uri, bundle, sample, event } = Asked::deserialize(asked)?;
+        if (uri.is_some() && bundle.is_some()) || sample.is_empty() == event.is_none() {
+            return Err("give a sample or an event, and at most one of uri and bundle".into());
+        }
+        // Whatever it is called, the editor shows it as a policy in the language.
+        let path = PathBuf::from(uri.unwrap_or_default()).with_extension("policy");
+        let bundle = bundle.as_deref().map(read_text).transpose()?;
+        let candidate = match (open, &bundle) {
+            (Some(text), _) => Candidate::File { path: &path, text },
+            (_, Some(text)) => Candidate::Bundle(text),
+            _ => Candidate::Configured,
+        };
+        let sample = sample.into_iter().map(|line| match line {
+            Value::String(text) => text,
+            line => line.to_string(),
+        });
+        let sample: Vec<_> = sample.collect();
+        let done = simulation(session, log_public_key, candidate, event, &sample)?;
+        let last = done.results.last().cloned().unwrap_or_default();
+        let text = last.get("explanation").and_then(Value::as_str);
+        let text = text.map_or_else(|| last.to_string(), str::to_owned);
+        Ok((text, json!({ "passed": done.passed, "results": done.results })))
+    };
+    let simulate =
+        |asked: &Value, open: Option<&str>| simulate(asked, open).map_err(|e| e.to_string());
+    lsp::serve(io::stdin().lock(), io::stdout(), Some(&simulate))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Next line, or `None` at the end of the stream.

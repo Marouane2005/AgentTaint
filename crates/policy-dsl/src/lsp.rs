@@ -1,4 +1,5 @@
-//! A language server: diagnostics, completion, hover and go to definition.
+//! A language server: diagnostics, completion, hover and go to definition. A
+//! program that can decide adds the simulation of decisions.
 
 use crate::syntax::{self, Item, is_word};
 use crate::{at, check, vocabulary};
@@ -10,9 +11,25 @@ use std::ops::Range;
 const MAX_MESSAGE: usize = 16 << 20;
 const PARSE_ERROR: i32 = -32700;
 const METHOD_NOT_FOUND: i32 = -32601;
+const INVALID_PARAMS: i32 = -32602;
+const REQUEST_FAILED: i32 = -32803;
 
-/// Serves one editor until it says `exit` or hangs up.
-pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+/// The editor's command to simulate a decision.
+pub const SIMULATE: &str = "agenttaint.simulate";
+/// Starts a comment with one line of a sample.
+const SAMPLE: &str = "// simulate:";
+
+/// Simulates what the command's argument asks for, with the text of the open
+/// policy that its `uri` names. Returns words for the user, and the result.
+pub type Simulate<'a> = &'a dyn Fn(&Value, Option<&str>) -> Result<(String, Value), String>;
+
+/// Serves one editor until it says `exit` or hangs up. Without `simulate`, there
+/// is no such command.
+pub fn serve(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    simulate: Option<Simulate>,
+) -> io::Result<()> {
     let mut open: HashMap<String, String> = HashMap::new();
     while let Some(body) = read(&mut input)? {
         let Ok(message) = serde_json::from_slice::<Value>(&body) else {
@@ -49,16 +66,27 @@ pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> 
         let source = open.get(uri).map_or("", String::as_str);
         let offset = offset(source, at(parameters, "/position"));
         let result = match method {
-            "initialize" => json!({
-                "serverInfo": {"name": "agenttaint-policy", "version": env!("CARGO_PKG_VERSION")},
-                "capabilities": {
+            "initialize" => {
+                let mut capabilities = json!({
                     // Changes come as the whole text.
                     "textDocumentSync": 1,
                     "completionProvider": {},
                     "hoverProvider": true,
                     "definitionProvider": true,
-                },
-            }),
+                });
+                if let (Some(_), Some(more)) = (simulate, capabilities.as_object_mut()) {
+                    more.insert("codeLensProvider".to_owned(), json!({}));
+                    let commands = json!({ "commands": [SIMULATE] });
+                    more.insert("executeCommandProvider".to_owned(), commands);
+                }
+                json!({
+                    "serverInfo": {
+                        "name": "agenttaint-policy",
+                        "version": env!("CARGO_PKG_VERSION"),
+                    },
+                    "capabilities": capabilities,
+                })
+            }
             "shutdown" => Value::Null,
             "textDocument/completion" => completion(source),
             "textDocument/hover" => hover(source, offset),
@@ -66,15 +94,72 @@ pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> 
                 Value::Null,
                 |(name, _)| json!({"uri": uri, "range": range(source, &name.at)}),
             ),
+            "textDocument/codeLens" if simulate.is_some() => lenses(uri, source),
             _ => {
-                let error = json!({"code": METHOD_NOT_FOUND, "message": method});
-                write(&mut output, &json!({"jsonrpc": "2.0", "id": id, "error": error}))?;
-                continue;
+                let done = match simulate.filter(|_| method == "workspace/executeCommand") {
+                    Some(simulate) => execute(simulate, parameters, &open),
+                    None => Err((METHOD_NOT_FOUND, method.to_owned())),
+                };
+                match done {
+                    Ok((text, result)) => {
+                        // Editors do not show what a command returns.
+                        let shown = json!({"type": 3, "message": text});
+                        let method = "window/showMessage";
+                        let shown = json!({"jsonrpc": "2.0", "method": method, "params": shown});
+                        write(&mut output, &shown)?;
+                        result
+                    }
+                    Err((code, message)) => {
+                        let error = json!({"code": code, "message": message});
+                        write(&mut output, &json!({"jsonrpc": "2.0", "id": id, "error": error}))?;
+                        continue;
+                    }
+                }
             }
         };
         write(&mut output, &json!({"jsonrpc": "2.0", "id": id, "result": result}))?;
     }
     Ok(())
+}
+
+fn execute(
+    simulate: Simulate,
+    parameters: &Value,
+    open: &HashMap<String, String>,
+) -> Result<(String, Value), (i32, String)> {
+    let command = at(parameters, "/command").as_str().unwrap_or_default();
+    if command != SIMULATE {
+        return Err((INVALID_PARAMS, format!("unknown command {command:?}")));
+    }
+    let asked = at(parameters, "/arguments/0");
+    let text = match at(asked, "/uri").as_str() {
+        Some(uri) => {
+            let missing = || (INVALID_PARAMS, format!("{uri} is not open"));
+            Some(open.get(uri).ok_or_else(missing)?.as_str())
+        }
+        None => None,
+    };
+    simulate(asked, text).map_err(|message| (REQUEST_FAILED, message))
+}
+
+/// A command above each sample: comments that follow each other, one message in
+/// each.
+fn lenses(uri: &str, source: &str) -> Value {
+    let lines = source.lines().map(|line| line.trim_start().strip_prefix(SAMPLE).map(str::trim));
+    let lines: Vec<_> = lines.enumerate().collect();
+    let samples = lines.chunk_by(|(_, a), (_, b)| a.is_some() == b.is_some()).filter_map(|block| {
+        let sample: Vec<&str> = block.iter().map(|(_, line)| *line).collect::<Option<_>>()?;
+        let place = json!({"line": block.first()?.0, "character": 0});
+        Some(json!({
+            "range": {"start": place, "end": place},
+            "command": {
+                "title": "Simulate decision",
+                "command": SIMULATE,
+                "arguments": [{"uri": uri, "sample": sample}],
+            },
+        }))
+    });
+    samples.collect()
 }
 
 /// The next message, or `None` at the end.

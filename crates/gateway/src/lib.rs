@@ -15,6 +15,7 @@ mod config;
 mod control;
 pub mod dashboard;
 pub mod egress;
+pub mod evaluate;
 pub mod fleet;
 mod http;
 pub mod interceptors;
@@ -184,6 +185,8 @@ pub struct Gateway {
     journal: Option<rewind::Journal>,
     /// Set when the log is protected.
     privacy: Option<Arc<Privacy>>,
+    /// The last decision that was logged, in clear text. For simulations.
+    decided: Option<PolicyDecision>,
     world: World,
 }
 
@@ -259,6 +262,7 @@ impl Gateway {
             answers: None,
             journal: None,
             privacy: None,
+            decided: None,
             world,
         }
     }
@@ -329,6 +333,7 @@ impl Gateway {
             answers: Some(config.approvals_dir.clone()),
             journal: memory.journal,
             privacy: privacy.map(Arc::new),
+            decided: None,
             world,
         }
     }
@@ -642,6 +647,9 @@ impl Gateway {
                 let id = Some(record.decision.decision_id.as_str());
                 self.append(&session, EventKind::Decision, &payload, id, decided_at)
             });
+        if self.parts.audit.next_sequence() > nonce {
+            self.decided = Some(record.decision.clone());
+        }
         if recorded.is_err() {
             return Outcome::Blocked(fail("audit-unavailable"));
         }

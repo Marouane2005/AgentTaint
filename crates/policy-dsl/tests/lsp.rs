@@ -89,3 +89,22 @@ fn an_editor_gets_diagnostics_hover_definitions_and_completion() {
     assert_eq!((&found["severity"], &found["range"]), (&json!(1), &place(0, 16, 21)));
     assert_eq!(answers[10]["result"], Value::Null);
 }
+
+#[test]
+fn without_an_engine_there_is_no_simulation() {
+    let run = json!({"command": "agenttaint.simulate", "arguments": [{"sample": ["{}"]}]});
+    let run =
+        json!({"jsonrpc": "2.0", "id": 3, "method": "workspace/executeCommand", "params": run});
+    let answers = session(&[
+        ask(1, "initialize", 0, 0),
+        ask(2, "textDocument/codeLens", 0, 0),
+        run.to_string(),
+    ]);
+    let offered = answers[0]["result"]["capabilities"].as_object().unwrap();
+    assert!(!offered.contains_key("codeLensProvider"));
+    assert!(!offered.contains_key("executeCommandProvider"));
+    assert_eq!(
+        (&answers[1]["error"]["code"], &answers[2]["error"]["code"]),
+        (&json!(-32601), &json!(-32601))
+    );
+}
