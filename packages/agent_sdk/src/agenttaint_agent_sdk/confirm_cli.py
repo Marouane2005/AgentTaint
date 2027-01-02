@@ -39,6 +39,16 @@ def format_reason_lines(explanation: str, *, width: int = 100) -> list[str]:
     return lines
 
 
+def _target_lines(record: ConfirmationRecord) -> list[str]:
+    """The exact destinations being approved, one per line."""
+    if not record.targets:
+        return []
+    lines = ["you are approving:"]
+    for name, values in sorted(record.targets.items()):
+        lines.extend(f"  {_plain(name)}: {_plain(value)}" for value in values)
+    return lines
+
+
 def format_confirmation_prompt(record: ConfirmationRecord) -> str:
     lines = [
         "=== AgentTaint confirmation required ===",
@@ -49,6 +59,7 @@ def format_confirmation_prompt(record: ConfirmationRecord) -> str:
         f"policy_id:       {record.policy_id or '(none)'}",
         f"args_hash:       {record.arguments_hash}",
         f"expires_at:      {record.expires_at.isoformat()}",
+        *_target_lines(record),
         "why:",
         *format_reason_lines(record.explanation),
         "arguments (redacted):",

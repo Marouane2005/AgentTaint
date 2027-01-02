@@ -119,6 +119,8 @@ def _from_row(row: DecisionRow, detail: DecisionDetailRow | None = None) -> Tool
                 confidence=item.get("confidence"),
                 provenance_status=ProvenanceStatus(item.get("provenance_status", "UNKNOWN")),
                 assembled_from_span_ids=list(item.get("assembled_from_span_ids") or []),
+                source_origins=list(item.get("source_origins") or []),
+                transformations=list(item.get("transformations") or []),
             )
         )
     return ToolCallDecision(

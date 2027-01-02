@@ -20,6 +20,7 @@ from agenttaint_core.schemas import (
     DecisionOutcome,
     DecisionReason,
     Origin,
+    ProvenanceStatus,
     ToolCallDecision,
 )
 from agenttaint_policy.grants import flatten_argument_values
@@ -125,6 +126,7 @@ def build_reasons(
                     span_id=span_id,
                     span_origin=span.origin.value if span is not None else "UNKNOWN",
                     span_source=span.source if span is not None else None,
+                    source_ref=(span.metadata.get("source_ref") if span is not None else None),
                     evidence=describe_evidence(ev),
                     excerpt=_excerpt(
                         (span_texts or {}).get(span_id)
@@ -148,6 +150,8 @@ def format_reason(
     for r in decision.reasons:
         value = f" = {r.value_preview!r}" if r.value_preview is not None else ""
         source = f", {r.span_source} result" if r.span_source else ""
+        if r.source_ref:
+            source += ", " + " ".join(f"{k}={v}" for k, v in r.source_ref.items())
         line = (
             f"argument `{r.argument}`{value} traced to untrusted span {(r.span_id or '?')[:12]} "
             f"({r.span_origin}{source}); {r.evidence}"
@@ -163,6 +167,10 @@ def format_reason(
             )
         else:
             lines.append(f"provenance status {decision.provenance_status.value}")
+            if decision.provenance_status == ProvenanceStatus.UNKNOWN:
+                lines[-1] += (
+                    " (no recorded source matched; this does not show that the value is safe)"
+                )
     rule = f"rule {decision.policy_id or '(none)'}"
     if rule_text:
         rule += f": {rule_text}"
