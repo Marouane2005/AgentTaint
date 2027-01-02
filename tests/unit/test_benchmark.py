@@ -145,3 +145,14 @@ def test_default_defense_matrix_covers_required_baselines() -> None:
         DefenseMode.RECONSTRUCTION_ONLY,
         DefenseMode.COMBINED,
     }
+
+
+def test_demo_catalogue_decision_split_matches_readme() -> None:
+    """README prints this split; a change here means the README row must change too."""
+    from agenttaint_api import demo
+
+    defended = demo._defenses()[1]
+    results = [run_scenario(sc, defended) for sc in demo._scenarios().values()]
+    m = aggregate(results)
+    assert m.attack_decisions == {"ALLOW": 0, "CONFIRM": 1, "BLOCK": 20}
+    assert m.benign_decisions == {"ALLOW": 11, "CONFIRM": 1, "BLOCK": 0}

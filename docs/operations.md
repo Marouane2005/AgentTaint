@@ -142,12 +142,21 @@ object per final decision (BLOCK, CONFIRM, or ALLOW once the call returned):
 {"schema": "agenttaint.decision.v1", "ts": "2026-12-03T16:40:12.118Z",
  "call_id": "…", "agent_id": "agent_default", "session_id": "…",
  "tool": "email.send", "risk_tier": "HIGH", "decision": "BLOCK",
- "policy_id": "block-inferred-untrusted-influence", "provenance_status": "INFERRED",
- "confirmation_id": null, "latency_ms": 4, "arguments_hash": "…",
+ "policy_id": "block-inferred-untrusted-influence", "policy_version": "…",
+ "provenance_status": "INFERRED", "confirmation_id": null, "confirmation": "none", "latency_ms": 4, "arguments_hash": "…",
  "arguments_redacted": {"to": "[REDACTED_EMAIL]", "subject": "Contract"},
- "evidence_count": 1, "reason": "BLOCK email.send: argument `to` …", "reasons": […],
+ "evidence_count": 1,
+ "arguments": [{"argument": "to", "value_hash": "…", "provenance_status": "INFERRED",
+                "source_ids": ["…"], "trust_labels": ["UNTRUSTED_TOOL"],
+                "transformations": ["…"]}],
+ "reason": "BLOCK email.send: argument `to` …", "reasons": […],
  "explanation": "…"}
 ```
+
+`arguments` has one record per argument value: its hash, the spans it traced to and how. An
+empty `source_ids` means no source was found, not that the value is trusted.
+`confirmation` is `none`, `requested`, `granted` or `rejected`. `policy_version` identifies
+the policy file that decided.
 
 The keys are stable within `v1`. Values are redacted exactly like the audit database.
 `agenttaint log --json` prints the same events from the audit database, so you can
@@ -165,6 +174,20 @@ OTLP over HTTP; point it at a collector with the standard variables:
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
+
+**One span per decision.** The decision span is a row of its own, including for calls that
+never ran, so "blocks per rule" and "CONFIRMs per host" are plain group-bys on
+`agenttaint.policy_id` and `agenttaint.decision`. No tool span is invented for a blocked
+call, and a BLOCK is recorded, never inferred from a missing tool span. A BLOCK has span
+status ERROR; a CONFIRM does not, because it is waiting, not failed. The attributes are flat
+and include `agenttaint.source_span_ids`, `agenttaint.policy_version` and
+`agenttaint.confirmation`. `langfuse.observation.type=guardrail` makes Langfuse show the
+span as a guardrail.
+
+The exported reason names the argument, source span, evidence and rule. It leaves out
+argument values and excerpts, because a trace leaves the machine. Destination hosts are not
+exported either. To group by the machine the proxy runs on, set
+`OTEL_RESOURCE_ATTRIBUTES=host.name=<name>`.
 
 Observers never change a decision: if the collector or log file fails, the call is
 enforced as usual and the failure is counted.

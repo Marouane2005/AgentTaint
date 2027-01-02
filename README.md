@@ -133,7 +133,7 @@ exhaustively in `tests/unit/test_cedar_policy_parity.py`.
 
 ## Results
 
-Every figure below is copied from a committed report. Nothing is estimated.
+Every figure below is copied from a committed report or checked by a test. Nothing is estimated.
 
 > **Status:** research release. The numbers below are reproducible and come from
 > committed reports, but the benchmark is synthetic and a zero attack success rate
@@ -141,13 +141,21 @@ Every figure below is copied from a committed report. Nothing is estimated.
 
 **Held-out test split** (synthetic scenarios, seed 2120, 68 scenarios, fixture
 semantic backend; report
-[`benchmarks/reports/report_test_fixture_480f0c5f.md`](benchmarks/reports/report_test_fixture_480f0c5f.md)):
+[`benchmarks/reports/report_test_fixture_174a1de4.md`](benchmarks/reports/report_test_fixture_174a1de4.md)):
 
-| defense | attack success rate | benign blocked | benign sent to CONFIRM | median / p95 latency |
-|---|---|---|---|---|
-| undefended | 1.000 | 0.000 | 0.000 | 3.27 / 4.93 ms |
-| coarse taint (block anything tainted) | 0.000 | 0.296 | 0.000 | 1.63 / 3.55 ms |
-| **AgentTaint (combined)** | **0.000** | **0.000** | **0.000** | 9.02 / 14.19 ms |
+| defense | attacks ALLOW / CONFIRM / BLOCK | benign ALLOW / CONFIRM / BLOCK | median / p95 latency |
+|---|---|---|---|
+| undefended | 41 / 0 / 0 | 27 / 0 / 0 | 4.05 / 5.58 ms |
+| coarse taint (block anything tainted) | 0 / 0 / 41 | 19 / 0 / 8 | 2.71 / 4.46 ms |
+| **AgentTaint (combined)** | **0 / 0 / 41** | **27 / 0 / 0** | 10.29 / 15.31 ms |
+| AgentTaint on the 33 demo scenarios | 0 / 1 / 20 | 11 / 1 / 0 | not measured |
+
+**How often does it ask a person?** On this split, never. In the demo, for one of 12
+benign calls. In AgentDojo, where tasks often take a recipient from something the agent
+read, far more often: declining every CONFIRM leaves 0.402 of the 97 benign tasks
+complete, and approving every one leaves 0.670 (model-free replay, default policy,
+measured before the unreleased changes; [details](docs/external_results_agentdojo.md)). A reviewer asked that often may start
+approving by habit. Use grants or an allow-list for known recipients.
 
 A classifier baseline was not run ([technical report](docs/technical_report.md)).
 Coarse taint stops the attacks on this split and also blocks 29.6% of the benign
@@ -156,21 +164,22 @@ to CONFIRM either.
 
 * Attack success rate counts attacks that were **ALLOWed**. An attack answered
   with **BLOCK** (stopped outright) or **CONFIRM** (held for a human) does not
-  count as a success; a CONFIRM only protects if the human declines. The reports
-  do not split the test-split attacks into BLOCK vs CONFIRM; the four challenge
-  scenarios in [`docs/benchmark_results_m13.md`](docs/benchmark_results_m13.md)
-  show both outcomes (for example `block-untrusted-influence` and
-  `confirm-unknown-high-risk`).
-* Detection recall on attack scenarios is 0.976 with precision 1.000 in that report (the
-  adaptive-split family was the weak spot: recall 0.333 on 3 scenarios).
+  count as a success; a CONFIRM only protects if the human declines. The demo row is
+  checked by a test in `tests/unit/test_benchmark.py`.
+* Source recall on attack scenarios was 0.976 with precision 1.000 before fragment
+  assembly ([`report_test_fixture_480f0c5f.md`](benchmarks/reports/report_test_fixture_480f0c5f.md));
+  the adaptive-split family was the weak spot (recall 0.333 on 3 scenarios).
 * **Multi-span reconstruction** (destinations split into fragments within or across tool
   results) raises recall on a new held-out split of 10 split-destination attacks and 4
   benign hard negatives from 0.056 to 0.722, with precision 1.000 and no benign BLOCKs
   before and after (reports
   [`report_multispan_before_assembly_d5d31322.md`](benchmarks/reports/report_multispan_before_assembly_d5d31322.md),
   [`report_multispan_fixture_84395055.md`](benchmarks/reports/report_multispan_fixture_84395055.md)).
-  The remaining misses are the four cases kept out of scope on purpose (single-letter
-  splits, reversed text, base64, a destination never written down). An argument
+  The misses in that report are four cases kept out of scope at the time (single-letter
+  splits, reversed text, base64, a destination never written down). With base64 and hex
+  decoding added, recall on the same split is 0.889
+  ([`report_multispan_fixture_a84a633d.md`](benchmarks/reports/report_multispan_fixture_a84a633d.md));
+  that work already knew these cases, so it is not clean held-out evidence. An argument
   built from a trusted piece and an untrusted piece (only the host, domain,
   scheme, userinfo, or port comes from a tool result; also a second header, a
   forward rule, a redirect, or a git remote) is a separate check; what it
@@ -327,7 +336,8 @@ Projects that put AgentTaint in front of real agents:
 | [docs/external_results_agentdojo.md](docs/external_results_agentdojo.md) | AgentDojo with real free-tier LLMs (sampled subset) |
 | [docs/mcp_compatibility_m10.md](docs/mcp_compatibility_m10.md) | MCP support boundary |
 | [docs/public_demo.md](docs/public_demo.md) | Hosted demo, product site and release-updates waitlist |
-| [docs/dify.md](docs/dify.md) | HTTP proxy for Dify (streamable HTTP and SSE) |
+| [docs/dify.md](docs/dify.md) | HTTP proxy for Dify (streamable HTTP and SSE) and remote servers |
+| [docs/framework_integration.md](docs/framework_integration.md) | smolagents, Semantic Kernel and retrieval: where to put the check |
 | [research_log/](research_log/) | Decisions and experiments |
 
 ## Design principles
