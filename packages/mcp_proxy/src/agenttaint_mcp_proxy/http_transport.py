@@ -1,7 +1,8 @@
 """HTTP front door for the protocol proxy.
 
-The downstream MCP server stays a stdio child. Upstream clients (Dify speaks
-streamable HTTP, and older clients speak SSE) connect to this process over HTTP.
+The downstream MCP server is a stdio child, or a remote server given by
+``backend_url``. Upstream clients (Dify speaks streamable HTTP, and older clients
+speak SSE) connect to this process over HTTP.
 One process is one agent identity and one provenance session: a read and a later
 send share the gateway, and a second client on the same process shares it too.
 """
@@ -143,31 +144,22 @@ async def run_http_proxy(
     agent_id: str = "agent_default",
     session_id: str | None = None,
     observers: list[Any] | None = None,
+    backend_url: str | None = None,
 ) -> None:
     """Serve the protocol proxy until the process is signalled to stop."""
     import uvicorn
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
 
     from agenttaint_mcp_proxy.protocol_proxy import (
         _list_backend_tools,
         _ListingBackend,
-        backend_environment,
         build_protocol_server,
+        connect_backend,
     )
     from agenttaint_mcp_proxy.server import build_gateway_from_paths
 
     problem = bind_problem(host, token)
     if problem:
         raise HttpBindError(problem)
-    if not backend_command:
-        raise ValueError("backend_command required")
-
-    params = StdioServerParameters(
-        command=backend_command[0],
-        args=list(backend_command[1:]),
-        env=backend_environment(),
-    )
     listing = _ListingBackend()
     gateway = build_gateway_from_paths(
         backend=listing,
@@ -178,16 +170,14 @@ async def run_http_proxy(
         observers=observers,
     )
     hosts = list(allowed) if allowed is not None else allowed_hosts(host)
-    async with stdio_client(params) as (bread, bwrite):
-        async with ClientSession(bread, bwrite) as backend_session:
-            await backend_session.initialize()
-            listing.set_specs(await _list_backend_tools(backend_session))
-            mcp_server = build_protocol_server(
-                gateway=gateway,
-                backend_session=backend_session,
-                agent_id=agent_id,
-                session_id=session_id,
-            )
-            app = build_http_app(mcp_server, token=token, allowed=hosts)
-            config = uvicorn.Config(app, host=host, port=port, log_level="warning")
-            await uvicorn.Server(config).serve()
+    async with connect_backend(backend_command, backend_url) as backend_session:
+        listing.set_specs(await _list_backend_tools(backend_session))
+        mcp_server = build_protocol_server(
+            gateway=gateway,
+            backend_session=backend_session,
+            agent_id=agent_id,
+            session_id=session_id,
+        )
+        app = build_http_app(mcp_server, token=token, allowed=hosts)
+        config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+        await uvicorn.Server(config).serve()

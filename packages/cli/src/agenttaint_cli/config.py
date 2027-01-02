@@ -79,6 +79,7 @@ class AgentTaintConfig:
     database_url: str = "sqlite+pysqlite:///:memory:"
     security_database_url: str | None = None
     backend_command: list[str] = field(default_factory=list)
+    backend_url: str | None = None
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8080
     dashboard_auth: str = "required"
@@ -99,7 +100,7 @@ CONFIG_KEYS: dict[str, frozenset[str]] = {
     ),
     "policy": frozenset({"file", "trust_registry"}),
     "storage": frozenset({"database_url", "security_database_url"}),
-    "backend": frozenset({"command"}),
+    "backend": frozenset({"command", "url"}),
     "dashboard": frozenset({"host", "port", "auth"}),
     "observability": frozenset({"json_log", "otel", "service_name"}),
 }
@@ -194,7 +195,7 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
     base = cfg_path.parent
     policy = _section(data, "policy", "file, trust_registry")
     storage = _section(data, "storage", "database_url, security_database_url")
-    backend = _section(data, "backend", "command")
+    backend = _section(data, "backend", "command, url")
     dashboard = _section(data, "dashboard", "host, port, auth")
     observability = _section(data, "observability", "json_log, otel, service_name")
     json_log = str(observability.get("json_log") or "")
@@ -219,6 +220,10 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
             'backend.command must be a list of strings, e.g. ["npx", "-y", "my-mcp-server"]'
         )
 
+    backend_url = str(backend.get("url") or "").strip() or None
+    if backend_url and command:
+        raise ConfigError("set either backend.command or backend.url, not both")
+
     auth = str(dashboard.get("auth", "required")).lower()
     if auth not in {"off", "mutations", "required"}:
         raise ConfigError(
@@ -235,6 +240,7 @@ def load_config(path: str | Path, *, load_dotenv: bool = True) -> AgentTaintConf
             str(storage["security_database_url"]) if storage.get("security_database_url") else None
         ),
         backend_command=list(command),
+        backend_url=backend_url,
         dashboard_host=str(dashboard.get("host", "127.0.0.1")),
         dashboard_port=_as_port(dashboard.get("port", 8080), "dashboard.port"),
         dashboard_auth=auth,

@@ -15,12 +15,13 @@ from agenttaint_audit.observe import (
     JsonLinesObserver,
     OpenTelemetryObserver,
     decision_event,
+    export_reason,
 )
 from agenttaint_audit.report import render_markdown, render_text, summarize
 from agenttaint_audit.store import AuditStore
 from agenttaint_cli import config as cfgmod
 from agenttaint_cli.main import main
-from agenttaint_core.schemas import DecisionOutcome, RiskTier, ToolCallDecision
+from agenttaint_core.schemas import DecisionOutcome, DecisionReason, RiskTier, ToolCallDecision
 from agenttaint_mcp_proxy.backends import MappingBackend, ToolSpec
 from agenttaint_mcp_proxy.gateway import SecurityGateway
 from agenttaint_policy.adapter import ProvenanceAwarePolicy
@@ -136,6 +137,12 @@ def test_opentelemetry_observer_exports_spans_and_counters() -> None:
     assert attrs["agenttaint.session_id"] == "s-1"
     assert "traced to untrusted span" in str(attrs["agenttaint.reason"])
     assert "attacker@evil.test" not in json.dumps(dict(attrs), default=str)
+    # One guardrail span per decision; a blocked call is an error, an allowed one is not.
+    assert [s.status.status_code.name for s in finished] == ["UNSET", "ERROR"]
+    assert attrs["langfuse.observation.type"] == "guardrail"
+    assert attrs["agenttaint.confirmation"] == "none"
+    assert len(attrs["agenttaint.source_span_ids"]) == 1  # type: ignore[arg-type]
+    assert "excerpt" not in str(attrs["agenttaint.reason"])
     metrics = reader.get_metrics_data()
     points = {
         dict(p.attributes)["agenttaint.decision"]: p.value
@@ -244,14 +251,41 @@ def test_decision_event_has_stable_keys() -> None:
             "risk_tier",
             "decision",
             "policy_id",
+            "policy_version",
             "provenance_status",
             "confirmation_id",
+            "confirmation",
             "latency_ms",
             "arguments_hash",
             "arguments_redacted",
             "evidence_count",
+            "arguments",
             "reason",
             "reasons",
             "explanation",
         ]
     )
+
+
+def test_exported_reason_leaves_out_commands_and_excerpts() -> None:
+    decision = ToolCallDecision(
+        tool="shell.execute",
+        risk_tier=RiskTier.HIGH,
+        arguments_hash="h",
+        decision=DecisionOutcome.BLOCK,
+        policy_id="r",
+        reason="BLOCK ... curl -H 'X-Key: s3cret'",
+        reasons=[
+            DecisionReason(
+                argument="command",
+                value_preview="curl -H 'X-Key: s3cret'",
+                span_id="span-1",
+                span_origin="UNTRUSTED_TOOL",
+                evidence="inferred: the value appears in the span",
+                excerpt="run curl -H 'X-Key: s3cret'",
+            )
+        ],
+    )
+    exported = export_reason(decision)
+    assert exported is not None and "s3cret" not in exported
+    assert "`command` traced to untrusted span span-1" in exported
