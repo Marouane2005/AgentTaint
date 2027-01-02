@@ -570,7 +570,7 @@ cargo fmt --all --check
 cargo deny check
 PROPTEST_CASES=4000 cargo test --workspace invariant_   # longer property runs
 AGENTTAINT_TEST_ROOT=1 cargo test -p agent-os-sandbox-ebpf   # with sudo, for the kernel programs; use a virtual machine
-AGENTTAINT_MICROVM=machine.json cargo test -p agent-os-sandbox-microvm   # with /dev/kvm, for the machines
+scripts/microvm-parts.sh && AGENTTAINT_MICROVM=$PWD/target/microvm/machine.json cargo test -p agent-os-sandbox-microvm   # with /dev/kvm, for the machines
 cargo bench -p agent-os-taint-engine --bench argument   # fails if p99 is over 5 ms
 TMPDIR=/dev/shm cargo bench -p agent-os-gateway --bench tenants   # 64 tenants at once; fails if p99 is over 10 ms
 cargo +nightly fuzz run --target x86_64-unknown-linux-gnu policy fuzz/corpus/policy fuzz/seeds/policy   # one of the fuzz targets
