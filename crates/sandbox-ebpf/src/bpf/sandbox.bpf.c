@@ -92,7 +92,7 @@ struct bpf_sock_addr {
 	u32 user_port;
 };
 
-enum { ARRAY = 2, LPM_TRIE = 11, RINGBUF = 27, TASK_STORAGE = 29 };
+enum { ARRAY = 2, PERCPU_ARRAY = 6, LPM_TRIE = 11, RINGBUF = 27, TASK_STORAGE = 29 };
 
 static void *(*lookup)(void *map, const void *key) = (void *)1;
 static u64 (*current_pid_tgid)(void) = (void *)14;
@@ -135,12 +135,16 @@ static long (*repeat)(u32 times, void *body, void *context, u64 flags) = (void *
 // System calls on x86-64.
 enum {
 	OPEN = 2,
+	STAT = 4,
+	LSTAT = 6,
 	SOCKET = 41,
 	CONNECT = 42,
 	EXECVE = 59,
 	CREAT = 85,
 	OPENAT = 257,
+	NEWFSTATAT = 262,
 	EXECVEAT = 322,
+	STATX = 332,
 	CLONE3 = 435,
 	OPENAT2 = 437,
 };
@@ -237,8 +241,13 @@ struct scratch {
 	struct dentry *entry, *root;
 	struct vfsmount *mnt, *root_mnt;
 	u32 at, is_whole;
-	char walk[PATH_MAX + NAME_MAX + 1];
 };
+
+// Kernel 7 allocates task storage with kmalloc_nolock, which cannot hold more
+// than 8 KiB. The path walk needs a second PATH_MAX buffer, and keeping both
+// in the task made every allocation fail. A failed allocation refuses the open,
+// so a granted file such as /etc/passwd came back as permission denied.
+_Static_assert(sizeof(struct scratch) <= 6144, "task storage must fit in 8 KiB");
 
 struct {
 	int (*type)[TASK_STORAGE];
@@ -246,6 +255,22 @@ struct {
 	int *key;
 	struct scratch *value;
 } SCRATCH SEC(".maps");
+
+// One walk buffer per processor. The programs that use it cannot sleep, so
+// another thread cannot take the buffer before the walk has copied the path.
+struct {
+	int (*type)[PERCPU_ARRAY];
+	int (*max_entries)[1];
+	u32 *key;
+	char (*value)[PATH_MAX + NAME_MAX + 1];
+} WALK SEC(".maps");
+
+static inline char *walk_buffer(void)
+{
+	u32 zero = 0;
+
+	return lookup(&WALK, &zero);
+}
 
 struct denial {
 	u32 pid;
@@ -272,6 +297,23 @@ struct {
 	u32 *key;
 	u64 *value;
 } LOST SEC(".maps");
+
+// The last file a confined thread opened, and whether that open was refused.
+// The ring buffer is not the only place this is kept: the setup check reads it
+// when a granted file fails and the ring has nothing.
+struct {
+	int (*type)[ARRAY];
+	int (*max_entries)[1];
+	u32 *key;
+	char (*value)[PREFIX];
+} LAST_PATH SEC(".maps");
+
+struct {
+	int (*type)[ARRAY];
+	int (*max_entries)[1];
+	u32 *key;
+	u64 *value;
+} LAST_META SEC(".maps");
 
 // --------------------------------------------------------- rules of a policy
 
@@ -342,8 +384,12 @@ static __attribute__((noinline)) int by_path(struct scratch *s, long length, u32
 	read_kernel(q->text, QUESTION, s->path);
 	// One slash ends a folder, and two end a path that is meant exactly.
 	if (end <= QUESTION - 2) {
-		q->text[end] = '/';
-		q->text[end + 1] = '/';
+		// Write both slashes through one pointer. Indexing the second slash
+		// from `length` lets the compiler drop the bound the check just made.
+		char *slash = &q->text[end];
+
+		slash[0] = '/';
+		slash[1] = '/';
 		size = end + 2;
 	}
 	for (int try = 0; try < TRIES; try++) {
@@ -389,6 +435,26 @@ static inline int is_gone(struct dentry *entry)
 	return !entry->d_hash.pprev && entry->d_parent != entry;
 }
 
+static inline long entry_path(struct scratch *s, struct path *directory, struct dentry *entry,
+			      struct fs_struct *fs);
+
+// `d_path` writes the name. A kernel whose helper prototype does not say that
+// can leave the verifier treating the old bytes as still present, and the
+// grant check then compares a name the helper never wrote. Reading the buffer
+// back through a helper makes those bytes the ones that are compared.
+static inline long path_name(struct scratch *s, struct path *path)
+{
+	long length = d_path(path, s->path, PATH_MAX);
+
+	char *walk = walk_buffer();
+
+	if (length <= 0 || !walk)
+		return length;
+	if (read_kernel_string(walk, PATH_MAX, s->path) <= 0)
+		return length;
+	return read_kernel_string(s->path, PATH_MAX, walk);
+}
+
 // 0 if this thread may use `path`, for writing if `needed` is 2, and no rule in
 // `classes` refuses it.
 static inline int judge(struct path *path, int needed, u32 classes)
@@ -404,12 +470,24 @@ static inline int judge(struct path *path, int needed, u32 classes)
 	// Another thread can remove it at any time, and the rules must not take one
 	// name for another then.
 	int gone = is_gone(path->dentry);
-	long length = d_path(path, s->path, PATH_MAX);
+	// `d_path` is the name the grants were written for, and the only source of
+	// the " (deleted)" suffix the rules strip below. Walking the mount tree is
+	// the fallback when that name is missing or matches no grant: inside the
+	// process root the helper can fail, and a walk that stops at a mount can
+	// drop the mount's own name.
+	long length = path_name(s, path);
 	if (RULED && is_gone(path->dentry) != gone) {
 		gone = !gone;
-		length = d_path(path, s->path, PATH_MAX);
+		length = path_name(s, path);
 		if (is_gone(path->dentry) != gone)
 			length = 0;
+	}
+	if ((!RULED || !gone) &&
+	    (length <= 0 || (s->path[0] == '/' && granted(s, length) < needed))) {
+		long walked = entry_path(s, path, path->dentry, task->fs);
+
+		if (walked > 0)
+			length = walked;
 	}
 	if (length <= 0)
 		s->path[0] = 0;
@@ -438,8 +516,12 @@ static long step_up(u64 step, struct walk *walk)
 	struct scratch *s = walk->s;
 	struct dentry *entry = s->entry, *top = 0, *parent = 0;
 	struct vfsmount *mnt = s->mnt;
+	char *path = walk_buffer();
 	u32 name_length = 0;
 	const char *name = 0;
+
+	if (!path)
+		return 1;
 
 	(void)step;
 	if (entry == s->root && mnt == s->root_mnt)
@@ -472,8 +554,8 @@ static long step_up(u64 step, struct walk *walk)
 	__asm__ volatile("" : "+r"(at), "+r"(length));
 	if (at >= PATH_MAX || length > NAME_MAX)
 		return 1;
-	s->walk[at] = '/';
-	if (read_kernel(&s->walk[at + 1], length, name))
+	path[at] = '/';
+	if (read_kernel(&path[at + 1], length, name))
 		return 1;
 	s->at = at;
 	s->entry = parent;
@@ -490,19 +572,22 @@ static inline long entry_path(struct scratch *s, struct path *directory, struct 
 			      struct fs_struct *fs)
 {
 	struct walk walk = { s };
+	char *path = walk_buffer();
 
+	if (!path)
+		return 0;
 	s->entry = entry;
 	s->mnt = directory->mnt;
 	FETCH(s->root, fs->root.dentry);
 	FETCH(s->root_mnt, fs->root.mnt);
 	s->is_whole = 0;
 	s->at = PATH_MAX - 1;
-	s->walk[PATH_MAX - 1] = 0;
+	path[PATH_MAX - 1] = 0;
 	repeat(DEPTH, step_up, &walk, 0);
 	u32 at = s->at;
 	if (!s->is_whole || at >= PATH_MAX)
 		return 0;
-	return read_kernel_string(s->path, PATH_MAX, &s->walk[at]);
+	return read_kernel_string(s->path, PATH_MAX, &path[at]);
 }
 
 // The same as `judge`, for the rules only, and for an entry of a directory.
@@ -531,6 +616,60 @@ static inline int is_directory(struct dentry *entry)
 	return (mode & S_IFMT) == S_IFDIR;
 }
 
+// sys_exit is what normally records a refusal. On some kernels that tracepoint
+// does not run for a confined thread, and the path that was refused is then
+// lost. Recording it here keeps the setup check able to name the file.
+static inline void report_open(void)
+{
+	struct task_struct *task = current_task();
+	struct scratch *s = task_storage(&SCRATCH, task, 0, STORAGE_CREATE);
+	struct denial *d;
+
+	if (!s)
+		return;
+	d = reserve(&DENIALS, sizeof(*d), 0);
+	if (!d) {
+		u32 zero = 0;
+		u64 *lost = lookup(&LOST, &zero);
+
+		if (lost)
+			__sync_fetch_and_add(lost, 1);
+		return;
+	}
+	__builtin_memset(d, 0, sizeof(*d));
+	d->pid = current_pid_tgid() >> 32;
+	d->call = OPENAT;
+	d->error = EACCES;
+	d->rule = s->rule;
+	d->slot = s->slot;
+	current_comm(d->comm, sizeof(d->comm));
+	read_kernel_string(d->path, sizeof(d->path), s->path);
+	submit(d, 0);
+}
+
+static inline void remember_open(int refused)
+{
+	struct task_struct *task = current_task();
+	struct scratch *s;
+	char *path;
+	u64 *meta;
+	u32 zero = 0;
+
+	if (!confined(task))
+		return;
+	s = task_storage(&SCRATCH, task, 0, STORAGE_CREATE);
+	path = lookup(&LAST_PATH, &zero);
+	meta = lookup(&LAST_META, &zero);
+	if (!s || !path || !meta)
+		return;
+	read_kernel_string(path, PREFIX, s->path);
+	*meta += 1;
+	if (refused)
+		*meta |= 1ULL << 32;
+	else
+		*meta &= ~(1ULL << 32);
+}
+
 SEC("lsm/file_open")
 int file_open(u64 *ctx)
 {
@@ -538,8 +677,12 @@ int file_open(u64 *ctx)
 
 	int writes = file->f_mode & FMODE_WRITE || file->f_flags & O_TRUNC;
 	int reads = file->f_mode & FMODE_READ || !writes;
+	int refused = judge(&file->f_path, writes ? 2 : 1, (writes ? WRITE : 0) | (reads ? READ : 0));
 
-	return judge(&file->f_path, writes ? 2 : 1, (writes ? WRITE : 0) | (reads ? READ : 0));
+	remember_open(refused);
+	if (refused)
+		report_open();
+	return refused;
 }
 
 // A file that is not granted must not be moved to where it would be, nor be
@@ -808,9 +951,12 @@ int sys_exit(u64 *ctx)
 
 	u32 call = regs->orig_ax;
 	const char *path = 0;
-	if (call == OPEN || call == CREAT || call == EXECVE)
+	// A missing file is often found by a stat before any open. uutils cat does
+	// that, and reports the failed stat without opening the path.
+	if (call == OPEN || call == CREAT || call == EXECVE || call == STAT || call == LSTAT)
 		path = (void *)regs->di;
-	else if (call == OPENAT || call == OPENAT2 || call == EXECVEAT)
+	else if (call == OPENAT || call == OPENAT2 || call == EXECVEAT || call == NEWFSTATAT ||
+		 call == STATX)
 		path = (void *)regs->si;
 
 	int refused = s->refused;

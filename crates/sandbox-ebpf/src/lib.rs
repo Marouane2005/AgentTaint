@@ -206,7 +206,7 @@ impl EbpfSandbox {
 
     /// Tries what must fail. That the programs could be attached does not prove
     /// that the kernel asks them.
-    fn prove(&self, enforced: &Enforced) -> Result<(), SandboxError> {
+    fn prove(&self, enforced: &mut Enforced) -> Result<(), SandboxError> {
         let group = enforced.cgroup.path();
         let tries = [self.helper.as_os_str(), STAGE_ARGUMENT.as_ref(), "try".as_ref()];
         let output = self
@@ -218,10 +218,35 @@ impl EbpfSandbox {
             return Ok(());
         }
         let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(SandboxError::Unenforceable(format!("the kernel programs have no effect: {reason}")))
+        let refused: Vec<_> = enforced
+            .programs
+            .denials()
+            .into_iter()
+            .map(|raw| if raw.path.is_empty() { format!("call {}", raw.call) } else { raw.path })
+            .collect();
+        let lost = enforced.programs.lost();
+        let refused = if !refused.is_empty() {
+            format!("; the kernel refused {}", refused.join(", "))
+        } else if lost == 0 {
+            "; the kernel recorded no refusal".into()
+        } else {
+            format!("; {lost} refusals were lost")
+        };
+        let last = match enforced.programs.last_open() {
+            Some((path, opens, true)) => {
+                format!("; the last open was {path}, refused, after {opens} opens")
+            }
+            Some((path, opens, false)) => {
+                format!("; the last open was {path}, allowed, after {opens} opens")
+            }
+            None => "; the last open was not recorded".into(),
+        };
+        Err(SandboxError::Unenforceable(format!(
+            "the kernel programs have no effect: {reason}{refused}{last}"
+        )))
     }
 
-    fn check(&self, enforced: &Enforced) -> Result<(), SandboxError> {
+    fn check(&self, enforced: &mut Enforced) -> Result<(), SandboxError> {
         let spec = enforced.spec.path().as_os_str();
         let check = [self.process_sandbox.as_os_str(), "check".as_ref(), "--spec".as_ref(), spec];
         let output = self
@@ -233,7 +258,22 @@ impl EbpfSandbox {
             return Ok(());
         }
         let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(SandboxError::Unenforceable(format!("the process sandbox refused: {reason}")))
+        let refused: Vec<_> = enforced
+            .programs
+            .denials()
+            .into_iter()
+            .map(|raw| if raw.path.is_empty() { format!("call {}", raw.call) } else { raw.path })
+            .collect();
+        let refused = if refused.is_empty() {
+            String::new()
+        } else {
+            format!("; the kernel refused {}", refused.join(", "))
+        };
+        let lost = enforced.programs.lost();
+        let lost = if lost == 0 { String::new() } else { format!("; {lost} refusals were lost") };
+        Err(SandboxError::Unenforceable(format!(
+            "the process sandbox refused: {reason}{refused}{lost}"
+        )))
     }
 
     /// Runs the program and returns the exit code of the process sandbox.
@@ -312,8 +352,8 @@ impl SandboxBackend for EbpfSandbox {
         }
         let spec = sandbox.spec.clone();
         let mut enforced = self.enforce(id, &spec)?;
-        self.prove(&enforced)?;
-        self.check(&enforced)?;
+        self.prove(&mut enforced)?;
+        self.check(&mut enforced)?;
         // What the attempts above were refused is not the program's doing.
         enforced.programs.denials();
         // Last, because the rules may refuse what these attempts need.
@@ -415,6 +455,10 @@ fn call_name(call: i64) -> String {
         (libc::SYS_open, "open"),
         (libc::SYS_openat, "openat"),
         (libc::SYS_openat2, "openat2"),
+        (libc::SYS_stat, "stat"),
+        (libc::SYS_lstat, "lstat"),
+        (libc::SYS_newfstatat, "newfstatat"),
+        (libc::SYS_statx, "statx"),
         (libc::SYS_perf_event_open, "perf_event_open"),
         (libc::SYS_process_vm_readv, "process_vm_readv"),
         (libc::SYS_ptrace, "ptrace"),

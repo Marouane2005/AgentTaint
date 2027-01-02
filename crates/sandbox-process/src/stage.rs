@@ -243,7 +243,11 @@ fn confine(job: &Job) -> Step<()> {
     listener.map_or(Ok(()), |l| step("relay to the proxy", relay_inside(l)))?;
     // The program itself is not looked for here: that it is missing says
     // nothing about the host.
-    step("enter the working directory", fs::read_dir(&spec.working_dir)).map(drop)
+    step(
+        &format!("enter the working directory {}", spec.working_dir.display()),
+        fs::read_dir(&spec.working_dir),
+    )
+    .map(drop)
 }
 
 fn limit_resources(spec: &SandboxSpec) -> Step<()> {

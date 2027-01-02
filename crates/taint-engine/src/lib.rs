@@ -210,6 +210,14 @@ fn influence(
     views: &[View],
 ) -> Option<(EvidenceKind, u8)> {
     let mut best: Option<(EvidenceKind, u8)> = None;
+    // Lexical support is 90, or 80 when either side was decoded. Nothing
+    // stronger than that is possible unless this role can match structurally.
+    let ceiling = match (&leaf.form, role) {
+        (Form::Url(_) | Form::Email { .. }, SpanRole::RegistrableDomain | SpanRole::Subdomain)
+        | (Form::Email { .. }, SpanRole::Recipient)
+        | (Form::Path(_), SpanRole::PathRoot) => 95,
+        _ => 90,
+    };
     for view in views {
         for reading in readings {
             let found = match matches(leaf, role, reading, view) {
@@ -219,6 +227,9 @@ fn influence(
                 None => continue,
             };
             best = best.filter(|b| b.1 >= found.1).or(Some(found));
+            if best.is_some_and(|b| b.1 >= ceiling) {
+                return best;
+            }
         }
     }
     best
