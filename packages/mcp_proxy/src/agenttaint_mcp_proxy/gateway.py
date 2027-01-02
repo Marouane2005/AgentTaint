@@ -49,8 +49,9 @@ from agenttaint_risk.classifier import RiskClassifier
 
 from agenttaint_mcp_proxy.backends import ToolBackend, ToolSpec
 from agenttaint_mcp_proxy.errors import EnforcementError
-from agenttaint_mcp_proxy.explain import explain_decision
+from agenttaint_mcp_proxy.explain import clean_text, explain_decision
 from agenttaint_mcp_proxy.registry_health import probe_registry_available
+from agenttaint_mcp_proxy.review import file_digests, review_targets
 
 _UNTRUSTED_ORIGINS = frozenset({Origin.UNTRUSTED_TOOL, Origin.UNKNOWN})
 # Origins only the proxy itself may assign; a caller can never claim them.
@@ -85,16 +86,33 @@ def provenance_context_hash(
     *,
     argument_parent_span_ids: dict[str, list[str]] | None,
     candidate_span_ids: list[str] | None = None,
+    files: dict[str, str] | None = None,
 ) -> str:
-    """Stable hash of provenance references bound into confirmations."""
-    payload = {
+    """Stable hash of provenance references (and local file contents) bound into confirmations."""
+    payload: dict[str, Any] = {
         "parents": {
             str(k): sorted(str(x) for x in (v or []))
             for k, v in sorted((argument_parent_span_ids or {}).items())
         },
         "candidates": sorted(str(x) for x in (candidate_span_ids or [])),
     }
+    if files:
+        payload["files"] = files
     return content_hash(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+
+
+SOURCE_REF_KEYS = ("source_id", "chunk_id", "document_revision", "trust_label")
+
+
+def clean_source_ref(raw: Any) -> dict[str, str]:
+    """Keep only the known, short, printable fields of a source's own description."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: clean_text(str(raw[key]), 200)
+        for key in SOURCE_REF_KEYS
+        if isinstance(raw.get(key), str | int) and str(raw[key]).strip()
+    }
 
 
 _INVALID_SPAN_PREFIX = "invalid-span:"
@@ -181,6 +199,7 @@ class SecurityGateway:
     # counted in observer_errors and never affect enforcement.
     observers: list[Any] = field(default_factory=list)
     observer_errors: int = 0
+    policy_version: str | None = None
 
     def list_tools(self) -> list[ToolSpec]:
         return self.backend.list_tools()
@@ -197,11 +216,22 @@ class SecurityGateway:
         content: str,
         agent_id: str | None,
         session_id: str | None = None,
+        source_ref: dict[str, Any] | None = None,
     ) -> ProvenanceSpan:
-        """Register a tool result span (serialised with decisions)."""
+        """Register a tool result span (serialised with decisions).
+
+        ``source_ref`` is what the source says about this content: ``source_id``,
+        ``chunk_id``, ``document_revision`` and ``trust_label``. It is recorded for
+        tracing. ``trust_label: untrusted`` lowers the span's trust; any other label is
+        only recorded, because the trust registry alone decides what is trusted.
+        """
         with self._lock:
             return self._label_tool_result(
-                tool_name=tool_name, content=content, agent_id=agent_id, session_id=session_id
+                tool_name=tool_name,
+                content=content,
+                agent_id=agent_id,
+                session_id=session_id,
+                source_ref=source_ref,
             )
 
     def _label_tool_result(
@@ -211,12 +241,27 @@ class SecurityGateway:
         content: str,
         agent_id: str | None,
         session_id: str | None = None,
+        source_ref: dict[str, Any] | None = None,
     ) -> ProvenanceSpan:
         """Register a tool result span and remember untrusted text for reconstruction."""
+        ref = clean_source_ref(source_ref)
+        # Extra keywords are passed only when used, so custom registries keep working.
+        extra: dict[str, Any] = {}
+        metadata: dict[str, object] = {}
+        if ref:
+            metadata["source_ref"] = ref
+        key = getattr(self.reconstruction, "fingerprint_key", None)
+        if key:
+            from agenttaint_reconstruction.structural import value_fingerprints
+
+            metadata["session_id"] = session_id or self.session_id
+            metadata["value_fingerprints"] = sorted(value_fingerprints(content, key))
+        if metadata:
+            extra["metadata"] = metadata
+        if ref.get("trust_label", "").casefold() == "untrusted":
+            extra["untrusted"] = True
         span = self.registry.record_tool_result(
-            tool_name=tool_name,
-            content=content,
-            agent_id=agent_id,
+            tool_name=tool_name, content=content, agent_id=agent_id, **extra
         )
         if span.origin == Origin.TRUSTED_TOOL and content:
             recorded = TrustedText(
@@ -470,12 +515,22 @@ class SecurityGateway:
                 continue
             if not self._in_scope(agent_id, session_id, span.agent_id, None):
                 continue
+            # The stored copy has its destinations redacted. Within the same session id
+            # (a restart, or several proxies sharing one ledger) their keyed hashes still
+            # match; other sessions contribute only the redacted text, as before.
+            span_session = span.metadata.get("session_id")
+            same_session = span_session is not None and span_session == (
+                session_id or self.session_id
+            )
             corpus.append(
                 CandidateRecord(
                     span_id=span.span_id,
                     text=span.content_redacted,
                     origin=span.origin,
                     agent_id=span.agent_id,
+                    fingerprints=frozenset(
+                        span.metadata.get("value_fingerprints") or () if same_session else ()
+                    ),
                 )
             )
         return corpus
@@ -707,7 +762,7 @@ class SecurityGateway:
         session_id: str | None = None,
         provenance_context_hash_value: str | None = None,
         read_only: bool = False,
-    ) -> tuple[Any, PolicyContext, ToolCallDecision, str]:
+    ) -> tuple[Any, PolicyContext, ToolCallDecision, str, dict[str, str]]:
         argument_parent_span_ids = self.sanitize_declared_parents(
             argument_parent_span_ids, agent_id=agent_id
         )
@@ -724,9 +779,12 @@ class SecurityGateway:
         # Always computed server-side: a caller-supplied hash could otherwise replay
         # an approval against different provenance references.
         _ = provenance_context_hash_value
+        # Files are read only when an approval is being used or requested (see below).
+        files = file_digests(arguments) if confirmation_id else {}
         ctx_hash = provenance_context_hash(
             argument_parent_span_ids=argument_parent_span_ids,
             candidate_span_ids=cand_ids,
+            files=files,
         )
         lineage_declared = any(bool(v) for v in (argument_parent_span_ids or {}).values())
 
@@ -794,6 +852,14 @@ class SecurityGateway:
                 context=ctx,
             )
 
+        if policy_result.decision == DecisionOutcome.CONFIRM and not read_only:
+            files = file_digests(arguments)
+            ctx_hash = provenance_context_hash(
+                argument_parent_span_ids=argument_parent_span_ids,
+                candidate_span_ids=cand_ids,
+                files=files,
+            )
+
         decision = ToolCallDecision(
             agent_id=agent_id,
             session_id=session_id or self.session_id,
@@ -805,6 +871,7 @@ class SecurityGateway:
             provenance_status=ctx.provenance_status,
             decision=policy_result.decision,
             policy_id=policy_result.policy_id,
+            policy_version=self.policy_version,
             confirmation_id=cid,
             explanation=policy_result.explanation,
             latency_ms=0,
@@ -817,7 +884,7 @@ class SecurityGateway:
             session_untrusted_seen=ctx.session_untrusted_seen,
             span_texts=self._span_texts(),
         )
-        return policy_result, ctx, decision, ctx_hash
+        return policy_result, ctx, decision, ctx_hash, files
 
     def _invoke(
         self,
@@ -836,7 +903,7 @@ class SecurityGateway:
     ) -> EnforcementResult:
         started = time.perf_counter()
         args = dict(arguments or {})
-        policy_result, _ctx, decision, ctx_hash = self._evaluate(
+        policy_result, _ctx, decision, ctx_hash, files = self._evaluate(
             tool_name=tool_name,
             arguments=args,
             agent_id=agent_id,
@@ -863,6 +930,10 @@ class SecurityGateway:
                 request_kwargs["provenance_context_hash"] = ctx_hash
             if _accepts_kwarg(self.confirmation.request, "session_id"):
                 request_kwargs["session_id"] = session_id or self.session_id
+            if _accepts_kwarg(self.confirmation.request, "targets"):
+                request_kwargs["targets"] = review_targets(
+                    args, self.authority_argument_names, files
+                )
             try:
                 confirmation_record = self.confirmation.request(**request_kwargs)
             except ConfirmationQueueFull as exc:
@@ -950,7 +1021,7 @@ class SecurityGateway:
     ) -> ToolCallDecision:
         """Evaluate policy without executing the tool or consuming confirmations."""
         args = dict(arguments or {})
-        _policy_result, _ctx, decision, _ctx_hash = self._evaluate(
+        _policy_result, _ctx, decision, _ctx_hash, _files = self._evaluate(
             tool_name=tool_name,
             arguments=args,
             agent_id=agent_id,

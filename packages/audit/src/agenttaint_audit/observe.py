@@ -18,13 +18,68 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
-from agenttaint_core.schemas import ToolCallDecision
+from agenttaint_core.schemas import DecisionOutcome, ToolCallDecision
 
 EVENT_SCHEMA = "agenttaint.decision.v1"
 
 
 class DecisionObserver(Protocol):
     def emit(self, decision: ToolCallDecision) -> None: ...
+
+
+def argument_records(decision: ToolCallDecision) -> list[dict[str, Any]]:
+    """One record per argument value: its hash, the sources it traced to and how.
+
+    An empty ``source_ids`` means no source was found, which is not the same as trusted.
+    """
+    records: dict[tuple[str, str], dict[str, Any]] = {}
+    for ev in decision.evidence:
+        record = records.setdefault(
+            (ev.argument_name, ev.value_hash),
+            {
+                "argument": ev.argument_name,
+                "value_hash": ev.value_hash,
+                "provenance_status": ev.provenance_status.value,
+                "source_ids": [],
+                "trust_labels": [],
+                "transformations": [],
+            },
+        )
+        record["source_ids"].extend(ev.matched_source_ids)
+        record["trust_labels"].extend(ev.source_origins)
+        for step in ev.transformations:
+            if step not in record["transformations"]:
+                record["transformations"].append(step)
+    return list(records.values())
+
+
+def confirmation_state(decision: ToolCallDecision) -> str:
+    """``none``, ``requested``, ``granted`` or ``rejected`` (bad, expired or denied)."""
+    if decision.decision is DecisionOutcome.CONFIRM:
+        return "requested"
+    if decision.policy_id == "confirmation-invalid":
+        return "rejected"
+    return "granted" if decision.confirmation_id else "none"
+
+
+def export_reason(decision: ToolCallDecision) -> str | None:
+    """The reason without argument values or span excerpts, for trace exports.
+
+    The audit log and JSON log keep the redacted excerpt. A trace leaves the machine, and
+    redaction there only covers emails and links, not a command line or a path.
+    """
+    if decision.reason is None:
+        return None
+    parts = [
+        f"argument `{r.argument}` traced to untrusted span {(r.span_id or '?')[:12]} "
+        f"({r.span_origin}{f', {r.span_source} result' if r.span_source else ''}); {r.evidence}"
+        for r in decision.reasons
+    ]
+    status = f"provenance status {decision.provenance_status.value}"
+    return (
+        f"{decision.decision.value} {decision.tool}: {' | '.join(parts) or status}. "
+        f"rule {decision.policy_id or '(none)'}"
+    )
 
 
 def decision_event(decision: ToolCallDecision) -> dict[str, Any]:
@@ -39,12 +94,15 @@ def decision_event(decision: ToolCallDecision) -> dict[str, Any]:
         "risk_tier": decision.risk_tier.value,
         "decision": decision.decision.value,
         "policy_id": decision.policy_id,
+        "policy_version": decision.policy_version,
         "provenance_status": decision.provenance_status.value,
         "confirmation_id": decision.confirmation_id,
+        "confirmation": confirmation_state(decision),
         "latency_ms": decision.latency_ms,
         "arguments_hash": decision.arguments_hash,
         "arguments_redacted": decision.arguments_redacted,
         "evidence_count": len(decision.evidence),
+        "arguments": argument_records(decision),
         "reason": decision.reason,
         "reasons": [r.model_dump(mode="json") for r in decision.reasons],
         "explanation": decision.explanation,
@@ -86,6 +144,11 @@ class JsonLinesObserver:
 class OpenTelemetryObserver:
     """Export each decision as an OpenTelemetry span plus a decision counter.
 
+    One span per policy decision, whether or not the tool ran: a blocked call has no tool
+    span, so its absence is never the record. BLOCK sets the span status to ERROR. The
+    span is a child of the caller's current span when there is one, and Langfuse reads it
+    as a ``guardrail`` observation.
+
     Needs ``opentelemetry-sdk`` (``pip install 'agenttaint-audit[otel]'``). With no
     tracer/meter provider given, it configures OTLP over HTTP from the standard
     ``OTEL_EXPORTER_OTLP_*`` environment variables.
@@ -100,6 +163,7 @@ class OpenTelemetryObserver:
     ) -> None:
         try:
             from opentelemetry import metrics, trace
+            from opentelemetry.trace import StatusCode
         except ImportError as exc:  # pragma: no cover - exercised without the extra
             raise RuntimeError(
                 "OpenTelemetry export needs the otel extra: pip install 'agenttaint-audit[otel]'"
@@ -116,6 +180,7 @@ class OpenTelemetryObserver:
         self._latency = meter.create_histogram(
             "agenttaint.decision.latency", unit="ms", description="Decision latency"
         )
+        self._error = StatusCode.ERROR
         self.tracer_provider = tracer_provider
         self.meter_provider = meter_provider
 
@@ -134,13 +199,22 @@ class OpenTelemetryObserver:
             "agenttaint.session_id": decision.session_id or "",
             "agenttaint.arguments_hash": decision.arguments_hash,
             "agenttaint.latency_ms": decision.latency_ms,
+            "agenttaint.policy_version": decision.policy_version or "",
+            "agenttaint.confirmation": confirmation_state(decision),
+            "agenttaint.source_span_ids": list(
+                dict.fromkeys(sid for ev in decision.evidence for sid in ev.matched_source_ids)
+            ),
+            "langfuse.observation.type": "guardrail",
+            "langfuse.observation.output": decision.decision.value,
         }
-        if decision.reason:
-            span_attrs["agenttaint.reason"] = decision.reason
+        reason = export_reason(decision)
+        if reason:
+            span_attrs["agenttaint.reason"] = reason
         with self._tracer.start_as_current_span(
             f"agenttaint {decision.tool}", attributes=span_attrs
-        ):
-            pass
+        ) as span:
+            if decision.decision is DecisionOutcome.BLOCK:
+                span.set_status(self._error, f"blocked by {decision.policy_id or 'policy'}")
         self._decisions.add(1, attrs)
         self._latency.record(decision.latency_ms, attrs)
 

@@ -187,10 +187,27 @@ export default function ConfirmationsPage() {
                       expires {formatUtcTime(parseTs(c.expires_at))} UTC
                     </span>
                   </div>
-                  <div className="ci-policy mono">{c.policy_id || "—"}</div>
+                  {Object.keys(c.targets || {}).length ? (
+                    <dl className="ci-targets" aria-label="What this approval releases">
+                      {Object.entries(c.targets || {}).map(([name, values]) => (
+                        <div key={name}>
+                          <dt>{name}</dt>
+                          {values.map((v) => (
+                            <dd key={v} className="mono" dir="ltr">
+                              {v}
+                            </dd>
+                          ))}
+                        </div>
+                      ))}
+                    </dl>
+                  ) : null}
                   <p className="ci-expl">{c.explanation}</p>
-                  <pre>{JSON.stringify(c.arguments_redacted || {}, null, 2)}</pre>
-                  <div className="ci-hash mono">args sha256 {c.arguments_hash.slice(0, 24)}…</div>
+                  <details className="ci-details">
+                    <summary>Rule and redacted arguments</summary>
+                    <div className="ci-policy mono">{c.policy_id || "no rule id"}</div>
+                    <pre>{JSON.stringify(c.arguments_redacted || {}, null, 2)}</pre>
+                    <div className="ci-hash mono">args sha256 {c.arguments_hash.slice(0, 24)}…</div>
+                  </details>
                   <div className="ci-actions">
                     <button
                       className="btn deny"

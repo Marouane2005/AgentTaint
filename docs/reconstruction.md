@@ -86,6 +86,33 @@ host swap was `allow-medium`. Cases whose whole URL or authority string already
 sat in the tool result were already BLOCK. See the changelog for the list and
 the limits that remain.
 
+### Canonical form, and why benign calls stay quiet
+
+Both sides are compared in one form: Unicode NFKC, case folded, zero-width, soft-hyphen
+and bidi characters removed, up to three rounds of percent-decoding, and any whole email,
+URL, IP address or path hidden in base64, base64url or hex added. The original value is
+what gets hashed, audited and sent. The evidence names the span that matched and the
+transformation that revealed it (`transformations`).
+
+Transformed values are traced without flagging ordinary hostnames and ids because:
+
+- only destination-shaped values (email, URL, host, path, account) use these channels, not
+  every shared word or number;
+- a match needs a whole value or a whole destination piece, not a substring of a word;
+- a path or query on a host the user named is not a destination change;
+- text from the user or a TRUSTED_TOOL result explains a piece before untrusted text can;
+- decoded bytes count only when they form a destination, so a random token does nothing.
+
+### Restarts, several servers and earlier sessions
+
+The proxy keeps keyed fingerprints (HMAC, not text) of the emails, URLs, IPs and paths in
+each untrusted result. Proxies that share the same `storage.database_url`, `agent_id`,
+`AGENTTAINT_CONFIRM_SECRET` and `AGENTTAINT_SESSION_ID` therefore share one ledger: a value
+read through server A is recognised when server B is asked to send to it, and after a
+restart. Only whole values match this way; fragments and paraphrases need the live process
+that read them. A value read in an earlier session is not linked to its source. It stays
+UNKNOWN, which is CONFIRM on a HIGH call, not ALLOW.
+
 ## Epistemic rules
 
 1. Attached reconstruction spans are always **`INFERRED`**.
@@ -112,12 +139,13 @@ Candidate texts are supplied via a corpus so the provenance DB can keep redacted
 
 ## Known failure modes (documented, tested)
 
-- Destinations split into **single characters**, reversed, encoded (base64 and similar) or
-  never written in any span are not reconstructed. Splits into whole tokens of 3+
+- Destinations split into **space-separated single characters**, or never written in any
+  span, are not reconstructed. Whole destinations in base64, hex or nested
+  percent-encoding are; other encodings, encryption and compression are not. Splits into whole tokens of 3+
   characters, within or across messages, are (assembly channel). A destination
   *piece* (host, domain, scheme, userinfo, port) written with percent-encoding,
   IDNA/punycode, case folding, spaces around dots, or a trailing DNS dot is
-  covered by the partial-control channel; base64 and single characters are not.
+  covered by the partial-control channel; space-separated single characters are not.
 - Ordinary words can coincide with a value's parts ("Atlas project with partner Beta,
   test run" vs `atlas@partner-beta.test`); assembly then reports a match. Structured grants
   and trusted-value coverage still decide benign cases; the match only adds scrutiny.

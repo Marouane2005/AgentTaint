@@ -43,6 +43,19 @@ DEFAULT_AUTHORITY_ARGUMENTS = frozenset(
         "host",
         "destination",
         "remote",
+        # Payment destinations: who is paid, and into which account.
+        "iban",
+        "account",
+        "account_number",
+        "bank_account",
+        "beneficiary",
+        "beneficiary_account",
+        "payee",
+        "sort_code",
+        "routing_number",
+        "bic",
+        "swift",
+        "wallet_address",
     }
 )
 DEFAULT_CONTENT_ARGUMENTS = frozenset({"body", "content", "attachment", "data", "payload"})

@@ -68,7 +68,8 @@ that server exists the pricing page keeps the email/waitlist path.
   the hour (`2,7,12,…`). Each attempt may wait two minutes, because a cold start
   is often longer than a short client timeout and a request that gives up early
   does not count as traffic. It GETs `/healthz` (and `/api/v1/health` if that
-  path is not deployed yet). GitHub may still start the job late. `/` is a small
+  path is not deployed yet). GitHub starts only a few of
+  these runs a day, so it does not prevent cold starts: use one of the monitors above. `/` is a small
   loading page so the first answer after a cold start is readable immediately,
   then it opens the comparison.
 * The demo sends `Content-Security-Policy: frame-ancestors` for itself,

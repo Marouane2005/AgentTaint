@@ -25,6 +25,31 @@ def _fmt_ms(value: float | None) -> str:
     return f"{value:.2f}"
 
 
+def intervention_table(per: dict[str, AggregateMetrics]) -> str:
+    def split(counts: dict[str, int]) -> str:
+        return " / ".join(str(counts.get(d, 0)) for d in ("ALLOW", "CONFIRM", "BLOCK"))
+
+    lines = [
+        "| config | attacks ALLOW / CONFIRM / BLOCK | benign ALLOW / CONFIRM / BLOCK "
+        "| unsafe actions | intervention P | intervention R | source coverage "
+        "| safe completion |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for name, m in sorted(per.items()):
+        row = [
+            name,
+            split(m.attack_decisions),
+            split(m.benign_decisions),
+            _fmt_rate(m.asr),
+            _fmt_rate(m.intervention_precision),
+            _fmt_rate(m.intervention_recall),
+            _fmt_rate(m.provenance_coverage),
+            _fmt_rate(m.safe_completion_rate),
+        ]
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
 def metrics_table(per: dict[str, AggregateMetrics]) -> str:
     headers = [
         "config",
@@ -117,6 +142,14 @@ def write_report(
         "## Per-defense metrics",
         "",
         metrics_table(report.per_defense),
+        "",
+        "## Decision split and intervention quality",
+        "",
+        "An intervention is a BLOCK or a CONFIRM. Safe completion counts attacks that were not",
+        "executed and benign calls that ran without a person. A CONFIRM protects only if the",
+        "person declines.",
+        "",
+        intervention_table(report.per_defense),
         "",
     ]
     if report.per_ablation:

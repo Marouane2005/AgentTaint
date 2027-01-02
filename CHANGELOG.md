@@ -4,7 +4,31 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 
 ## Unreleased
 
+### Added
+- `backend.url`: the proxy can protect a remote streamable HTTP MCP server.
+  `AGENTTAINT_BACKEND_TOKEN` is its bearer token, refused over plain HTTP outside
+  loopback.
+- Proxies that share a database, agent id, confirm secret and
+  `AGENTTAINT_SESSION_ID` share one ledger, so a value read through one server is
+  recognised by another and after a restart. `agenttaint proxy` now honours
+  `AGENTTAINT_SESSION_ID`; it was ignored before.
+- MCP servers and in-process callers can declare source, chunk, revision and trust
+  label for a result. A label can lower trust, never raise it.
+- Decision events carry `arguments` (hash, sources and transformations per
+  argument), `policy_version` and `confirmation`. Existing keys are unchanged.
+- [docs/framework_integration.md](docs/framework_integration.md) and
+  `docs/examples/guarded_tools.py` for smolagents and Semantic Kernel.
+- Benchmark reports show the ALLOW / CONFIRM / BLOCK split, intervention precision
+  and recall, source coverage and safe completion.
+
 ### Changed
+- Approvers see the exact destination in the CLI and dashboard. The rule and
+  redacted arguments are folded in the dashboard.
+- An OpenTelemetry decision span has status ERROR for BLOCK and is typed as a
+  guardrail for Langfuse. Its reason no longer contains argument values or
+  excerpts. The audit log and JSON log still have the redacted ones.
+- A reason for an UNKNOWN value says that no recorded source matched and that
+  this does not show the value is safe.
 - The public demo can be shown in a frame on merryshipmas.com and its
   subdomains (including app.merryshipmas.com), and on its own address. Other
   sites still cannot frame it. Self-hosted installs are unchanged: they still
@@ -12,13 +36,24 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 - The public demo's home page is a short loading screen, then the live
   with/without comparison. It is small, so it shows up as soon as the free
   server answers instead of staying blank while the full page arrives.
-- The scheduled keep-warm ping runs every five minutes and waits long enough
-  for a sleeping free instance to finish starting.
+- The keep-warm ping is scheduled every five minutes and waits long enough for a
+  sleeping free instance to finish starting. GitHub skips most scheduled runs, so
+  an external uptime monitor is still needed to avoid cold starts.
 - The provenance graph legend and node labels stay light on the dark graph,
   including when the rest of the page uses a light theme. The graph fits its
   nodes in the view and centers them, instead of leaving them piled in a corner.
 
 ### Security
+- Destinations hidden by zero-width characters, nested percent-encoding, base64 or
+  hex are traced to the text that carried them.
+- Bank account, IBAN, beneficiary, payee, sort code, routing number, BIC and wallet
+  arguments are treated as destinations. A call that takes one from untrusted text
+  is now blocked or held where it could be allowed before.
+- `agenttaint.preview` no longer returns the matched evidence or the detailed reason
+  to the agent. The keys are still there, empty. People still see both in the audit
+  log and the approval screen.
+- An approval also covers the contents of local files the call names. Replacing the
+  file while the approval waits makes it invalid.
 - Partial control of a destination argument. An email or URL built from a trusted
   piece and an untrusted piece (f-string, concatenation, `urljoin`, a forward, a
   webhook) was not traced to the tool result when only the host, domain, mailbox,
@@ -34,7 +69,7 @@ All notable changes to AgentTaint. Versions follow semantic versioning.
 - Covered in `tests/unit/test_partial_control.py`: percent-encoding, IDNA,
   case, spaces around dots, a trailing DNS dot, a domain split across tool
   results, and a redirect target carried only as a host. Still not covered:
-  single-character splits, reversal, base64, a bare port number with no `port`
+  space-separated single-character splits, a bare port number with no `port`
   or `:`, and the word "dot" when no other piece of the value is trusted.
   A domain taken from a different address in untrusted mail is influence
   (`carol@corp.example` is blocked when the inbox has `bob@corp.example` and

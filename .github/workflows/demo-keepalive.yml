@@ -7,6 +7,8 @@
 # jobs that all start at :00. These minutes sit two minutes off that pile.
 # A free Render service sleeps after about 15 minutes without a request, so a
 # ping that actually runs inside that window is what keeps the demo awake.
+# In practice GitHub starts this job only a few times a day, hours apart, so cold
+# starts still happen. An external uptime monitor on /healthz is the reliable fix.
 name: Demo keepalive
 
 on:

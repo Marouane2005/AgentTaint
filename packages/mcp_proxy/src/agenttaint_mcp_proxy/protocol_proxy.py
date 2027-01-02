@@ -17,14 +17,17 @@ import json
 import os
 import shlex
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import anyio
 import anyio.to_thread
 import mcp.types as types
 from agenttaint_core.config import ConfigurationError, resolve_confirm_secret
-from agenttaint_core.schemas import DecisionOutcome
+from agenttaint_core.schemas import DecisionOutcome, Origin
 from anyio.lowlevel import checkpoint
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -33,6 +36,7 @@ from mcp.server.stdio import stdio_server
 
 from agenttaint_mcp_proxy.backends import ToolSpec
 from agenttaint_mcp_proxy.errors import EnforcementError
+from agenttaint_mcp_proxy.explain import preview_view
 from agenttaint_mcp_proxy.gateway import SecurityGateway
 from agenttaint_mcp_proxy.server import build_gateway_from_paths
 from agenttaint_mcp_proxy.wire import (
@@ -79,6 +83,8 @@ _SECRET_ENV_VARS = frozenset(
         "AGENTTAINT_SHARED_SECRET",
         "AGENTTAINT_SECURITY_DB_URL",
         "AGENTTAINT_DATABASE_URL",
+        "AGENTTAINT_HTTP_TOKEN",
+        "AGENTTAINT_BACKEND_TOKEN",
     }
 )
 
@@ -91,6 +97,92 @@ def backend_environment(environ: dict[str, str] | None = None) -> dict[str, str]
         for k, v in src.items()
         if k not in _SECRET_ENV_VARS and not k.startswith("AGENTTAINT_ENVELOPE_KEY")
     }
+
+
+class BackendUrlError(ValueError):
+    """The remote MCP server address cannot be used safely."""
+
+
+def backend_url_problem(url: str, token: str | None) -> str | None:
+    """Why this remote server address is refused, or None when it is usable."""
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return f"backend.url must be an http(s) URL, got {url!r}"
+    if parts.username or parts.password:
+        return "backend.url must not contain credentials; set AGENTTAINT_BACKEND_TOKEN"
+    if token and parts.scheme == "http" and parts.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return "refusing to send AGENTTAINT_BACKEND_TOKEN over plain http; use an https backend.url"
+    return None
+
+
+@asynccontextmanager
+async def connect_backend(
+    command: list[str], url: str | None = None
+) -> AsyncIterator[ClientSession]:
+    """Session with the protected server: a stdio child, or a streamable HTTP address."""
+    if url:
+        # Imported here: only remote backends need it, and older SDK 1.x lacks the name.
+        import httpx
+
+        try:
+            from mcp.client.streamable_http import streamable_http_client
+        except ImportError as exc:
+            raise BackendUrlError("backend.url needs a newer mcp 1.x package") from exc
+
+        token = os.environ.get("AGENTTAINT_BACKEND_TOKEN", "").strip() or None
+        problem = backend_url_problem(url, token)
+        if problem:
+            raise BackendUrlError(problem)
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        timeout = httpx.Timeout(30.0, read=300.0)
+        async with (
+            httpx.AsyncClient(headers=headers, timeout=timeout) as client,
+            streamable_http_client(url, http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+        return
+    if not command:
+        raise ValueError("backend_command required")
+    params = StdioServerParameters(
+        command=command[0], args=list(command[1:]), env=backend_environment()
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        yield session
+
+
+SOURCE_META_KEY = "agenttaint/source"
+# One result must not push earlier untrusted text out of the session window.
+MAX_LABELLED_BLOCKS = 32
+
+
+def _labelled_parts(result: types.CallToolResult) -> list[tuple[str, dict[str, Any] | None]]:
+    """Text of a tool result with the source description the server attached, if any.
+
+    A server may put ``{"source_id", "chunk_id", "document_revision", "trust_label"}``
+    under ``_meta["agenttaint/source"]`` of the result or of single text blocks. When
+    blocks carry their own description, each becomes its own span so a later decision can
+    name the chunk. Above ``MAX_LABELLED_BLOCKS`` the blocks share one span.
+    """
+
+    def ref(item: Any) -> Any:
+        return (getattr(item, "meta", None) or {}).get(SOURCE_META_KEY)
+
+    whole = ref(result)
+    texts = [(getattr(b, "text", None), ref(b)) for b in result.content]
+    blocks = [(str(text), own) for text, own in texts if text]
+    if any(own for _, own in blocks):
+        if len(blocks) > MAX_LABELLED_BLOCKS:
+            labels = [r.get("trust_label") for _, r in blocks if isinstance(r, dict)]
+            if any(str(label).casefold() == "untrusted" for label in labels):
+                whole = {**(whole if isinstance(whole, dict) else {}), "trust_label": "untrusted"}
+            return [("\n".join(text for text, _ in blocks), whole)]
+        return [(text, own or whole) for text, own in blocks]
+    if not blocks:
+        return [(json.dumps({"isError": result.isError}, sort_keys=True), whole)]
+    return [("\n".join(text for text, _ in blocks), whole)]
 
 
 class _ListingBackend:
@@ -114,7 +206,6 @@ class _ListingBackend:
 def _candidate_records(raw: list[dict[str, Any]] | None) -> list[Any]:
     if not raw:
         return []
-    from agenttaint_core.schemas import Origin
     from agenttaint_reconstruction.engine import CandidateRecord
 
     out: list[Any] = []
@@ -266,7 +357,7 @@ def build_protocol_server(
                     session_id=preview_session,
                 )
             )
-            return _text_result(decision.model_dump(mode="json"))
+            return _text_result(preview_view(decision))
 
         try:
             wire = extract_wire_metadata(arguments or {})
@@ -359,25 +450,22 @@ def build_protocol_server(
             return _text_result({"error": str(exc)}, is_error=True)
 
         # Label + audit success path (mirrors SecurityGateway.invoke post-forward).
-        text_bits = []
-        for block in backend_result.content:
-            text = getattr(block, "text", None)
-            if text:
-                text_bits.append(text)
-        result_text = (
-            "\n".join(text_bits)
-            if text_bits
-            else json.dumps({"isError": backend_result.isError}, sort_keys=True)
-        )
-        span = await anyio.to_thread.run_sync(
-            functools.partial(
-                gateway.label_tool_result,
-                tool_name=name,
-                content=result_text,
-                agent_id=effective_agent,
-                session_id=effective_session,
+        parts = _labelled_parts(backend_result)
+        result_text = "\n".join(text for text, _ in parts)
+        spans = [
+            await anyio.to_thread.run_sync(
+                functools.partial(
+                    gateway.label_tool_result,
+                    tool_name=name,
+                    content=text,
+                    agent_id=effective_agent,
+                    session_id=effective_session,
+                    source_ref=ref,
+                )
             )
-        )
+            for text, ref in parts
+        ]
+        span = next((s for s in spans if s.origin is Origin.UNTRUSTED_TOOL), spans[0])
         outcome.decision.explanation = (
             f"{outcome.decision.explanation} Provenance span={span.span_id} "
             f"origin={span.origin.value}."
@@ -388,6 +476,7 @@ def build_protocol_server(
             "call_id": outcome.decision.call_id,
             "decision": outcome.decision.decision.value,
             "span_id": span.span_id,
+            "span_ids": [s.span_id for s in spans],
             "origin": span.origin.value,
             "risk_tier": outcome.decision.risk_tier.value,
             "policy_id": outcome.decision.policy_id,
@@ -427,15 +516,9 @@ async def run_protocol_proxy(
     agent_id: str = "agent_default",
     session_id: str | None = None,
     observers: list[Any] | None = None,
+    backend_url: str | None = None,
 ) -> None:
-    """Connect to a downstream MCP server over stdio and serve the proxy on stdio."""
-    if not backend_command:
-        raise ValueError("backend_command required")
-    params = StdioServerParameters(
-        command=backend_command[0],
-        args=list(backend_command[1:]),
-        env=backend_environment(),
-    )
+    """Connect to the protected server (stdio, or ``backend_url``) and serve on stdio."""
     listing = _ListingBackend()
     gateway = build_gateway_from_paths(
         backend=listing,
@@ -446,23 +529,20 @@ async def run_protocol_proxy(
         observers=observers,
     )
 
-    async with stdio_client(params) as (bread, bwrite):
-        async with ClientSession(bread, bwrite) as backend_session:
-            await backend_session.initialize()
-            specs = await _list_backend_tools(backend_session)
-            listing.set_specs(specs)
-            server = build_protocol_server(
-                gateway=gateway,
-                backend_session=backend_session,
-                agent_id=agent_id,
-                session_id=session_id,
-            )
-            init = server.create_initialization_options(
-                notification_options=NotificationOptions(),
-                experimental_capabilities={},
-            )
-            async with stdio_server() as (sread, swrite):
-                await server.run(sread, swrite, init)
+    async with connect_backend(backend_command, backend_url) as backend_session:
+        listing.set_specs(await _list_backend_tools(backend_session))
+        server = build_protocol_server(
+            gateway=gateway,
+            backend_session=backend_session,
+            agent_id=agent_id,
+            session_id=session_id,
+        )
+        init = server.create_initialization_options(
+            notification_options=NotificationOptions(),
+            experimental_capabilities={},
+        )
+        async with stdio_server() as (sread, swrite):
+            await server.run(sread, swrite, init)
 
 
 def main(argv: list[str] | None = None) -> None:

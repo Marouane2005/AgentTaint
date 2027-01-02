@@ -295,7 +295,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "storage.security_database_url set (needed for approvals)",
         "set AGENTTAINT_SECURITY_DB_URL in .env",
     )
-    if cfg.backend_command:
+    if cfg.backend_url:
+        from agenttaint_mcp_proxy.protocol_proxy import backend_url_problem
+
+        problem = backend_url_problem(
+            cfg.backend_url, os.environ.get("AGENTTAINT_BACKEND_TOKEN", "").strip()
+        )
+        check(problem is None, "backend.url is usable", problem or "")
+    elif cfg.backend_command:
         exe = cfg.backend_command[0]
         found = shutil.which(exe) is not None or Path(exe).expanduser().is_file()
         check(found, f"backend executable found: {exe}", f"install `{exe}` or fix backend.command")
@@ -476,6 +483,10 @@ def cmd_proxy(args: argparse.Namespace) -> int:
         _err(str(exc), "pip install 'agenttaint[otel]', or set observability.otel: false")
         return 2
 
+    # Proxies given the same session id, agent id and database share one provenance ledger.
+    session_id = os.environ.get("AGENTTAINT_SESSION_ID", "").strip() or None
+    from agenttaint_mcp_proxy.protocol_proxy import BackendUrlError, run_protocol_proxy
+
     if args.transport == "http":
         import asyncio
         import sys
@@ -487,7 +498,8 @@ def cmd_proxy(args: argparse.Namespace) -> int:
             if args.demo_backend
             else cfg.backend_command
         )
-        if not backend:
+        url = None if args.demo_backend else cfg.backend_url
+        if not backend and not url:
             _err(
                 "backend.command is empty in the config",
                 "set it to the MCP server to protect, or pass --demo-backend for the mock inbox",
@@ -506,9 +518,14 @@ def cmd_proxy(args: argparse.Namespace) -> int:
                     database_url=cfg.database_url,
                     security_database_url=cfg.security_database_url,
                     agent_id=cfg.agent_id,
+                    session_id=session_id,
                     observers=observers,
+                    backend_url=url,
                 )
             )
+        except BackendUrlError as exc:
+            _err(str(exc), "fix backend.url in the config")
+            return 2
         except HttpBindError as exc:
             _err(
                 str(exc),
@@ -529,7 +546,7 @@ def cmd_proxy(args: argparse.Namespace) -> int:
         proxy.run(transport="stdio")
         return 0
 
-    if not cfg.backend_command:
+    if not cfg.backend_command and not cfg.backend_url:
         _err(
             "backend.command is empty in the config",
             'set it to the MCP server to protect, e.g. ["npx", "-y", "my-server"], or pass '
@@ -539,19 +556,23 @@ def cmd_proxy(args: argparse.Namespace) -> int:
 
     import asyncio
 
-    from agenttaint_mcp_proxy.protocol_proxy import run_protocol_proxy
-
-    asyncio.run(
-        run_protocol_proxy(
-            cfg.backend_command,
-            trust_registry_path=cfg.trust_registry,
-            policy_path=cfg.policy_file,
-            database_url=cfg.database_url,
-            security_database_url=cfg.security_database_url,
-            agent_id=cfg.agent_id,
-            observers=observers,
+    try:
+        asyncio.run(
+            run_protocol_proxy(
+                cfg.backend_command,
+                trust_registry_path=cfg.trust_registry,
+                policy_path=cfg.policy_file,
+                database_url=cfg.database_url,
+                security_database_url=cfg.security_database_url,
+                agent_id=cfg.agent_id,
+                session_id=session_id,
+                observers=observers,
+                backend_url=cfg.backend_url,
+            )
         )
-    )
+    except BackendUrlError as exc:
+        _err(str(exc), "fix backend.url in the config")
+        return 2
     return 0
 
 

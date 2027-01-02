@@ -125,13 +125,19 @@ class ProvenanceRegistry:
         content: str,
         agent_id: str | None = None,
         path: str | None = None,
+        metadata: dict[str, object] | None = None,
+        untrusted: bool = False,
     ) -> ProvenanceSpan:
+        """``untrusted`` lets the source lower its own label; nothing can raise it."""
         span = self.labeler.label_tool_result(
             tool_name=tool_name,
             content=content,
             agent_id=agent_id,
             path=path,
+            metadata=metadata,
         )
+        if untrusted:
+            span.origin = Origin.UNTRUSTED_TOOL
         return self.register_span(span)
 
     def record_user_instruction(

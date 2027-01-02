@@ -16,10 +16,27 @@ The AgentTaint MCP proxy is the **enforcement boundary** between agents and tool
 | `agenttaint.preview` | Supported (no execution) |
 | `agenttaint.audit_summary` | Supported |
 | Resources / prompts | Not proxied yet |
-| Multi-process stdio fan-out to remote MCP servers | Deferred (in-process composition for M2) |
+| Remote MCP servers over streamable HTTP | Supported (`backend.url`, one server per proxy) |
+| Several servers in one session | One proxy each, sharing a ledger ([details](reconstruction.md#restarts-several-servers-and-earlier-sessions)) |
 | Cedar policies | Default engine (`engine: cedar`); see `docs/cedar_policy.md` |
 | Confirmation binding | Supported via injected `ConfirmationService` (M5) |
 | Reconstruction at invoke | Optional `ReconstructionEngine` + candidate corpus (M5) |
+
+### Which tools a client sees
+
+AgentTaint is a proxy: it lists the protected server's own tools, plus two of its own.
+
+| Tool | What it does |
+|------|--------------|
+| `agenttaint.preview` | Returns the verdict and rule for a call without running it. The matched evidence is left out |
+| `agenttaint.audit_summary` | Counts of recent decisions |
+
+## Provenance and authorization are separate
+
+Reconstruction and declared lineage answer "where did this value come from?". The Cedar
+policy, grants and allow-lists answer "may this action run?". Provenance is an input to the
+policy and never authorizes a call by itself. UNKNOWN means no source was matched, which is
+not the same as "no untrusted source exists".
 
 ## Local mock email
 
@@ -104,6 +121,18 @@ Two deliberate choices:
   renders them as text.
 
 ## Confirmation tokens, sessions and strict lineage
+
+* **What the approver sees.** The exact destination ("you are approving: to: …"), then the
+  reason, with the rule and redacted arguments folded in the dashboard. Hosts are shown in
+  punycode so a lookalike stands out; credentials and query values are hidden.
+* **What the approval covers.** The tool, the exact arguments, the agent, the session, the
+  provenance seen at that moment and the SHA-256 of local files the call names. Change the
+  recipient, or replace the file at the same path, and a new approval is needed. A file sent
+  to a chat is bound to the conversation the same way: its id is one of the arguments.
+* **It expires.** Requests lapse after five minutes and never become a standing permission.
+* **Use a different channel to approve.** If the agent reads email, do not approve by email:
+  whoever planted the text can answer the approval too. Use the CLI or the dashboard, with a
+  token the agent cannot read.
 
 * **Approval token.** Approving a CONFIRM (`agenttaint approve approve <id>` or the
   dashboard) returns a single-use `approval_token` to the approver once. The agent

@@ -163,6 +163,10 @@ class ArgumentEvidence(BaseModel):
     # Set when the value was rebuilt from fragments of several untrusted tokens/spans
     # (multi-span reconstruction); lists every contributing span, in fragment order.
     assembled_from_span_ids: list[str] = Field(default_factory=list)
+    # Trust label (origin) of each matched source, same order as matched_source_ids.
+    source_origins: list[str] = Field(default_factory=list)
+    # How the value differed from the source text: normalizations, or a rebuild step.
+    transformations: list[str] = Field(default_factory=list)
 
 
 class DecisionReason(BaseModel):
@@ -176,6 +180,8 @@ class DecisionReason(BaseModel):
     span_source: str | None = None
     evidence: str = ""
     excerpt: str | None = None
+    # Document, chunk and revision the source declared for this result, if any.
+    source_ref: dict[str, str] | None = None
 
 
 class ToolCallDecision(BaseModel):
@@ -190,6 +196,8 @@ class ToolCallDecision(BaseModel):
     provenance_status: ProvenanceStatus = ProvenanceStatus.UNKNOWN
     decision: DecisionOutcome
     policy_id: str | None = None
+    # Digest prefix of the policy file that decided (events and telemetry only).
+    policy_version: str | None = None
     confirmation_id: str | None = None
     created_at: datetime = Field(default_factory=_utcnow)
     latency_ms: int = 0

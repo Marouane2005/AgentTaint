@@ -2,7 +2,8 @@
 
 Dify reaches MCP servers over streamable HTTP or the older SSE transport. It
 does not launch a stdio process. AgentTaint's proxy can listen on HTTP while the
-server it protects stays a stdio child.
+server it protects is a stdio child or a remote streamable HTTP server. The same setup
+works for any client that connects by URL, such as Haystack's `MCPToolset`.
 
 ```bash
 export AGENTTAINT_CONFIRM_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
@@ -13,6 +14,15 @@ export AGENTTAINT_HTTP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_
 agenttaint proxy --config ~/agenttaint/agenttaint.yaml --transport http \
   --host 127.0.0.1 --port 8091
 ```
+
+To protect a remote server, set `backend.url` instead of `backend.command`:
+
+```yaml
+backend:
+  url: https://mcp.example.com/mcp
+```
+
+Its bearer token, if it needs one, goes in `AGENTTAINT_BACKEND_TOKEN`.
 
 `--demo-backend` protects the built-in mock inbox instead of `backend.command`.
 
@@ -31,8 +41,10 @@ endpoint it is redirected to is `/messages/` on the same origin.
 
 ## What this does and does not do
 
-* The downstream server is still started on stdio. HTTP is only the side Dify
-  connects to.
+* The downstream server is stdio (`backend.command`) or streamable HTTP
+  (`backend.url`). A downstream server that only speaks SSE is not supported.
+* A workflow can ask for a verdict without running the call: `agenttaint.preview` is an
+  ordinary MCP tool on the same endpoint.
 * One proxy process is one `--agent-id` and one provenance session. A read and a
   later send through that process share the gateway, which is what a Dify
   workflow needs. A second client on the same process shares that session too.

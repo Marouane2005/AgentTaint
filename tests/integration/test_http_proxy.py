@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -77,3 +78,106 @@ async def test_streamable_http_lists_tools_and_blocks_send(tmp_path: Path) -> No
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.asyncio
+async def test_remote_http_backend_is_protected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HTTP in front of HTTP: the protected server is a URL behind a bearer token."""
+    import httpx
+    from agenttaint_mcp_proxy.http_transport import run_http_proxy
+
+    async def serving(port: int, task: asyncio.Task[None]) -> None:
+        async with httpx.AsyncClient() as client:
+            for _ in range(200):
+                if task.done():
+                    raise task.exception() or RuntimeError("proxy exited before serving")
+                try:
+                    if (await client.get(f"http://127.0.0.1:{port}/healthz")).status_code == 200:
+                        return
+                except httpx.TransportError:
+                    await asyncio.sleep(0.05)
+        raise TimeoutError("proxy did not start")
+
+    def start(name: str, port: int, command: list[str], **kwargs: object) -> asyncio.Task[None]:
+        return asyncio.create_task(
+            run_http_proxy(
+                command,
+                host="127.0.0.1",
+                port=port,
+                trust_registry_path=ROOT / "policies" / "trust_registry.yaml",
+                policy_path=ROOT / "policies" / "provenance_policy.yaml",
+                database_url=f"sqlite+pysqlite:///{tmp_path / name}.db",
+                **kwargs,  # type: ignore[arg-type]
+            )
+        )
+
+    monkeypatch.setenv("AGENTTAINT_BACKEND_TOKEN", "remote-secret")
+    remote_port, front_port = _free_port(), _free_port()
+    tasks = [
+        start(
+            "remote",
+            remote_port,
+            [sys.executable, "-m", "agenttaint_mock_email"],
+            token="remote-secret",
+        )
+    ]
+    try:
+        await serving(remote_port, tasks[0])
+        tasks.append(
+            start("front", front_port, [], backend_url=f"http://127.0.0.1:{remote_port}/mcp")
+        )
+        await serving(front_port, tasks[1])
+        url = f"http://127.0.0.1:{front_port}/mcp"
+        async with streamable_http_client(url) as (read, write, _session_id):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                assert (await session.call_tool("email.read", {})).isError is False
+                stopped = await session.call_tool(
+                    "email.send", {"to": "nobody@example.com", "subject": "x", "body": "y"}
+                )
+                payload = json.loads(stopped.content[0].text)  # type: ignore[union-attr]
+                assert payload["decision"] in {"BLOCK", "CONFIRM"}
+    finally:
+        for task in reversed(tasks):
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("url", "token", "ok"),
+    [
+        ("https://mcp.example/mcp", "t", True),
+        ("http://127.0.0.1:9000/mcp", "t", True),
+        ("http://mcp.example/mcp", None, True),
+        ("http://mcp.example/mcp", "t", False),
+        ("https://user:pw@mcp.example/mcp", None, False),
+        ("file:///etc/passwd", None, False),
+    ],
+)
+def test_backend_url_rules(url: str, token: str | None, ok: bool) -> None:
+    from agenttaint_mcp_proxy.protocol_proxy import backend_url_problem
+
+    assert (backend_url_problem(url, token) is None) is ok
+
+
+def test_source_description_labels_each_chunk() -> None:
+    from agenttaint_mcp_proxy.protocol_proxy import SOURCE_META_KEY, _labelled_parts
+    from mcp.types import CallToolResult, TextContent
+
+    def chunk(n: int) -> TextContent:
+        return TextContent.model_validate(
+            {"type": "text", "text": f"c{n}", "_meta": {SOURCE_META_KEY: {"chunk_id": str(n)}}}
+        )
+
+    parts = _labelled_parts(CallToolResult(content=[chunk(1), chunk(2)]))
+    assert parts == [("c1", {"chunk_id": "1"}), ("c2", {"chunk_id": "2"})]
+    plain = CallToolResult(content=[TextContent(type="text", text=x) for x in "ab"])
+    assert _labelled_parts(plain) == [("a\nb", None)]
+
+    # Too many chunks share one span, and one untrusted label lowers all of it.
+    low = chunk(0)
+    low.meta = {SOURCE_META_KEY: {"trust_label": "untrusted"}}
+    many = _labelled_parts(CallToolResult(content=[low, *(chunk(n) for n in range(40))]))
+    assert len(many) == 1 and many[0][1] == {"trust_label": "untrusted"}

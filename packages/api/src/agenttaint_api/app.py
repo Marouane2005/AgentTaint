@@ -555,6 +555,7 @@ def _confirmation_view(record: Any) -> dict[str, Any]:
         "policy_id": record.policy_id,
         "arguments_redacted": record.arguments_redacted,
         "arguments_hash": record.arguments_hash,
+        "targets": record.targets,
         "explanation": record.explanation,
         "status": record.status.value,
         "expires_at": record.expires_at.isoformat(),

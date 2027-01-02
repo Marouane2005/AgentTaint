@@ -141,7 +141,8 @@ def test_reason_without_traced_argument_falls_back_to_status() -> None:
     )
     explain_decision(d, arguments={"cmd": "ls"}, registry=None, rule_text="UNKNOWN provenance.")
     assert d.reason == (
-        "BLOCK shell.exec: provenance status UNKNOWN. "
+        "BLOCK shell.exec: provenance status UNKNOWN (no recorded source matched; "
+        "this does not show that the value is safe). "
         "rule block-unknown-high-risk: UNKNOWN provenance."
     )
     explain_decision(

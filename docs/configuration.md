@@ -35,6 +35,7 @@ observability:
 | `storage.database_url` | in-memory | Provenance graph and audit log (SQLAlchemy URL). Use `sqlite+pysqlite:////abs/path.db` or `postgresql+psycopg://user:pass@host/db`. In-memory loses everything on exit and cannot be shared with the dashboard. |
 | `storage.security_database_url` | none | Confirmation queue and replay nonces. Required for `agenttaint approve` and dashboard approvals. May be the same database as above. |
 | `backend.command` | none | Argument list (or a shell-style string) that starts the protected MCP server on stdio. |
+| `backend.url` | none | Streamable HTTP address of a remote MCP server to protect, instead of `backend.command` (set one, not both). |
 | `dashboard.host` / `port` | `127.0.0.1` / `8080` | Bind address for `agenttaint dashboard`. |
 | `dashboard.auth` | `required` | `required`: every `/api/v1` route except `/api/v1/health` needs the dashboard token. `mutations`: only POST routes. `off`: no token, allowed on loopback only. |
 | `observability.json_log` | off | One JSON object per decision (`agenttaint.decision.v1`) to `stderr` or appended to a file (relative paths resolve from the config's directory). `stdout` is rejected: the MCP protocol uses it. See [operations.md](operations.md#logs-and-telemetry). |
@@ -57,6 +58,8 @@ Secrets live only in the environment (or `.env`, mode 600). Never put them in
 | `AGENTTAINT_CONFIRM_SECRET` | proxy, approve, dashboard | HMAC key binding approvals to exact arguments. 32+ random characters; placeholders are rejected. Same value everywhere. |
 | `AGENTTAINT_DASHBOARD_TOKEN` | dashboard | Read token typed into the dashboard once per browser tab. Cannot approve. |
 | `AGENTTAINT_APPROVER_TOKEN` | dashboard | Separate token for the Confirmations page. Must differ from the dashboard token. Without it, dashboard approvals are disabled (CLI approval still works). |
+| `AGENTTAINT_BACKEND_TOKEN` | proxy | Bearer token sent to `backend.url`. Refused over plain `http://` unless the server is on loopback. |
+| `AGENTTAINT_SESSION_ID` | proxy | Fixed provenance session id. Give several proxies the same id, `agent_id`, database and confirm secret to share one ledger ([details](reconstruction.md#restarts-several-servers-and-earlier-sessions)). Random per process when unset. |
 | `AGENTTAINT_DATABASE_URL` | proxy, dashboard | Referenced by the template's `storage.database_url`. |
 | `AGENTTAINT_SECURITY_DB_URL` | proxy, approve, dashboard | Referenced by `storage.security_database_url`. |
 | `POSTGRES_PASSWORD` | docker compose | Password for the bundled Postgres container. |
@@ -83,6 +86,21 @@ environment it hands to the protected MCP server.
   List entries must be non-empty strings (`[null]` is rejected), and `version`, when
   present, must be `1`.
 * Ready-made policy files live in [`policies/presets/`](../policies/presets/).
+
+### Block or ask first
+
+If any piece of a recipient or URL came from untrusted content, the whole argument is
+treated as untrusted. What happens next is the policy's choice:
+
+* Default: BLOCK on a HIGH call, CONFIRM on a MEDIUM one.
+* Ask first: `confirm_untrusted_influence: true` (the `permissive` preset) turns that BLOCK
+  into a CONFIRM. Protection is then exactly as good as the reviewer.
+* Never ask: the `strict` preset blocks unknown sources too.
+
+A path or query on a host the user named does not count as a piece of the destination.
+
+An allow-list covers accounts and recipients you already checked. It cannot tell you that a
+vendor's new bank account is real, so verify changes to it through a separate process.
 
 ### Trusted values (`allow_trusted_authority`, `trusted_values`)
 

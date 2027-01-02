@@ -50,18 +50,22 @@ def _make_engine(database_url: str) -> Any:
     return create_engine(database_url, connect_args=connect_args, **engine_kwargs)
 
 
-def _ensure_confirmation_session_column(engine: Any) -> None:
-    """Add ``confirmations.session_id`` to databases created before it existed."""
-    columns = {c["name"] for c in inspect(engine).get_columns(ConfirmationRow.__tablename__)}
-    if "session_id" in columns:
-        return
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE confirmations ADD COLUMN session_id VARCHAR(128)"))
-    except Exception:  # noqa: BLE001 - another process may have migrated concurrently
-        columns = {c["name"] for c in inspect(engine).get_columns(ConfirmationRow.__tablename__)}
-        if "session_id" not in columns:
-            raise
+def _ensure_confirmation_columns(engine: Any) -> None:
+    """Add columns that databases created by an earlier release do not have."""
+    for name, sql_type in (("session_id", "VARCHAR(128)"), ("targets_json", "TEXT")):
+
+        def present(column: str = name) -> bool:
+            found = inspect(engine).get_columns(ConfirmationRow.__tablename__)
+            return column in {c["name"] for c in found}
+
+        if present():
+            continue
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE confirmations ADD COLUMN {name} {sql_type}"))
+        except Exception:  # noqa: BLE001 - another process may have migrated concurrently
+            if not present():
+                raise
 
 
 class SecurityStateBase(DeclarativeBase):
@@ -93,6 +97,7 @@ class ConfirmationRow(SecurityStateBase):
     policy_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     provenance_context_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    targets_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class DurableNonceStore:
@@ -162,7 +167,7 @@ class DurableConfirmationService:
         self.engine = _make_engine(database_url)
         self._session_factory = sessionmaker(self.engine, expire_on_commit=False, future=True)
         SecurityStateBase.metadata.create_all(self.engine)
-        _ensure_confirmation_session_column(self.engine)
+        _ensure_confirmation_columns(self.engine)
 
     def session(self) -> Session:
         return self._session_factory()
@@ -189,6 +194,7 @@ class DurableConfirmationService:
         ttl: timedelta | None = None,
         provenance_context_hash: str | None = None,
         session_id: str | None = None,
+        targets: dict[str, list[str]] | None = None,
     ) -> ConfirmationRecord:
         now = _utcnow()
         args_hash = arguments_hash(arguments)
@@ -203,6 +209,7 @@ class DurableConfirmationService:
                 record_expiry = self._from_row(row).expires_at
                 if record_expiry < now:
                     row.status = ConfirmationStatus.EXPIRED.value
+                    row.targets_json = None
                 else:
                     pending.append(row)
             session.commit()
@@ -234,6 +241,7 @@ class DurableConfirmationService:
             policy_id=policy_id,
             provenance_context_hash=provenance_context_hash,
             session_id=session_id,
+            targets=targets,
         )
         with self.session() as session:
             session.add(self._to_row(record))
@@ -255,7 +263,11 @@ class DurableConfirmationService:
                 .where(ConfirmationRow.confirmation_id == confirmation_id)
                 .where(ConfirmationRow.status == ConfirmationStatus.PENDING.value)
                 .where(ConfirmationRow.expires_at >= _utcnow())
-                .values(status=ConfirmationStatus.APPROVED.value, approval_token=token)
+                .values(
+                    status=ConfirmationStatus.APPROVED.value,
+                    approval_token=token,
+                    targets_json=None,
+                )
                 .execution_options(synchronize_session=False)
             )
             if int(getattr(result, "rowcount", 0) or 0) != 1:
@@ -264,6 +276,7 @@ class DurableConfirmationService:
             session.commit()
             record.status = ConfirmationStatus.APPROVED
             record.approval_token = token
+            record.targets = None
             return record
 
     def deny(self, confirmation_id: str) -> ConfirmationRecord:
@@ -277,6 +290,7 @@ class DurableConfirmationService:
             record.approval_token = None
             row.status = record.status.value
             row.approval_token = None
+            row.targets_json = record.targets = None
             session.commit()
             return record
 
@@ -420,6 +434,7 @@ class DurableConfirmationService:
             policy_id=record.policy_id,
             provenance_context_hash=record.provenance_context_hash,
             session_id=record.session_id,
+            targets_json=json.dumps(record.targets) if record.targets else None,
         )
 
     @staticmethod
@@ -447,6 +462,7 @@ class DurableConfirmationService:
             policy_id=row.policy_id,
             provenance_context_hash=row.provenance_context_hash,
             session_id=row.session_id,
+            targets=json.loads(row.targets_json) if row.targets_json else None,
         )
 
 

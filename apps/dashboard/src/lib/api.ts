@@ -231,6 +231,8 @@ export type PendingConfirmation = {
   policy_id?: string | null;
   arguments_redacted?: Record<string, unknown>;
   arguments_hash: string;
+  /** Exact destinations the approval would release. Approver-only, cleared once decided. */
+  targets?: Record<string, string[]>;
   explanation: string;
   status: string;
   expires_at: string;

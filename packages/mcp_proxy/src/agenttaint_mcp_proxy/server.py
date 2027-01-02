@@ -19,6 +19,7 @@ from typing import Any
 from agenttaint_agent_sdk.persistence import DurableConfirmationService
 from agenttaint_audit.store import AuditStore
 from agenttaint_core.config import ConfigurationError, resolve_confirm_secret
+from agenttaint_core.hashing import content_hash
 from agenttaint_core.paths import POLICY_FILE, TRUST_REGISTRY_FILE, default_policy_file
 from agenttaint_core.schemas import Origin
 from agenttaint_policy.adapter import PolicyAdapter
@@ -37,6 +38,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from agenttaint_mcp_proxy.backends import MappingBackend, ToolBackend, ToolSpec
 from agenttaint_mcp_proxy.errors import EnforcementError
+from agenttaint_mcp_proxy.explain import preview_view
 from agenttaint_mcp_proxy.gateway import SecurityGateway
 from agenttaint_mcp_proxy.wire import (
     AGENTTAINT_META_KEY,
@@ -105,7 +107,11 @@ def build_gateway_from_paths(
 
     reconstruction = None
     if enable_reconstruction:
-        reconstruction = ReconstructionEngine(registry, embedding_backend=FixtureEmbeddingBackend())
+        reconstruction = ReconstructionEngine(
+            registry,
+            embedding_backend=FixtureEmbeddingBackend(),
+            fingerprint_key=getattr(confirmation, "secret", None),
+        )
 
     return SecurityGateway(
         backend=backend,
@@ -121,6 +127,7 @@ def build_gateway_from_paths(
         trust_tool_result_values=options.trust_tool_result_values,
         trusted_value_allowlist=list(options.trusted_value_allowlist),
         observers=list(observers or []),
+        policy_version=content_hash(pol_path.read_bytes())[:12],
     )
 
 
@@ -318,7 +325,7 @@ def create_security_proxy(
             candidates=_candidate_records(wire.candidates),
             session_id=effective_session,
         )
-        return decision.model_dump(mode="json")
+        return preview_view(decision)
 
     @mcp.tool(
         name="agenttaint.audit_summary",

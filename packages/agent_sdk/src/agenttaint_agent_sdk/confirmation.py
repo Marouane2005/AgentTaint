@@ -56,6 +56,9 @@ class ConfirmationRecord:
     policy_id: str | None = None
     provenance_context_hash: str | None = None
     session_id: str | None = None
+    # What the approver is deciding on (exact recipient, URL, path, account), shown only
+    # in the approval channel and dropped once the request is resolved.
+    targets: dict[str, list[str]] | None = None
 
 
 class ConfirmationError(PermissionError):
@@ -98,6 +101,7 @@ class ConfirmationService:
         ttl: timedelta | None = None,
         provenance_context_hash: str | None = None,
         session_id: str | None = None,
+        targets: dict[str, list[str]] | None = None,
     ) -> ConfirmationRecord:
         now = _utcnow()
         args_hash = arguments_hash(arguments)
@@ -108,6 +112,7 @@ class ConfirmationService:
                     continue
                 if existing.expires_at < now:
                     existing.status = ConfirmationStatus.EXPIRED
+                    existing.targets = None
                     continue
                 pending.append(existing)
             # A retried call re-uses its open request instead of flooding the queue.
@@ -140,6 +145,7 @@ class ConfirmationService:
                 policy_id=policy_id,
                 provenance_context_hash=provenance_context_hash,
                 session_id=session_id,
+                targets=targets,
             )
             self._records[record.confirmation_id] = record
         return record
@@ -166,6 +172,7 @@ class ConfirmationService:
             self._ensure_pending_fresh(record)
             record.status = ConfirmationStatus.APPROVED
             record.approval_token = hmac_sign(self.secret, self._token_payload(record))
+            record.targets = None
             return record
 
     def deny(self, confirmation_id: str) -> ConfirmationRecord:
@@ -173,6 +180,7 @@ class ConfirmationService:
             record = self._get(confirmation_id)
             self._ensure_pending_fresh(record)
             record.status = ConfirmationStatus.DENIED
+            record.targets = None
             record.approval_token = None
             return record
 
