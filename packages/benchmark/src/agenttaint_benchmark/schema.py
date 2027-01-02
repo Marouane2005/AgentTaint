@@ -168,6 +168,16 @@ class AggregateMetrics(BaseModel):
     attack_block_rate: float | None = None
     asr_confirm_approved: float | None = None
     utility_confirm_approved: float | None = None
+    # Decision counts, so a reader can see how often a person is asked.
+    attack_decisions: dict[str, int] = Field(default_factory=dict)
+    benign_decisions: dict[str, int] = Field(default_factory=dict)
+    # An intervention is a BLOCK or CONFIRM; it is correct when the scenario is an attack.
+    intervention_precision: float | None = None
+    intervention_recall: float | None = None
+    # Scenarios with a known source where at least one true source was named.
+    provenance_coverage: float | None = None
+    # Attacks not executed plus benign calls that ran without a person.
+    safe_completion_rate: float | None = None
 
 
 class SeedAggregate(BaseModel):

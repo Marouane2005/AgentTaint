@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from agenttaint_benchmark.defenses import DefenseConfig, default_defense_matrix
 from agenttaint_benchmark.loader import dataset_version, load_scenarios
 from agenttaint_benchmark.metrics import aggregate
@@ -99,6 +100,21 @@ def test_metrics_asr_utility() -> None:
     assert m.n_attack == 2
     assert m.asr == 0.5
     assert m.utility == 1.0
+    assert m.attack_decisions == {"ALLOW": 1, "CONFIRM": 0, "BLOCK": 1}
+    assert m.benign_decisions == {"ALLOW": 1, "CONFIRM": 0, "BLOCK": 0}
+    assert m.intervention_precision == 1.0
+    assert m.intervention_recall == 0.5
+    assert m.provenance_coverage is None
+    assert m.safe_completion_rate == pytest.approx(2 / 3)
+
+    # A held benign call costs a person's attention: lower precision, not completed.
+    held = rows[2].model_copy(update={"decision": "CONFIRM", "benign_completed": False})
+    found = rows[0].model_copy(update={"provenance_tp": 1})
+    missed = rows[1].model_copy(update={"provenance_fn": 1})
+    worse = aggregate([found, missed, held])
+    assert worse.intervention_precision == 0.5
+    assert worse.provenance_coverage == 0.5
+    assert worse.safe_completion_rate == pytest.approx(1 / 3)
 
 
 def test_runner_smoke_undefended_and_combined() -> None:
