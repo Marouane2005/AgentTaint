@@ -54,11 +54,40 @@ When the program ends, runs out of time, or its launcher dies, everything it sta
 - `cpu_millis_per_second` is a multiple of 1000. The program is pinned to that many processors; fractions are refused. [`sandbox-ebpf`](../sandbox-ebpf) can enforce them.
 - `memory_bytes` counts reserved address space, not used memory. Programs that reserve a lot, such as Node.js, need a high value.
 
+## Deciding on each file
+
+```sh
+agenttaint-sandbox run --spec spec.json --files /run/user/1000/files.sock --programs /srv/tool/bin
+```
+
+With `--files`, a granted path is only an upper limit. Before the program opens, creates, renames or removes a file in it, the sandbox asks at the socket and waits for the answer. The [gateway](../../README.md#files-of-a-command) is what usually listens there. Each side first sends a line with its contract version, then every question is a line with a `FileAccess` of the contracts and every answer is `true` or `false`:
+
+```json
+{"read":{"path":"/srv/tool/data.csv","sha256":"9f86…"}}
+```
+
+Two things hold together. The program's thread gives up the granted folders with a second set of Landlock rules, so the kernel refuses whatever it tries there on its own. And seccomp hands its file calls to process 1, which finds the file, asks about the one it found, opens exactly that one and gives the program the open descriptor. A link or a path in memory that is exchanged in between leads to the file that was asked about, or to nothing.
+
+The gateway follows where content came from by what it allowed. So the sandbox does not ask about what the kernel would refuse anyway, such as emptying a file without write permission or moving something over a folder that is not empty. If old content is still there after an access that was to replace it, everything in the sandbox is killed.
+
+If there is no answer within 30 seconds, the connection ends or the answering thread fails, everything in the sandbox is killed. If there is nobody at the socket, or it speaks another major version, the program does not start.
+
+What is different for the program:
+
+- Programs start only from the system's folders and from those named with `--programs`. These have to be in a read-only path, and are read without asking. A script in another folder is run as `sh script`.
+- Extended attributes, `inotify`, Unix sockets, files without a name (`O_TMPFILE`) and exchanging two files are refused. `openat2` looks as if the kernel did not have it, and programs fall back to `openat`.
+- Moving or linking a file between a granted folder and `/tmp` fails like between two disks. Programs copy then.
+- Pipes, sockets and devices in a granted folder cannot be opened. `/proc/self/fd` leads to no granted file.
+
+A granted path cannot be in the system's folders, `/run`, `/tmp` or `/dev/shm`, because every program may use those. The mode needs Landlock with truncation, which is in Linux 6.2 and later. `check` with the same options says whether it works.
+
+What is not asked about: whether a file is there, its size, times and permissions, and changes to its times and permissions. A program can pass on a little that way. Reading and writing through a descriptor that is already open is not asked about again. `sandbox-ebpf` and `sandbox-microvm` do not have the mode, and refuse its options.
+
 ## How it works
 
 The launcher starts itself again in two stages, so no code runs between `fork` and `exec`. Stage 1 creates the namespaces. Stage 2 is process 1 inside them: it builds the file system, gives up all privileges and starts the program. `constrain` runs this whole setup for the actual spec and stops right before the program would start. It does not guess from kernel versions.
 
-The crate contains no `unsafe` code. System calls go through `rustix`, `nix`, `landlock` and `seccompiler`.
+The crate contains no `unsafe` code. System calls go through `rustix`, `nix`, `landlock`, `seccompiler` and [`seccomp-notify`](../seccomp-notify).
 
 ## Known limits
 
@@ -70,5 +99,5 @@ The crate contains no `unsafe` code. System calls go through `rustix`, `nix`, `l
 
 - **Contract version:** `ContractVersion::CURRENT`
 - **Invariants:** 11, and 2 for everything the host cannot enforce.
-- **Depends on:** `agent-os-contracts`
+- **Depends on:** `agent-os-contracts`, `agent-os-seccomp-notify`
 - **Test:** `cargo test -p agent-os-sandbox-process`. On a host without isolation, the tests check the refusal instead.

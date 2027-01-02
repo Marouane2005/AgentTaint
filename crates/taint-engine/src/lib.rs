@@ -284,17 +284,18 @@ fn matches(leaf: &Leaf, role: SpanRole, needle: &Needle, view: &View) -> Option<
 }
 
 /// Channels whose content is written by third parties stay untrusted no matter
-/// what the caller claims.
+/// what the caller claims. A file can hold anything, so there the caller has to
+/// know who wrote it.
 fn effective_trust(input: &ObservedInput) -> Trust {
     match input.source {
-        SourceKind::UserInstruction | SourceKind::TrustedConfig | SourceKind::ToolResult => {
-            input.trust
-        }
+        SourceKind::UserInstruction
+        | SourceKind::TrustedConfig
+        | SourceKind::ToolResult
+        | SourceKind::File => input.trust,
         SourceKind::ToolMetadata
         | SourceKind::RetrievedDocument
         | SourceKind::Email
         | SourceKind::WebPage
-        | SourceKind::File
         | SourceKind::AgentMessage
         | SourceKind::Environment => Trust::Untrusted,
     }

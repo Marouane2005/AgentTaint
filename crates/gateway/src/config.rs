@@ -14,6 +14,7 @@ use agent_os_policy_engine::PolicyConfig;
 use agent_os_scheduler::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -108,6 +109,21 @@ pub struct WorkspaceConfig {
     /// as `agenttaint-sandbox-ebpf` does.
     #[serde(default)]
     pub denials: bool,
+    /// Decides on every file that a command opens, creates, renames or removes.
+    /// The sandbox has to know `--files`, as `agenttaint-sandbox` does. Without
+    /// it, a command may use all of the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<FilesConfig>,
+}
+
+/// How the files of commands are decided on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesConfig {
+    /// Folders in `read_only_paths` with programs. Commands may start them, and
+    /// what is in there counts as part of the system.
+    #[serde(default)]
+    pub programs: Vec<PathBuf>,
 }
 
 /// Makes every action need a capability token.
@@ -355,6 +371,13 @@ pub(crate) fn with_file(policies: &str, path: &Path, text: &str) -> Result<Strin
 }
 
 impl WorkspaceConfig {
+    /// How the sandbox is told to ask at `socket`, if it is to.
+    pub(crate) fn ask_at(&self, socket: &Path) -> Vec<OsString> {
+        let Some(files) = &self.files else { return Vec::new() };
+        let programs = files.programs.iter().flat_map(|p| ["--programs".into(), p.into()]);
+        ["--files".into(), socket.into()].into_iter().chain(programs).collect()
+    }
+
     /// What a command in the workspace gets.
     pub(crate) fn spec(
         &self,

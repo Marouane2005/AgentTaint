@@ -17,6 +17,7 @@ mod control;
 pub mod dashboard;
 pub mod egress;
 pub mod evaluate;
+mod files;
 pub mod fleet;
 mod http;
 pub mod interceptors;
@@ -47,7 +48,7 @@ use approvals::stop_file;
 pub use approvals::{Approver, ExportError, Resolution, ResolveError};
 pub use budgets::{BudgetsConfig, ModelPrice, usage};
 pub use config::{
-    AgentsConfig, AnchoringConfig, CapabilityConfig, Config, ConfigError, FleetAccess,
+    AgentsConfig, AnchoringConfig, CapabilityConfig, Config, ConfigError, FilesConfig, FleetAccess,
     SignInConfig, TimestampConfig, ToolConfig, WorkspaceConfig,
 };
 pub use control::{ControlConfig, apply};
@@ -421,6 +422,8 @@ impl Gateway {
 
     /// Registers content on its way to the agent. If this fails the content
     /// must be withheld: later actions could not be traced back to it.
+    ///
+    /// A file is always untrusted here. Only [`Self::observe_from`] knows more.
     pub fn observe(
         &mut self,
         session_id: &str,
@@ -429,19 +432,34 @@ impl Gateway {
         origin: &str,
         content: String,
     ) -> Result<SpanId, ObserveError> {
+        let trust = if source == SourceKind::File { Trust::Untrusted } else { trust };
+        self.observe_with(session_id, source, trust, origin, content, Map::new())
+    }
+
+    /// [`Self::observe`] with more to record about the content.
+    fn observe_with(
+        &mut self,
+        session_id: &str,
+        source: SourceKind,
+        trust: Trust,
+        origin: &str,
+        content: String,
+        details: Map<String, Value>,
+    ) -> Result<SpanId, ObserveError> {
         self.begin(|| Call::Observe {
             session: session_id.to_owned(),
             source,
             trust,
             origin: origin.to_owned(),
             content: content.clone(),
+            details: details.clone(),
         });
-        let id = self.register(session_id, source, trust, origin, content, Map::new());
+        let id = self.register(session_id, source, trust, origin, content, details);
         self.finish()?;
         id
     }
 
-    /// [`Self::observe`] with more to record about the content.
+    /// The same as part of another request.
     fn register(
         &mut self,
         session_id: &str,
@@ -654,7 +672,8 @@ impl Gateway {
         // Reservations have no text, so two of one size are not the same call. A
         // request that the gateway sends itself has all of it.
         let is_reservation = needs.tokens > 0 && needs.network_bytes == 0;
-        if let Some(swarms) = self.swarms.as_mut().filter(|_| !is_reservation) {
+        let can_repeat = !is_reservation && !files::is_by_command(&request);
+        if let Some(swarms) = self.swarms.as_mut().filter(|_| can_repeat) {
             swarms.hold_repeats(&mut decision, spent.is_some(), now);
         }
         let mut shortages = match &self.rights {
@@ -720,7 +739,9 @@ impl Gateway {
             rights.count(&record, &chain);
         }
         if let Some(swarms) = &mut self.swarms {
-            swarms.count(&record.decision, decided_at);
+            if !files::is_by_command(&request) {
+                swarms.count(&record.decision, decided_at);
+            }
         }
         let decision = record.decision;
         match decision.verdict {
@@ -845,7 +866,11 @@ impl Gateway {
 
 fn taint_engine(config: &Config) -> Result<TaintEngine, InvalidAllowlistEntry> {
     let mut allowlist = config.allowlist.clone();
-    allowlist.extend(config.workspace.iter().map(|w| format!("{}/", w.root.display())));
+    let scope = |path: &PathBuf| format!("{}/", path.display());
+    allowlist.extend(config.workspace.iter().map(|w| scope(&w.root)));
+    // Otherwise a command could not read what the operator gave it.
+    let decided = config.workspace.iter().filter(|w| w.files.is_some());
+    allowlist.extend(decided.flat_map(|w| w.read_only_paths.iter().map(scope)));
     TaintEngine::new(&allowlist, config.max_session_bytes)
 }
 

@@ -5,11 +5,12 @@
 //! carried out here. Commands run in a sandbox. What a command prints
 //! or a file holds is registered before the agent sees it.
 
+use crate::files::{Accesses, Decider, Files, Origin};
 use crate::mcp::summary;
 use crate::{Chain, Config, Gateway, McpFirewall, Outcome, Permit, WorkspaceConfig, explain};
 use agent_os_contracts::{
-    ActionRequest, ArgumentKind, ContractVersion, OperationKind, PolicyDecision, RiskTier,
-    SourceKind, Trust, TypedArgument,
+    ActionRequest, ArgumentKind, ContractVersion, FileAccess, NetworkPolicy, OperationKind,
+    PolicyDecision, RiskTier, SourceKind, Trust, TypedArgument, sha256_of_file,
 };
 pub use agent_os_kernel_bus::{ask, bind};
 pub(crate) use agent_os_policy_engine::WORKSPACE;
@@ -20,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -31,7 +32,9 @@ use std::time::Instant;
 const MAX_CONTENT: u64 = 1 << 20;
 const MAX_CONNECTIONS: usize = 16;
 /// Refusals logged per command.
-const MAX_DENIALS: usize = 100;
+pub(crate) const MAX_DENIALS: usize = 100;
+/// Refusals explained to the agent per command.
+const MAX_REASONS: usize = 5;
 /// Exit code of `agenttaint-sandbox` when it did not run the program.
 const NOT_RUN: i32 = 125;
 
@@ -136,6 +139,9 @@ pub struct Workspace {
     config: WorkspaceConfig,
     root: OwnedFd,
     sandbox: PathBuf,
+    files: Files,
+    /// The operator's risk for the targets of [`Decider`].
+    risks: BTreeMap<String, RiskTier>,
 }
 
 impl Workspace {
@@ -146,10 +152,11 @@ impl Workspace {
         sandbox: PathBuf,
     ) -> io::Result<Self> {
         let missing = || io::Error::new(ErrorKind::NotFound, "the configuration has no workspace");
+        let risks = config.tools.iter().map(|(name, tool)| (name.clone(), tool.risk)).collect();
         let config = config.workspace.clone().ok_or_else(missing)?;
         let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let root = openat2(CWD, &config.root, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS)?;
-        Ok(Self { firewall, config, root, sandbox })
+        Ok(Self { firewall, config, root, sandbox, files: Files::default(), risks })
     }
 
     pub fn serve(self, listener: &UnixListener) -> io::Result<()> {
@@ -171,8 +178,10 @@ impl Workspace {
             let (agent, session) =
                 (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
             let (request, risk) = action(&agent, &session, &self.config.root, request)?;
-            match chain {
-                Some(chain) => firewall.gateway().authorize_under(chain, request, risk, None),
+            match &chain {
+                Some(chain) => {
+                    firewall.gateway().authorize_under(chain.clone(), request, risk, None)
+                }
                 None => firewall.gateway().authorize(request, risk, None),
             }
         };
@@ -187,22 +196,44 @@ impl Workspace {
         };
         match permit.request().operation {
             OperationKind::ShellExec => {
-                self.run(&permit, argument("command")?, argument("working_dir")?)
+                self.run(&permit, chain.as_ref(), argument("command")?, argument("working_dir")?)
             }
             OperationKind::FileOpen => self.read(argument("path")?),
-            OperationKind::FileWrite => self.write(argument("path")?, argument("content")?),
+            OperationKind::FileWrite => {
+                let (path, content) = (argument("path")?, argument("content")?);
+                let origin = Origin::of_argument(permit.provenance.as_ref(), "content");
+                self.files.write(path, content, origin, || self.write(path, content))
+            }
             _ => Err("the permit is for something else".to_owned()),
         }
     }
 
-    fn observe(&self, source: SourceKind, origin: &str, content: String) -> Result<(), String> {
+    /// Tells the session of content on its way to the agent. Without an `origin`
+    /// it is untrusted.
+    fn observe(
+        &self,
+        source: SourceKind,
+        name: &str,
+        content: String,
+        origin: Option<&Origin>,
+    ) -> Result<(), String> {
         let mut firewall = self.firewall()?;
         let session = firewall.session_id().to_owned();
-        let kept = firewall.gateway().observe(&session, source, Trust::Untrusted, origin, content);
+        let gateway = firewall.gateway();
+        let kept = match origin {
+            Some(origin) => gateway.observe_from(&session, source, name, content, origin, None),
+            None => gateway.observe(&session, source, Trust::Untrusted, name, content),
+        };
         kept.map(drop).map_err(|_| "the answer is withheld: it could not be recorded".to_owned())
     }
 
-    fn run(&self, permit: &Permit, command: &str, working_dir: &str) -> Result<Value, String> {
+    fn run(
+        &self,
+        permit: &Permit,
+        chain: Option<&Chain>,
+        command: &str,
+        working_dir: &str,
+    ) -> Result<Value, String> {
         // The agent that was allowed to, which a capability can name.
         let ActionRequest { agent_id, session_id, .. } = permit.request();
         let mut spec = self.config.spec(agent_id, session_id, command, Path::new(working_dir));
@@ -220,22 +251,35 @@ impl Workspace {
         if self.config.denials {
             run.arg("--denials").arg(&denials);
         }
+        let socket = folder.path().join("files.sock");
+        run.args(self.config.ask_at(&socket));
+        run.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let started = Instant::now();
-        let mut child = run
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(failed)?;
-        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        let errors = thread::spawn(|| drain(stderr));
-        let (stdout, stderr) = (drain(stdout), errors.join().unwrap_or_default());
-        let code = child.wait().map_err(failed)?.code();
-        let (denied, omitted) = read_denials(reported);
+        let mut work = || -> io::Result<_> {
+            let mut child = run.spawn()?;
+            let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+            let errors = thread::spawn(|| drain(stderr));
+            let (stdout, stderr) = (drain(stdout), errors.join().unwrap_or_default());
+            Ok((stdout, stderr, child.wait()?.code()))
+        };
+        let (ended, decided) = match self.config.files {
+            Some(_) => {
+                let (ended, accesses, origin) =
+                    self.decide_files(permit, chain, &socket, work).map_err(failed)?;
+                (ended, Some((accesses, origin)))
+            }
+            None => (work(), None),
+        };
+        let (stdout, stderr, code) = ended.map_err(failed)?;
+        let (mut denied, mut omitted) = read_denials(reported);
+        if let Some((accesses, _)) = &decided {
+            denied.extend(accesses.refused.iter().cloned());
+            omitted += accesses.omitted;
+        }
         // The decision has the command, and values may be secrets.
         spec.command.clear();
         spec.environment.iter_mut().for_each(|(_, value)| value.clear());
-        let ran = json!({
+        let mut ran = json!({
             "sandbox": self.sandbox.file_name().map(|name| name.to_string_lossy()),
             "spec": spec,
             "exit": code,
@@ -243,6 +287,9 @@ impl Workspace {
             "denied": denied,
             "denied_omitted": omitted,
         });
+        if let (Some((accesses, origin)), Some(ran)) = (&decided, ran.as_object_mut()) {
+            ran.insert("files".to_owned(), accesses.record(origin));
+        }
         self.firewall()?
             .gateway()
             .record_run(&spec.session_id, &permit.decision().decision_id, ran)
@@ -250,11 +297,76 @@ impl Workspace {
         let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
             return Err(format!("the command wrote more than {MAX_CONTENT} bytes"));
         };
-        self.observe(SourceKind::ToolResult, "shell", format!("{stdout}\n{stderr}"))?;
+        let (accesses, origin) = decided.unzip();
+        // Nobody followed what a sandbox did that never asked.
+        let origin = origin.filter(|_| accesses.as_ref().is_some_and(|a| a.connected));
+        self.observe(
+            SourceKind::ToolResult,
+            "shell",
+            format!("{stdout}\n{stderr}"),
+            origin.as_ref(),
+        )?;
+        if accesses.as_ref().is_some_and(|a| !a.connected) {
+            let why = "the sandbox did not ask about files";
+            return Err(format!("the command was not run: {why}. {}", stderr.trim()));
+        }
         if code == Some(NOT_RUN) {
             return Err(format!("the command was not run: {}", stderr.trim()));
         }
+        let reasons = accesses.map(|a| a.reasons).unwrap_or_default();
+        let stderr = reasons
+            .iter()
+            .take(MAX_REASONS)
+            .fold(stderr, |stderr, reason| format!("{stderr}\nagenttaint: {reason}"));
         Ok(json!({"exit": code.unwrap_or(137), "stdout": stdout, "stderr": stderr}))
+    }
+
+    /// Runs a command with `work` while answering what its sandbox asks at
+    /// `socket`. Returns also where all that the command passes on came from.
+    fn decide_files<T>(
+        &self,
+        permit: &Permit,
+        chain: Option<&Chain>,
+        socket: &Path,
+        work: impl FnOnce() -> T,
+    ) -> io::Result<(T, Accesses, Origin)> {
+        let mut origin = Origin::of_argument(permit.provenance.as_ref(), "command");
+        if self.config.network != NetworkPolicy::DenyAll {
+            origin = origin.join(&Origin::untrusted("network"));
+        }
+        let listener = UnixListener::bind(socket)?;
+        let decider = Decider {
+            firewall: &self.firewall,
+            files: &self.files,
+            agent: &permit.request().agent_id,
+            session: &permit.request().session_id,
+            chain,
+            risks: &self.risks,
+        };
+        self.files.start(&origin).map_err(io::Error::other)?;
+        let (done, accesses) = thread::scope(|scope| {
+            let decisions = scope.spawn(|| {
+                let mut accesses = Accesses::default();
+                let served =
+                    listener.accept().and_then(|(asking, _)| decider.serve(&asking, &mut accesses));
+                if let Err(error) = served {
+                    eprintln!("agenttaint-gateway: files of a command: {error}");
+                }
+                accesses
+            });
+            let done = work();
+            // Ends the wait for a sandbox that never asked.
+            drop(UnixStream::connect(socket));
+            (done, decisions.join())
+        });
+        let origin = self.files.finish(|path| self.digest(path)).map_err(io::Error::other)?;
+        let accesses = accesses.map_err(|_| io::Error::other("the decisions on files failed"))?;
+        Ok((done, accesses, origin))
+    }
+
+    fn digest(&self, path: &str) -> Option<String> {
+        let file = self.open(path, OFlags::RDONLY).ok()?;
+        sha256_of_file(file, FileAccess::MAX_BYTES).ok().flatten()
     }
 
     /// Opens a regular file. No part of the path may be a symbolic link, so the
@@ -285,7 +397,11 @@ impl Workspace {
             return Err(format!("{path} is larger than {MAX_CONTENT} bytes"));
         }
         let content = String::from_utf8(content).map_err(|_| format!("{path} is not text"))?;
-        self.observe(SourceKind::File, path, content.clone())?;
+        let origin = match self.config.files {
+            Some(_) => Some(self.files.origin(path, &content)?),
+            None => None,
+        };
+        self.observe(SourceKind::File, path, content.clone(), origin.as_ref())?;
         Ok(json!({ "content": content }))
     }
 

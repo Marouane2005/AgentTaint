@@ -81,9 +81,9 @@ const ALLOWED_HERE: &[(&str, c_long)] = named![
 const ALLOWED_HERE: &[(&str, c_long)] = &[];
 
 #[cfg(target_arch = "x86_64")]
-const ARCHITECTURE: TargetArch = TargetArch::x86_64;
+pub(crate) const ARCHITECTURE: TargetArch = TargetArch::x86_64;
 #[cfg(target_arch = "aarch64")]
-const ARCHITECTURE: TargetArch = TargetArch::aarch64;
+pub(crate) const ARCHITECTURE: TargetArch = TargetArch::aarch64;
 
 /// Flags with which `clone` creates a namespace. A new user namespace would
 /// give the program capabilities in it, and with them more of the kernel.

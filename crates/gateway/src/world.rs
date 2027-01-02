@@ -11,7 +11,7 @@ use agent_os_replay_db::{Recorder, Step};
 use agent_os_rewind::Entry;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 
 /// A request to a gateway, as it is recorded.
@@ -24,6 +24,9 @@ pub(crate) enum Call {
         trust: Trust,
         origin: String,
         content: String,
+        /// More that is recorded about the content.
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        details: Map<String, Value>,
     },
     Authorize {
         chain: Chain,

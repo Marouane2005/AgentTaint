@@ -1,6 +1,6 @@
 # Upgrading
 
-Everything that crosses a process boundary, and most of what is stored, has a contract version, `major.minor`. This version is 1.10.
+Everything that crosses a process boundary, and most of what is stored, has a contract version, `major.minor`. This version is 1.11.
 
 - **A new minor version** adds something. Everything of the same major version keeps working together.
 - **A new major version** changes or removes something. A program refuses another major version instead of guessing, so nothing half-works and nothing is let through.
@@ -14,6 +14,7 @@ There has been no contract version before 1. What came before it is the Python p
 | Interceptor and gateway | `contract_version` in every request and every answer | The gateway answers `{"error": …}` and decides nothing. The SDK raises `GatewayError`. |
 | Workspace or agent client and gateway | `contract_version` in every answer; optional in a request, where nothing means 1 | The same. `agenttaint-sh` exits with 126. |
 | Gateway and sandbox backend | `contract_version` in the spec | The backend exits with 125 and runs nothing. |
+| Sandbox that asks about files and gateway | The first line of each | Nothing runs. The backend exits with 125. One from before 1.11 does not know `--files` and runs nothing either. |
 | Fleet page and gateway | Every signed request and answer | The request is refused; the page takes the outcome for unknown. |
 | Capability | Its claims | Refused. Issue it again. |
 | Audit log | Every event, checkpoint and head, and every receipt of an anchor | It does not verify and does not open. The error names the version. |
@@ -22,7 +23,7 @@ There has been no contract version before 1. What came before it is the Python p
 | Policy compiled to WebAssembly | The section `agenttaint.question` | `host.mjs` refuses to load it. Compile it again. |
 | Configuration | `version`, which is 1 | Refused before anything else in it is read. |
 
-The error says both versions, as in `unsupported contract major version 2 (this program speaks 1.10)`. Gateways before 1.8 do not say their version in answers of the sockets. An SDK takes that for version 1.
+The error says both versions, as in `unsupported contract major version 2 (this program speaks 1.11)`. Gateways before 1.8 do not say their version in answers of the sockets. An SDK takes that for version 1.
 
 ## To a new minor version
 

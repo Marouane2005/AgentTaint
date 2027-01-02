@@ -113,7 +113,7 @@
       "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39"
     },
     {
-      "contract_version": "1.10",
+      "contract_version": "1.11",
       "sequence": 0,
       "session_id": "s1",
       "kind": "budget_charged",
@@ -148,7 +148,7 @@
       ]
     },
     {
-      "contract_version": "1.10",
+      "contract_version": "1.11",
       "issuer": "kernel",
       "subject_agent": "lead",
       "session_id": "s1",
@@ -393,7 +393,7 @@
             "value": "accounts@payments.example"
           }
         },
-        "contract_version": "1.10",
+        "contract_version": "1.11",
         "declared_lineage": {},
         "observed_inputs": [],
         "operation": "mcp_tool",
@@ -403,7 +403,7 @@
       "approval": null,
       "decision": {
         "action_digest": "3168cde9a090f3684e3ad723d1f25bf7f3ce90788c5a590a02b5668596e0e9e8",
-        "contract_version": "1.10",
+        "contract_version": "1.11",
         "decision_id": "36681b000de69926ee0bb944a9d505f807c0effd6f6b6fde2fcd395513640c39",
         "evidence": [],
         "input_digest": "8891d9ac39db7036ae3186980a167abdc9b2ee17c8e510e9dcdd9d05584601df",

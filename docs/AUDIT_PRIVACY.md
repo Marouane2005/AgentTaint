@@ -44,7 +44,7 @@ Everything that is not in this list is hidden, also what a later version adds.
 - Whether content was trusted, and its size.
 - Capabilities, agents that were started, approvals, denials, stops and changes of the policy.
 - What was reserved and used of the budgets for tokens, money and network bytes.
-- Exit codes, durations and limits of commands, and which system calls a sandbox refused.
+- Exit codes, durations and limits of commands, and which system calls a sandbox refused. Of the files that commands used: how far each was trusted. Not their names or digests.
 - Of a journaled call: its tool and id, each step, how far its business key can be trusted, and what an operator decided on which kind of evidence. Not the business key, the JSON-RPC id, amounts, notes, or hashes of arguments and answers.
 
 This is what a hidden recipient looks like:
