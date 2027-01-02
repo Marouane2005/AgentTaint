@@ -21,6 +21,7 @@ const REASONS = {
   "blocked-destination": "destination is on the block list",
   "agent-depth-limit": "the agent would be too far from the operator",
   "agent-limit": "no more agents can be started in this session",
+  "budget-exhausted": "its budget of tokens, money or network bytes is used up",
   "capability-exhausted": "the budget of its capability is used up",
   "capability-expired": "its capability has expired",
   "capability-invalid": "its capability is not genuine",
@@ -71,7 +72,23 @@ function age(ms) {
 }
 
 const seconds = (ms) => `${number.format(ms / 1000)} s`;
-const size = (bytes) => (bytes >= 2 ** 30 ? `${number.format(bytes / 2 ** 30)} GiB` : `${number.format(Math.round(bytes / 2 ** 20))} MiB`);
+const short = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+function size(bytes) {
+  const unit = [["GiB", 2 ** 30], ["MiB", 2 ** 20], ["KiB", 2 ** 10]].find(([, many]) => bytes >= many);
+  return unit ? `${short.format(bytes / unit[1])} ${unit[0]}` : `${number.format(bytes)} B`;
+}
+const price = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+// What is counted against budgets, with its name and how it is written.
+const COUNTED = {
+  tokens: ["Tokens", (n) => number.format(n)],
+  cost_micros: ["Cost", (n) => price.format(n / 1e6)],
+  network_bytes: ["Network", size],
+};
+const amounts = (usage) => Object.entries(COUNTED).filter(([kind]) => usage?.[kind]).map(([kind, [label, write]]) => `${label} ${write(usage[kind])}`).join(", ");
+const shortages = (all) => all?.map(({ capability, budget, limit, used, wanted }) => {
+  const [label, write] = COUNTED[budget];
+  return `${label}: ${write(used)} of ${write(limit)} used, needs ${write(wanted)} (capability ${capability})`;
+}).join("\n");
 
 function notice(node, kind, text) {
   node.hidden = !text;
@@ -212,7 +229,14 @@ function describe(event) {
       type: decision.verdict, word: WORDS[decision.verdict], name: action.target,
       gist: main?.excerpt ?? (first ? show(first.value) : ""), reason: because(decision.reason_code),
       inside: [argumentList(action), reasons(decision),
-        facts({ Session: event.session, Agent: action.agent_id, Rules: decision.matched_rules.join(", "), Decision: decision.decision_id, Event: event.sequence })],
+        facts({ Session: event.session, Agent: action.agent_id, Rules: decision.matched_rules.join(", "), "Budget used up": shortages(payload.shortages), Reserved: amounts(payload.reserved), Decision: decision.decision_id, Event: event.sequence })],
+    };
+  }
+  if (kind === "budget_charged") {
+    const used = amounts(payload.used) || "nothing";
+    return {
+      type: "read", word: payload.settled ? "Used" : "Using", name: "budget", gist: used, reason: "",
+      inside: [facts({ Counted: used, Against: payload.capabilities.join("\n"), Session: event.session, Decision: event.decision_id, Event: event.sequence })],
     };
   }
   if (kind === "input_observed") {

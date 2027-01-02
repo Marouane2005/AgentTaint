@@ -28,6 +28,7 @@ CALLS = {
     ).capability,
     "send": lambda agent: agent.send("lead", "done"),
     "receive": lambda agent: agent.receive().text,
+    "budget": lambda agent: agent.budget(),
 }
 RESULTS = {
     "decide": {"account": "DE99GOOD"},
@@ -38,6 +39,7 @@ RESULTS = {
     "spawn": "*",
     "send": None,
     "receive": "done",
+    "budget": EXCHANGES["budget"]["answer"]["budget"],
 }
 
 

@@ -5,6 +5,10 @@
 //! down to its own. That way every link is checked against the one above it,
 //! and a call counts against the budget of everyone who passed the right on.
 
+mod budget;
+
+pub use budget::{Budgets, Step, is_metered};
+
 use agent_os_contracts::{
     ActionRequest, AttenuationError, CapabilityClaims, CapabilityToken, OperationKind,
     ResourceScope, canonical_json,
@@ -38,6 +42,7 @@ pub enum CapabilityError {
     Revoked,
     #[error("capability does not grant this action")]
     NotGranted,
+    /// Of calls or helpers. The other budgets hold an action for a person.
     #[error("capability is used up")]
     Exhausted,
 }
@@ -165,11 +170,14 @@ pub struct CapabilityLedger {
     calls: HashMap<String, u64>,
     children: HashMap<String, BTreeSet<String>>,
     revoked: BTreeSet<String>,
+    /// What is counted in amounts and not in calls.
+    pub budgets: Budgets,
 }
 
 impl CapabilityLedger {
     pub fn new(issuer: VerifyingKey) -> Self {
-        Self { issuer, calls: HashMap::new(), children: HashMap::new(), revoked: BTreeSet::new() }
+        let (calls, children) = (HashMap::new(), HashMap::new());
+        Self { issuer, calls, children, revoked: BTreeSet::new(), budgets: Budgets::default() }
     }
 
     /// Checks that `chain` allows `request` now. Counts nothing: that happens

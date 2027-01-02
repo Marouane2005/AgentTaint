@@ -4,6 +4,8 @@ Capability tokens say what one agent may do in one session: which operations, on
 
 An agent presents its whole chain, first token first. Each link must be signed by the issuer and stay within the one above it. A released action counts against the budget of every link, so an agent and all its helpers together never do more than the operator allowed. Revoking a token revokes everything that came from it.
 
+Limits on tokens, money and network bytes are optional. `Budgets` counts them: an action reserves what it needs with its decision, and later charges replace that by what it came to. `plan` says what a charge would be, and `apply` counts it once it is on record, so usage never runs ahead of the log.
+
 Usage and revocations are rebuilt from the audit log, so a restart gives back neither calls nor rights.
 
 | Operation | Resource |

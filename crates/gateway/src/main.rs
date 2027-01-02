@@ -21,7 +21,7 @@ use agent_os_gateway::policy_bundle::{BundleFile, PolicyBundle, install};
 use agent_os_gateway::replay::Replay;
 use agent_os_gateway::workspace::{self, Workspace};
 use agent_os_gateway::{
-    Approver, Config, McpFirewall, Resolution, Route, anchor, apply, explain, system_clock,
+    Approver, Config, McpFirewall, Resolution, Route, anchor, apply, explain, system_clock, usage,
 };
 use agent_os_policy_dsl::lsp;
 use agent_os_policy_engine::{PolicyConfig, Preset};
@@ -299,7 +299,8 @@ enum Command {
         #[command(subcommand)]
         action: cli_rewind::Action,
     },
-    /// Say what an agent may do: issue, delegate or revoke a capability.
+    /// Say what an agent may do: issue, delegate or revoke a capability, or show
+    /// how much of each is used up.
     Capability {
         #[command(subcommand)]
         action: CapabilityAction,
@@ -495,6 +496,18 @@ enum CapabilityAction {
         config: PathBuf,
         id: String,
     },
+    /// Print what every capability in the audit log has used of its budgets, one
+    /// JSON object per line. Checks the log first.
+    Usage {
+        #[arg(long)]
+        config: PathBuf,
+        /// Public key of the audit log.
+        #[arg(long)]
+        log_public_key: PathBuf,
+        /// Only those of this session.
+        #[arg(long)]
+        session: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -519,6 +532,17 @@ struct Grant {
     /// How many capabilities can be delegated from it.
     #[arg(long, default_value_t = 0)]
     children: u32,
+    /// Tokens that models may read and write for it. No limit unless given, or
+    /// that of the capability it is delegated from. The same goes for the next
+    /// two.
+    #[arg(long)]
+    tokens: Option<u64>,
+    /// What those may cost, in millionths of the currency of the price table.
+    #[arg(long)]
+    cost_micros: Option<u64>,
+    /// Bytes that may be sent and received for it.
+    #[arg(long)]
+    network_bytes: Option<u64>,
     /// A delegated capability ends with the one it comes from at the latest.
     #[arg(long, default_value_t = 60)]
     minutes: u64,
@@ -739,7 +763,13 @@ fn capability(action: CapabilityAction) -> Result<ExitCode, Failure> {
             session_id: grant.session,
             operations: grant.operations,
             resources: grant.resources.into_iter().map(ResourceScope).collect(),
-            budget: CapabilityBudget { max_calls: grant.calls, max_children: grant.children },
+            budget: CapabilityBudget {
+                max_calls: grant.calls,
+                max_children: grant.children,
+                max_tokens: grant.tokens,
+                max_cost_micros: grant.cost_micros,
+                max_network_bytes: grant.network_bytes,
+            },
             expires_at_ms: system_clock().saturating_add(grant.minutes.saturating_mul(60_000)),
             revocation_id: random_id()?,
             parents,
@@ -759,6 +789,16 @@ fn capability(action: CapabilityAction) -> Result<ExitCode, Failure> {
             std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
             return Ok(ExitCode::SUCCESS);
         }
+        CapabilityAction::Usage { config, log_public_key, session } => {
+            let config = Config::load_without_policy(&config)?;
+            for used in usage(&config, read_verifying_key(&log_public_key)?)? {
+                let its = used.get("session").and_then(|its| its.as_str());
+                if session.is_none() || its == session.as_deref() {
+                    println!("{used}");
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         CapabilityAction::Issue { key, grant } => {
             issue(claims(grant, Vec::new())?, &read_signing_key(&key)?)?
         }
@@ -767,6 +807,10 @@ fn capability(action: CapabilityAction) -> Result<ExitCode, Failure> {
             let mut claims = claims(grant, ids(&parent))?;
             if let Some(last) = parent.last() {
                 claims.expires_at_ms = claims.expires_at_ms.min(last.claims.expires_at_ms);
+                let (own, from) = (&mut claims.budget, &last.claims.budget);
+                own.max_tokens = own.max_tokens.or(from.max_tokens);
+                own.max_cost_micros = own.max_cost_micros.or(from.max_cost_micros);
+                own.max_network_bytes = own.max_network_bytes.or(from.max_network_bytes);
             }
             delegate(&parent, claims, &read_signing_key(&key)?)?
         }

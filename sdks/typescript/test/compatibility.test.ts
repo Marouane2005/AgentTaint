@@ -39,6 +39,7 @@ const calls: Record<string, (path: string) => Promise<unknown>> = {
   },
   send: (path) => new Agent(path, "*").send("lead", "done"),
   receive: async (path) => (await new Agent(path, "*").receive())?.text,
+  budget: (path) => new Agent(path, "*").budget(),
 };
 const results: Record<string, unknown> = {
   hello: "s",
@@ -50,6 +51,7 @@ const results: Record<string, unknown> = {
   spawn: "*",
   send: undefined,
   receive: "done",
+  budget: exchanges.get("budget").answer.budget,
 };
 
 /** One call against a gateway that gives the recorded answer, with `change`. */

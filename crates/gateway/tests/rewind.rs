@@ -22,6 +22,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::net::{body, send, with_length};
+use support::office::Office;
 use support::*;
 
 /// `pay` is undone by `refund`. The gateway of these tests lets both through.
@@ -233,6 +234,43 @@ fn a_call_that_breaks_the_contract_is_not_sent() {
         assert!(!firewall.is_in_flight("", &json!(1)));
     }
     assert_eq!(journal(&setup), ["LEASE_TAKEN"]);
+}
+
+#[test]
+fn the_journal_and_the_budget_agree_on_what_was_sent() {
+    let office = Office::in_setup(journaled(Preset::Balanced));
+    let chain = office.grant("agent", None, &["--resource", "pay", "--network-bytes", "1500"]);
+    let (setup, mut firewall) = (&office.setup, office.firewall(&chain));
+    let charged = || {
+        let charges = events(setup).into_iter().filter(|e| e["event"]["kind"] == "budget_charged");
+        charges.last().unwrap()["payload"].clone()
+    };
+    // Released, but not sent.
+    let reply = refused(firewall.from_client(&call(1, "pay", json!({"order": "o-1"}))));
+    assert_eq!(code(&reply), (-32010, "CONTRACT_FAILED"));
+    assert_eq!(
+        (&charged()["used"]["network_bytes"], &charged()["settled"]),
+        (&json!(0), &json!(true))
+    );
+
+    forwarded(firewall.from_client(&pay(2)));
+    forwarded(firewall.from_client(&pay(3)));
+    // The agent does not get this answer, but the call took effect.
+    let withheld = firewall.from_server(&answer(2, json!({"note": "x".repeat(3000)})));
+    let text = forwarded(withheld).to_string();
+    assert!(text.contains("budget is used up") && !text.contains("xxx"), "{text}");
+    let before = journal(setup);
+    assert_eq!(before.last().unwrap(), "RESPONSE_OBSERVED");
+
+    // The server would not hear of it, so it is not on record either.
+    let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": {"requestId": 3}});
+    assert_eq!(firewall.from_client(&cancel.to_string()), Route::Drop);
+    assert_eq!(journal(setup), before);
+    // What the gateway says itself costs nothing.
+    let lost = forwarded(firewall.fail_on("", &json!(3), "the server ended"));
+    assert_eq!(code(&lost), (-32014, "UPSTREAM_TERMINATED"));
+    assert_eq!(charged()["settled"], true);
 }
 
 #[test]

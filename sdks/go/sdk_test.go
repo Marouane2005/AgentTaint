@@ -506,6 +506,68 @@ func TestAgentsStartOthersAndSendMessages(t *testing.T) {
 	must(s.verify(s.log))(t)
 }
 
+func TestBudgetsAreSharedWithHelpers(t *testing.T) {
+	s, ctx := newSetup(t), t.Context()
+	capability := s.addAgents("--tokens=1000", "--network-bytes=5000")
+	secret := "a secret of the program that calls models"
+	check(t, os.WriteFile(s.path("reporter.secret"), []byte(secret), 0o600))
+	s.change(object{"budgets": object{
+		"models": object{"small": object{
+			"input_micros_per_million": 1_000_000, "output_micros_per_million": 5_000_000,
+			"max_output_tokens": 400,
+		}},
+		"reporter_secret_file": "reporter.secret",
+	}})
+	socket := s.path("agents.sock")
+	listener := must(ServeAgents(s.config, socket, Options{Session: "s1"}))(t)
+	defer listener.Close()
+	lead, most := NewAgent(socket, capability), uint64(600)
+	grant := Grant{
+		Operations: []OperationKind{IPCSend, MCPTool}, Resources: []string{"lead", "model.small"},
+		Calls: 5, Tokens: &most,
+	}
+	helper := must(lead.Spawn(ctx, "helper", grant))(t)
+	limits := must(helper.Budget(ctx))(t).Limits
+	equal(t, *limits.MaxTokens, 600)
+	equal(t, *limits.MaxNetworkBytes, 5000)
+	equal(t, limits.MaxCostMicros, nil)
+	more := uint64(1001)
+	grant.Tokens = &more
+	_, err := lead.Spawn(ctx, "other", grant)
+	equal(t, refused(t, err).Reason, "capability-not-granted")
+	check(t, listener.Close())
+
+	socket = s.path("interceptors.sock")
+	listener = must(ServeInterceptors(s.config, socket, Options{Session: "s1"}))(t)
+	defer listener.Close()
+	guard := NewInterceptor(socket)
+	asked := ModelRequest{Model: "small", InputTokens: 100, Capability: helper.Capability()}
+	_, err = guard.Reserve(ctx, asked)
+	failsWith(t, err, ErrGateway)
+	guard.ReporterSecret = secret
+	answer := uint64(300)
+	asked.MaxOutputTokens = &answer
+	held := must(guard.Reserve(ctx, asked))(t)
+	equal(t, held.ModelUsage, ModelUsage{Tokens: 400, CostMicros: 1600})
+	asked.MaxOutputTokens = nil
+	_, err = guard.Reserve(ctx, asked)
+	equal(t, refused(t, err).Reason, "budget-exhausted")
+	equal(t, refused(t, err).Held(), true)
+	counted := must(guard.Report(ctx, held.ID, "small", 90, 10))(t)
+	equal(t, counted, ModelUsage{Tokens: 100, CostMicros: 140})
+	must(guard.Reserve(ctx, asked))(t)
+	check(t, listener.Close())
+
+	// A gateway that starts again goes on with what the log says.
+	socket = s.path("agents2.sock")
+	listener = must(ServeAgents(s.config, socket, Options{Session: "s1"}))(t)
+	defer listener.Close()
+	equal(t, *must(NewAgent(socket, helper.Capability()).Budget(ctx))(t).Left.Tokens, 0)
+	equal(t, must(NewAgent(socket, capability).Budget(ctx))(t).Used.Tokens, 600)
+	check(t, listener.Close())
+	must(s.verify(s.log))(t)
+}
+
 func TestAnInterceptorOfSomebodyElse(t *testing.T) {
 	s := newSetup(t)
 	socket, ctx := s.path("interceptors.sock"), t.Context()

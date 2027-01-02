@@ -93,7 +93,7 @@ await helper.send("lead", "The build passes.");
 const message = await lead.receive(5000); // message.sender, message.text, message.tainted
 ```
 
-Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well.
+Give the program of the helper its `capability`. An `Agent` has the methods of `Workspace` as well. `spawn` also takes `tokens`, `cost_micros` and `network_bytes`, and `lead.budget()` says what is used and what is left.
 
 ## In front of something else
 
@@ -109,6 +109,15 @@ const checked = await guard.decide({
   arguments: { account },
   kinds: { account: "opaque" },
 });
+```
+
+With `budgets` in the configuration, the program that calls the model counts for them. [PLUGINS.md](../../docs/PLUGINS.md#count-tokens-and-money) has the rules.
+
+```ts
+const reporter = new Interceptor(socket, { reporterSecret });
+const model = "small-model";
+const held = await reporter.reserve({ model, inputTokens: 1200, maxOutputTokens: 2000 }); // before the request is sent
+await reporter.report(held.id, { model, inputTokens: 1180, outputTokens: 640 });
 ```
 
 ## Approvals

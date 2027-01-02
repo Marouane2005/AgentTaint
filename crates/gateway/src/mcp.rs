@@ -1,10 +1,12 @@
+use crate::budgets::{Bill, BudgetsConfig};
 use crate::interceptors::Action;
 use crate::mirror::{META_VERSION, Mirror, is_self_contained};
 use crate::rewind::Refusal;
 use crate::{Chain, Config, Gateway, Outcome, Permit, StartError, ToolConfig, explain};
+use agent_os_capabilities::Step;
 use agent_os_contracts::{
-    ActionRequest, ContractVersion, OperationKind, PolicyDecision, RiskTier, SourceKind, SpanId,
-    ToolCall, Trust, TypedArgument,
+    ActionRequest, ArgumentKind, ContractVersion, OperationKind, PolicyDecision, RiskTier,
+    SourceKind, SpanId, ToolCall, Trust, TypedArgument, Usage,
 };
 use agent_os_taint_engine::classify_argument;
 use serde_json::{Map, Value, json};
@@ -59,6 +61,16 @@ struct InFlight {
     origin: String,
     /// Its id in the journal, if a contract covers it and it is unsettled.
     call_id: Option<String>,
+    payer: Payer,
+}
+
+/// Whose budget the answer to a request counts against.
+enum Payer {
+    /// The session's own capability, if it has limits.
+    Session,
+    /// The action with this decision id.
+    Action(String),
+    Nobody,
 }
 
 /// Mediates one MCP session. The transport hands it every message, one JSON
@@ -71,6 +83,7 @@ pub struct McpFirewall {
     default_risk: RiskTier,
     in_flight: HashMap<InFlightKey, InFlight>,
     pub(crate) mirror: Mirror,
+    pub(crate) budgets: Option<BudgetsConfig>,
 }
 
 /// Channel and JSON-RPC id. Channels keep apart clients that count their
@@ -122,6 +135,7 @@ impl McpFirewall {
             default_risk: config.default_risk,
             in_flight: HashMap::new(),
             mirror: Mirror::default(),
+            budgets: config.budgets.clone(),
         }
     }
 
@@ -167,7 +181,12 @@ impl McpFirewall {
     /// an answer, which also closes the request.
     pub fn fail_on(&mut self, channel: &str, id: &Value, message: &str) -> Route {
         let request = self.in_flight.get_mut(&(channel.to_owned(), id.to_string()));
-        let text = match request.and_then(|request| request.call_id.take()) {
+        let (call_id, payer) = request.map_or((None, Payer::Nobody), |request| {
+            (request.call_id.take(), std::mem::replace(&mut request.payer, Payer::Nobody))
+        });
+        // Nothing came back, and what is said here did not come from there.
+        self.may_deliver(payer, 0);
+        let text = match call_id {
             Some(call) => {
                 self.gateway.lost(&self.session_id, &call);
                 Refusal::lost(&call, message).text(id)
@@ -206,14 +225,19 @@ impl McpFirewall {
         }
         let Some(method) = message.get("method") else {
             // The agent's answer to a request the server made.
-            return Route::Forward(message.to_string());
+            return self.pass(&message).map_or(Route::Drop, Route::Forward);
         };
         let method = method.as_str().unwrap_or_default().to_owned();
         if id.is_none() {
             // A call without an id could not be answered or traced.
             return match method.starts_with("notifications/") {
-                true if !self.note_cancel(channel, &method, &message) => Route::Drop,
-                true => Route::Forward(message.to_string()),
+                // Nothing is journaled that cannot be sent.
+                true => match self.pass(&message) {
+                    Some(text) if self.note_cancel(channel, &method, &message) => {
+                        Route::Forward(text)
+                    }
+                    _ => Route::Drop,
+                },
                 false => Route::Drop,
             };
         }
@@ -225,17 +249,30 @@ impl McpFirewall {
         }
         let params = message.get("params").cloned().unwrap_or_default();
         let mut call_id = None;
-        let (origin, forward) = match method.as_str() {
+        let (origin, forward, payer) = match method.as_str() {
             "tools/call" => match serde_json::from_value::<ToolCall>(params.clone()) {
                 Ok(call) => {
                     let origin = call.name.clone();
-                    match self.decide(call, params.get("_meta")) {
+                    let needs = self.needs(|| {
+                        call_message(&reply_to, &call.name, call.arguments.clone(), &params)
+                    });
+                    match self.decide(call, params.get("_meta"), needs) {
                         Ok(permit) => {
                             match self.gateway.intend(&permit, &reply_to, &params) {
                                 Ok(journaled) => call_id = journaled,
-                                Err(refusal) => return Route::Reply(refusal.text(&reply_to)),
+                                Err(refusal) => {
+                                    self.give_back(payer(&permit));
+                                    return Route::Reply(refusal.text(&reply_to));
+                                }
                             }
-                            (origin, call_message(&reply_to, &permit, &params))
+                            let request = permit.request();
+                            let arguments = request.arguments.iter();
+                            // From the permit, not from the client's message.
+                            let arguments =
+                                arguments.map(|(name, a)| (name.clone(), a.value.clone()));
+                            let (name, arguments) = (&request.target, arguments.collect());
+                            let message = call_message(&reply_to, name, arguments, &params);
+                            (origin, message.to_string(), payer(&permit))
                         }
                         Err(refusal) => {
                             let text = refused(&reply_to, &refusal, is_self_contained(&params));
@@ -248,14 +285,14 @@ impl McpFirewall {
             "resources/read" => {
                 let uri = params.get("uri").cloned().unwrap_or_default();
                 let arguments = Map::from_iter([("uri".to_owned(), uri.clone())]);
-                match self.decide(ToolCall { name: method.clone(), arguments }, params.get("_meta"))
-                {
-                    Ok(_) => {
-                        let mut out = Map::from_iter([("uri".to_owned(), uri)]);
-                        keep_protocol_fields(&mut out, &params);
-                        let message = json!({"jsonrpc": "2.0", "id": reply_to, "method": method, "params": out});
-                        (method.clone(), message)
-                    }
+                let mut out = Map::from_iter([("uri".to_owned(), uri)]);
+                keep_protocol_fields(&mut out, &params);
+                let message =
+                    json!({"jsonrpc": "2.0", "id": reply_to, "method": method, "params": out});
+                let needs = self.needs(|| message.clone());
+                let call = ToolCall { name: method.clone(), arguments };
+                match self.decide(call, params.get("_meta"), needs) {
+                    Ok(permit) => (method.clone(), message.to_string(), payer(&permit)),
                     Err(refusal) => {
                         // Reads have no result that could carry a refusal.
                         let message = explain(refusal.decision());
@@ -266,15 +303,57 @@ impl McpFirewall {
                     }
                 }
             }
-            "subscriptions/listen" if only_flags(&params) => (method.clone(), message),
-            known if PASS_THROUGH.contains(&known) => (method.clone(), message),
+            known
+                if PASS_THROUGH.contains(&known)
+                    || (known == "subscriptions/listen" && only_flags(&params)) =>
+            {
+                let Some(text) = self.pass(&message) else {
+                    let text = "not sent: the network budget is used up";
+                    return Route::Reply(error(&reply_to, -32001, text));
+                };
+                (method.clone(), text, Payer::Session)
+            }
             _ => return Route::Reply(error(&reply_to, -32601, "method is not mediated")),
         };
-        self.in_flight.insert(
-            (channel.to_owned(), reply_to.to_string()),
-            InFlight { method, origin, call_id },
-        );
-        Route::Forward(forward.to_string())
+        let request = InFlight { method, origin, call_id, payer };
+        self.in_flight.insert((channel.to_owned(), reply_to.to_string()), request);
+        Route::Forward(forward)
+    }
+
+    /// The text of a message that no decision is about, if the session has the
+    /// budget to send it.
+    fn pass(&mut self, message: &Value) -> Option<String> {
+        let text = message.to_string();
+        self.gateway.may_send(&self.session_id, text.len()).then_some(text)
+    }
+
+    /// What it takes to send `message`, if anything is counted.
+    fn needs(&self, message: impl FnOnce() -> Value) -> Usage {
+        let bytes = self.gateway.rights.as_ref().map_or(0, |_| message().to_string().len());
+        Usage { network_bytes: u64::try_from(bytes).unwrap_or(u64::MAX), ..Usage::default() }
+    }
+
+    /// Counts nothing for an action that was released and then not sent. If that
+    /// cannot be recorded, what was reserved stays counted.
+    fn give_back(&mut self, payer: Payer) {
+        if let Payer::Action(decision) = payer {
+            let bill = Bill::Action { decision, step: Step::Settle(Usage::default()) };
+            let _ = self.gateway.charge(&self.session_id, &bill);
+        }
+    }
+
+    /// Counts an answer that has arrived. If it does not fit, the agent must not
+    /// get it.
+    fn may_deliver(&mut self, payer: Payer, bytes: usize) -> bool {
+        match payer {
+            Payer::Session => self.gateway.may_receive(&self.session_id, bytes),
+            Payer::Action(decision) => {
+                let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+                let bill = Bill::Action { decision, step: Step::Finish(bytes) };
+                self.gateway.charge(&self.session_id, &bill).is_ok_and(|granted| granted == bytes)
+            }
+            Payer::Nobody => true,
+        }
     }
 
     /// [`Self::from_server`] for a transport with several channels. Whatever the
@@ -288,6 +367,9 @@ impl McpFirewall {
             return Route::Drop;
         }
         if message.contains_key("method") {
+            if !self.may_deliver(Payer::Session, text.len()) {
+                return Route::Drop;
+            }
             let content = json_text(message.get("params").unwrap_or(&Value::Null));
             let kept = content.is_empty()
                 || self
@@ -303,11 +385,19 @@ impl McpFirewall {
         let Some(request) = self.in_flight.remove(&(channel.to_owned(), id.to_string())) else {
             return Route::Drop;
         };
-        if let Some(call) = &request.call_id {
-            // On disk before the agent sees it, and without what is added below.
-            if let Err(refusal) = self.gateway.answered(&self.session_id, call, &message) {
-                return Route::Forward(refusal.text(&id));
-            }
+        // On disk before the agent sees it, and without what is added below. Also
+        // if the agent will not get it: the call took effect all the same.
+        let journaled = request
+            .call_id
+            .as_ref()
+            .map_or(Ok(()), |call| self.gateway.answered(&self.session_id, call, &message));
+        let is_paid = self.may_deliver(request.payer, text.len());
+        if let Err(refusal) = journaled {
+            return Route::Forward(refusal.text(&id));
+        }
+        if !is_paid {
+            let text = "result withheld: the network budget is used up";
+            return Route::Forward(error(&id, -32002, text));
         }
         let (source, trust) = match request.method.as_str() {
             "tools/call" => (
@@ -359,21 +449,23 @@ impl McpFirewall {
     }
 
     /// Runs the decision path for one call.
-    fn decide(&mut self, call: ToolCall, meta: Option<&Value>) -> Result<Permit, Outcome> {
+    fn decide(
+        &mut self,
+        call: ToolCall,
+        meta: Option<&Value>,
+        needs: Usage,
+    ) -> Result<Permit, Outcome> {
         let (operation, kinds) = (OperationKind::McpTool, BTreeMap::new());
         let action = Action { operation, target: call.name, arguments: call.arguments, kinds };
         let (mut request, risk) = self.typed(action);
         request.declared_lineage = declared_lineage(meta);
         let presented = meta.and_then(|m| m.get(META_APPROVAL)?.as_str());
-        let outcome = match meta.and_then(|m| m.get(META_CAPABILITY)) {
+        let chain = match meta.and_then(|m| m.get(META_CAPABILITY)) {
             // One that cannot be read must not fall back to the session's own.
-            Some(chain) => {
-                let chain = serde_json::from_value(chain.clone()).unwrap_or_default();
-                self.gateway.authorize_under(chain, request, risk, presented)
-            }
-            None => self.gateway.authorize(request, risk, presented),
+            Some(chain) => serde_json::from_value(chain.clone()).unwrap_or_default(),
+            None => self.gateway.own(),
         };
-        match outcome {
+        match self.gateway.authorize_use(chain, request, risk, presented, needs) {
             Outcome::Released(permit) => Ok(permit),
             refusal => Err(refusal),
         }
@@ -417,6 +509,33 @@ impl McpFirewall {
             None => self.gateway.authorize(request, risk, None),
         }
     }
+
+    /// Reserves what one request to a model may use. The model counts as a tool
+    /// called `model.<name>`, so capabilities and policies can name it.
+    #[cfg(unix)]
+    pub(crate) fn reserve_model(
+        &mut self,
+        model: &str,
+        arguments: Map<String, Value>,
+        needs: Usage,
+        chain: Option<Chain>,
+    ) -> Outcome {
+        let kinds = arguments.keys().map(|name| (name.clone(), ArgumentKind::Content)).collect();
+        let target = format!("model.{model}");
+        // Unlike other tools, this one is known to do nothing else.
+        let risk = self.tools.get(&target).map_or(RiskTier::Low, |tool| tool.risk);
+        let operation = OperationKind::McpTool;
+        let (request, _) = self.typed(Action { operation, target, arguments, kinds });
+        let chain = chain.unwrap_or_else(|| self.gateway.own());
+        self.gateway.authorize_use(chain, request, risk, None, needs)
+    }
+}
+
+fn payer(permit: &Permit) -> Payer {
+    match permit.is_metered {
+        true => Payer::Action(permit.decision().decision_id.clone()),
+        false => Payer::Nobody,
+    }
 }
 
 fn declared_lineage(meta: Option<&Value>) -> BTreeMap<String, Vec<SpanId>> {
@@ -431,13 +550,9 @@ fn declared_lineage(meta: Option<&Value>) -> BTreeMap<String, Vec<SpanId>> {
         .collect()
 }
 
-/// Builds the forwarded call from the permit, not from the client's message.
-fn call_message(id: &Value, permit: &Permit, params: &Value) -> Value {
-    let request = permit.request();
-    let arguments: Map<String, Value> =
-        request.arguments.iter().map(|(name, a)| (name.clone(), a.value.clone())).collect();
+fn call_message(id: &Value, name: &str, arguments: Map<String, Value>, params: &Value) -> Value {
     let mut out = Map::from_iter([
-        ("name".to_owned(), json!(request.target)),
+        ("name".to_owned(), json!(name)),
         ("arguments".to_owned(), arguments.into()),
     ]);
     keep_protocol_fields(&mut out, params);

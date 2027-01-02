@@ -6,6 +6,7 @@ import { text as readAll } from "node:stream/consumers";
 import {
   type AgentMessage,
   type ArgumentKind,
+  type CapabilityBudget,
   CONTRACT_VERSION,
   checkVersion,
   ContractError,
@@ -13,6 +14,7 @@ import {
   type PolicyDecision,
   type SourceKind,
   type Trust,
+  type Usage,
   type Verdict,
   readContract,
 } from "./contracts.ts";
@@ -494,9 +496,12 @@ export interface Action {
  */
 export class Interceptor {
   readonly #path: string;
+  readonly #secret: string | undefined;
 
-  constructor(socketPath: string) {
+  /** `reporterSecret` is for {@link reserve} and {@link report} only. */
+  constructor(socketPath: string, { reporterSecret }: { reporterSecret?: string } = {}) {
     this.#path = socketPath;
+    this.#secret = reporterSecret;
   }
 
   /** The session that everything counts for. */
@@ -520,9 +525,71 @@ export class Interceptor {
     return String((await this.#ask({ observe: { origin, content } }, "span"))["span"]);
   }
 
+  /**
+   * Sets aside what a request to a model may use, before it is sent. The model
+   * has to be in the operator's price table.
+   */
+  async reserve(request: ModelRequest): Promise<Reservation> {
+    const { model, inputTokens, maxOutputTokens, capability } = request;
+    const most = maxOutputTokens === undefined ? {} : { max_output_tokens: maxOutputTokens };
+    const who = capability === undefined ? {} : { capability };
+    const reserve = { model, input_tokens: inputTokens, ...most };
+    const asked = { reserve, reporter_secret: this.#secret, ...who };
+    const found = asObject((await this.#ask(asked, "reserved"))["reserved"]);
+    return { id: String(found?.["id"]), ...amounts(found) };
+  }
+
+  /**
+   * Replaces what was reserved by what the request came to. Without a report,
+   * all of it stays counted.
+   */
+  async report(id: string, used: ModelUsage): Promise<ModelAmounts> {
+    const { model, inputTokens, outputTokens } = used;
+    const usage = { id, model, input_tokens: inputTokens, output_tokens: outputTokens };
+    const { counted } = await this.#ask({ usage, reporter_secret: this.#secret }, "counted");
+    return amounts(asObject(counted));
+  }
+
   #ask(request: Json, expected: string): Promise<Json> {
     return askSocket(this.#path, { contract_version: CONTRACT_VERSION, ...request }, expected);
   }
+}
+
+function amounts(found: Json | undefined): ModelAmounts {
+  return { tokens: Number(found?.["tokens"]), costMicros: Number(found?.["cost_micros"]) };
+}
+
+export interface ModelRequest {
+  model: string;
+  inputTokens: number;
+  /** What the price table says if left out. */
+  maxOutputTokens?: number;
+  /** That of who asks, if agents have their own. */
+  capability?: unknown;
+}
+
+export interface ModelUsage {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface ModelAmounts {
+  tokens: number;
+  /** Millionths of the currency of the operator's price table. */
+  costMicros: number;
+}
+
+export interface Reservation extends ModelAmounts {
+  id: string;
+}
+
+/** What an agent may use, has used and has left. */
+export interface Budget {
+  limits: CapabilityBudget;
+  used: Usage & { calls: number; children: number };
+  /** Counts what those who started it have used too. `null` is no limit. */
+  left: { calls: number } & { [K in keyof Usage]: number | null };
 }
 
 export interface Grant {
@@ -533,6 +600,11 @@ export interface Grant {
   children?: number;
   /** An hour if left out. */
   minutes?: number;
+  /** This and the next two are the starter's own limits if left out. */
+  tokens?: number;
+  /** Millionths of the currency of the operator's price table. */
+  cost_micros?: number;
+  network_bytes?: number;
 }
 
 /**
@@ -567,6 +639,11 @@ export class Agent extends Workspace {
   async receive(waitMs = 0): Promise<AgentMessage | undefined> {
     const { message } = await this.ask({ receive: { wait_ms: waitMs } }, "message");
     return message === null ? undefined : readContract("AgentMessage", message);
+  }
+
+  /** What this agent may use, has used and has left. */
+  async budget(): Promise<Budget> {
+    return (await this.ask({ budget: {} }, "budget"))["budget"] as Budget;
   }
 
   protected override ask(request: Json, expected: string): Promise<Json> {

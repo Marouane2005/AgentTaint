@@ -55,6 +55,9 @@ fn readable(kind: EventKind) -> Option<&'static [&'static str]> {
             "decision/policy_digest",
             "decision/reason_code",
             "decision/verdict",
+            // Counted again after a restart.
+            "reserved",
+            "shortages",
         ],
         EventKind::InputObserved => &["bytes", "label", "source", "tainted", "to", "trust"],
         EventKind::CapabilityPresented => &[
@@ -107,6 +110,7 @@ fn readable(kind: EventKind) -> Option<&'static [&'static str]> {
         | EventKind::RoleChanged
         | EventKind::ControlAction
         | EventKind::PolicyActivated
+        | EventKind::BudgetCharged
         | EventKind::LogRecovered => return None,
     })
 }

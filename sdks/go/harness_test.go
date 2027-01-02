@@ -208,7 +208,7 @@ func (s *setup) addWorkspace() string {
 }
 
 // addAgents returns the capability of the agent the operator starts.
-func (s *setup) addAgents() []byte {
+func (s *setup) addAgents(more ...string) []byte {
 	s.t.Helper()
 	s.run("capability", "init", s.folder)
 	check(s.t, os.Mkdir(s.path("revoked"), 0o700))
@@ -217,10 +217,11 @@ func (s *setup) addAgents() []byte {
 		"agents":       object{"issuer_key": "issuer.key"},
 	})
 	files := must(filepath.EvalSymlinks(s.folder))(s.t) + "/workspace/*"
-	return s.run("capability", "issue", "--operation=ipc_send", "--operation=agent_spawn",
-		"--operation=file_open", "--operation=file_write", "--resource=lead", "--resource=lead/*",
-		"--resource="+files, "--agent=lead", "--session=s1", "--children=1",
-		"--key="+s.path("issuer.key"))
+	return s.run(append([]string{"capability", "issue", "--operation=ipc_send",
+		"--operation=agent_spawn", "--operation=file_open", "--operation=file_write",
+		"--operation=mcp_tool", "--resource=lead", "--resource=lead/*", "--resource=model.*",
+		"--resource=" + files, "--agent=lead", "--session=s1", "--children=1",
+		"--key=" + s.path("issuer.key")}, more...)...)
 }
 
 func (s *setup) lastDecision() DecisionRecord {

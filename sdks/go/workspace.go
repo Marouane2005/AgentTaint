@@ -142,6 +142,11 @@ type Grant struct {
 	Children uint32
 	// Minutes is how long it lasts. An hour if left out.
 	Minutes uint64
+	// Tokens, CostMicros and NetworkBytes are the starter's own limits if nil.
+	// CostMicros is in millionths of the currency of the operator's price table.
+	Tokens       *uint64
+	CostMicros   *uint64
+	NetworkBytes *uint64
 }
 
 // Agent is one of several agents that share a session, told apart by
@@ -167,6 +172,14 @@ func (a *Agent) Spawn(ctx context.Context, name string, grant Grant) (*Agent, er
 	request := map[string]any{
 		"name": name, "operations": grant.Operations, "resources": grant.Resources,
 		"calls": grant.Calls, "children": grant.Children, "minutes": grant.Minutes,
+	}
+	limits := map[string]*uint64{
+		"tokens": grant.Tokens, "cost_micros": grant.CostMicros, "network_bytes": grant.NetworkBytes,
+	}
+	for name, limit := range limits {
+		if limit != nil {
+			request[name] = *limit
+		}
 	}
 	var found struct {
 		Capability jsontext.Value `json:"capability"`
@@ -200,4 +213,30 @@ func (a *Agent) Receive(ctx context.Context, wait time.Duration) (*AgentMessage,
 		return nil, fmt.Errorf("%w: %w", ErrGateway, err)
 	}
 	return &message, nil
+}
+
+// Budget is what an agent may use, has used and has left. Left also counts what
+// those who started it have used, and is nil where there is no limit.
+type Budget struct {
+	Limits CapabilityBudget `json:"limits"`
+	Used   struct {
+		Calls    uint64 `json:"calls"`
+		Children uint64 `json:"children"`
+		Usage
+	} `json:"used"`
+	Left struct {
+		Calls        uint64  `json:"calls"`
+		Tokens       *uint64 `json:"tokens"`
+		CostMicros   *uint64 `json:"cost_micros"`
+		NetworkBytes *uint64 `json:"network_bytes"`
+	} `json:"left"`
+}
+
+// Budget asks what this agent may use, has used and has left.
+func (a *Agent) Budget(ctx context.Context) (Budget, error) {
+	var found struct {
+		Budget Budget `json:"budget"`
+	}
+	err := a.ask(ctx, "budget", struct{}{}, "budget", &found)
+	return found.Budget, err
 }

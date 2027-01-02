@@ -10,6 +10,7 @@ mod access;
 pub mod agents;
 mod anchors;
 mod approvals;
+mod budgets;
 mod collected;
 mod config;
 mod control;
@@ -21,6 +22,7 @@ mod http;
 pub mod interceptors;
 mod mcp;
 pub mod mcp_http;
+mod meter;
 mod mirror;
 #[cfg(not(fuzzing))]
 mod oidc;
@@ -43,6 +45,7 @@ pub use agent_os_capabilities::Chain;
 pub use anchors::anchor;
 use approvals::stop_file;
 pub use approvals::{Approver, ExportError, Resolution, ResolveError};
+pub use budgets::{BudgetsConfig, ModelPrice, usage};
 pub use config::{
     AgentsConfig, AnchoringConfig, CapabilityConfig, Config, ConfigError, FleetAccess,
     SignInConfig, TimestampConfig, ToolConfig, WorkspaceConfig,
@@ -57,12 +60,12 @@ use agent_os_audit_log::{
     ApprovalError, ApprovalLedger, KeyError, OpenError, Place, PrivacyError, Record, VerifyingKey,
     reveal,
 };
-use agent_os_capabilities::{CapabilityLedger, ids, is_id};
+use agent_os_capabilities::{CapabilityLedger, ids, is_id, is_metered};
 use agent_os_contracts::{
-    ActionRequest, ArgumentKind, AuditError, AuditSink, CapabilityClaims, ContractVersion,
-    DecisionRecord, EventKind, ObservedInput, PolicyDecision, PolicyEngine, PolicyInput,
-    ProvenanceReport, RiskTier, SourceKind, SpanId, TaintAnalyzer, TaintError, Trust, Verdict,
-    canonical_json, sha256_hex,
+    ActionRequest, ArgumentKind, AuditError, AuditSink, BudgetCharge, BudgetKind, CapabilityClaims,
+    CapabilityToken, ContractVersion, DecisionRecord, EventKind, ObservedInput, PolicyDecision,
+    PolicyEngine, PolicyInput, ProvenanceReport, RiskTier, SourceKind, SpanId, TaintAnalyzer,
+    TaintError, Trust, Usage, Verdict, canonical_json, sha256_hex,
 };
 use agent_os_policy_engine::{CedarPolicyEngine, PolicyLoadError};
 use agent_os_replay_db::{Recorder, Run};
@@ -96,6 +99,8 @@ pub enum StartError {
     PrivacyKeys(#[from] KeyError),
     #[error("cannot go on with this log: {0}")]
     Privacy(#[from] PrivacyError),
+    #[error("cannot go on with this log: what event {0} counts against budgets cannot be read")]
+    Uncounted(u64),
     #[error("cannot record: {0}")]
     Recording(#[from] std::io::Error),
 }
@@ -116,6 +121,8 @@ pub struct Permit {
     request: ActionRequest,
     decision: PolicyDecision,
     provenance: Option<ProvenanceReport>,
+    /// Something is reserved for it, and what it used has to be settled.
+    is_metered: bool,
 }
 
 impl Permit {
@@ -170,6 +177,8 @@ struct Rights {
     revocations: PathBuf,
     /// Capabilities whose claims are in the log.
     introduced: BTreeMap<String, CapabilityClaims>,
+    /// The first event whose amounts could not be read.
+    uncounted: Option<u64>,
 }
 
 pub struct Gateway {
@@ -213,12 +222,21 @@ impl Memory {
                 own: Chain::new(),
                 revocations: capabilities.revocations_dir.clone(),
                 introduced: BTreeMap::new(),
+                uncounted: None,
             });
         let swarms = config.agents.as_ref().map(Swarms::new).transpose()?;
         let approvals = ApprovalLedger::new(approver);
         let (observed, activations) = (HashMap::new(), Vec::new());
         let journal = config.rewind.as_ref().map(|_| rewind::Journal::default());
         Ok(Self { approvals, rights, swarms, observed, activations, journal })
+    }
+
+    /// Fails if something that was used up could not be counted.
+    fn check(&self) -> Result<(), StartError> {
+        match self.rights.as_ref().and_then(|rights| rights.uncounted) {
+            Some(sequence) => Err(StartError::Uncounted(sequence)),
+            None => Ok(()),
+        }
     }
 
     /// Replays one verified audit record.
@@ -288,6 +306,7 @@ impl Gateway {
             Err(_) => {}
         })?;
         readable?;
+        memory.check()?;
         policy_bundle::activate(config, &memory.activations, &mut audit, now)?;
         if let Some((rewind, journal)) = config.rewind.as_ref().zip(memory.journal.take()) {
             memory.journal =
@@ -472,8 +491,7 @@ impl Gateway {
         risk: RiskTier,
         approval: Option<&str>,
     ) -> Outcome {
-        let own = self.rights.as_ref().map(|r| r.own.clone()).unwrap_or_default();
-        self.authorize_under(own, request, risk, approval)
+        self.authorize_under(self.own(), request, risk, approval)
     }
 
     /// [`Self::authorize`] for an agent that presents a capability of its own,
@@ -485,13 +503,30 @@ impl Gateway {
         risk: RiskTier,
         approval: Option<&str>,
     ) -> Outcome {
+        self.authorize_use(chain, request, risk, approval, Usage::default())
+    }
+
+    /// [`Self::authorize_under`] for an action that uses up more than a call.
+    /// `needs` is reserved if it is released, and has to be there.
+    fn authorize_use(
+        &mut self,
+        chain: Chain,
+        request: ActionRequest,
+        risk: RiskTier,
+        approval: Option<&str>,
+        needs: Usage,
+    ) -> Outcome {
+        // What a model reads and writes was handed in to be counted.
+        let counts = self.rights.is_some() && (is_metered(&chain) || needs.tokens > 0);
+        let needs = if counts { needs } else { Usage::default() };
         self.begin(|| Call::Authorize {
             chain: chain.clone(),
             request: request.clone(),
             risk,
             approval: approval.map(str::to_owned),
+            needs,
         });
-        let outcome = self.decide(chain, request, risk, approval, None);
+        let outcome = self.decide(chain, request, risk, approval, None, needs);
         match self.finish() {
             Ok(()) => outcome,
             Err(_) => Outcome::Blocked(withdrawn(outcome.decision())),
@@ -506,6 +541,7 @@ impl Gateway {
         risk: RiskTier,
         approval: Option<&str>,
         objection: Option<&str>,
+        needs: Usage,
     ) -> Outcome {
         let started = Instant::now();
         let holder = self.rights.as_ref().and_then(|r| r.ledger.holder(&chain).ok());
@@ -615,8 +651,28 @@ impl Gateway {
         if self.world.ask(true, || started.elapsed() > limit) {
             decision = fail("decision-timeout");
         }
-        if let Some(swarms) = &mut self.swarms {
+        // Reservations have no text, so two of one size are not the same call. A
+        // request that the gateway sends itself has all of it.
+        let is_reservation = needs.tokens > 0 && needs.network_bytes == 0;
+        if let Some(swarms) = self.swarms.as_mut().filter(|_| !is_reservation) {
             swarms.hold_repeats(&mut decision, spent.is_some(), now);
+        }
+        let mut shortages = match &self.rights {
+            Some(rights) if right.is_ok() => rights.ledger.budgets.shortages(&chain, &needs),
+            _ => Vec::new(),
+        };
+        let is_agreed = spent.as_ref().is_some_and(|claims| {
+            self.rights.as_ref().is_some_and(|r| r.ledger.budgets.was_shown(&claims.decision_id))
+        });
+        if !shortages.is_empty() {
+            let rule = "budget-exhausted".to_owned();
+            if decision.verdict == Verdict::Allow && !is_agreed {
+                decision.verdict = Verdict::Confirm;
+                decision.reason_code = rule.clone();
+                decision.matched_rules.insert(0, rule);
+            } else {
+                decision.matched_rules.push(rule);
+            }
         }
         if denied {
             decision = fail("denied-by-approver");
@@ -630,8 +686,15 @@ impl Gateway {
         if stopped {
             decision = fail("session-stopped");
         }
+        if decision.verdict == Verdict::Block {
+            // There are other reasons, and nobody can approve it.
+            shortages.clear();
+        }
 
+        let is_metered = decision.verdict == Verdict::Allow && !needs.is_zero();
         let record = DecisionRecord {
+            reserved: is_metered.then_some(needs),
+            shortages,
             decision,
             action: redact(request.clone()),
             approval: spent,
@@ -654,7 +717,7 @@ impl Gateway {
             return Outcome::Blocked(fail("audit-unavailable"));
         }
         if let Some(rights) = &mut self.rights {
-            rights.count(&record);
+            rights.count(&record, &chain);
         }
         if let Some(swarms) = &mut self.swarms {
             swarms.count(&record.decision, decided_at);
@@ -662,7 +725,8 @@ impl Gateway {
         let decision = record.decision;
         match decision.verdict {
             Verdict::Allow => {
-                Outcome::Released(Permit { request, decision, provenance: input.provenance })
+                let provenance = input.provenance;
+                Outcome::Released(Permit { request, decision, provenance, is_metered })
             }
             Verdict::Confirm => {
                 self.parts.approvals.hold(&decision, &session);
@@ -801,11 +865,17 @@ impl Rights {
     fn restore(&mut self, record: &Record) {
         let payload = record.payload.get();
         match record.event.kind {
-            EventKind::Decision => {
-                if let Ok(found) = serde_json::from_str(payload) {
-                    self.count(&found);
+            EventKind::Decision => match serde_json::from_str(payload) {
+                Ok(found) => self.count(&found, &[]),
+                Err(_) => self.uncounted = self.uncounted.or(Some(record.event.sequence)),
+            },
+            EventKind::BudgetCharged => match serde_json::from_str::<BudgetCharge>(payload) {
+                Ok(charge) => {
+                    let decision = record.event.decision_id.as_deref();
+                    self.ledger.budgets.apply(decision, &charge);
                 }
-            }
+                Err(_) => self.uncounted = self.uncounted.or(Some(record.event.sequence)),
+            },
             EventKind::CapabilityRevoked => {
                 let payload: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
                 if let Some(id) = payload.get("capability").and_then(|id| id.as_str()) {
@@ -826,9 +896,20 @@ impl Rights {
         }
     }
 
-    fn count(&mut self, record: &DecisionRecord) {
+    /// `chain` is empty for a decision from before a restart.
+    fn count(&mut self, record: &DecisionRecord, chain: &[CapabilityToken]) {
+        let id = &record.decision.decision_id;
+        if record.decision.verdict == Verdict::Confirm && !record.shortages.is_empty() {
+            self.ledger.budgets.show(id);
+        }
         if record.decision.verdict == Verdict::Allow {
             self.ledger.record(&record.capabilities);
+            if let Some(amount) = record.reserved {
+                let is_agreed =
+                    record.shortages.iter().any(|s| s.budget == BudgetKind::NetworkBytes);
+                let ids = &record.capabilities;
+                self.ledger.budgets.reserve(id, ids, amount, chain, is_agreed);
+            }
         }
     }
 }

@@ -6,7 +6,7 @@
  * with another major version is refused.
  */
 
-export const CONTRACT_VERSION = "1.9";
+export const CONTRACT_VERSION = "1.10";
 
 /** A message is malformed or of a version this package does not know. */
 export class ContractError extends Error {
@@ -87,6 +87,11 @@ function nullable<T>(inner: Reader<T>): Reader<T | null> {
   return (value, where) => (value === undefined || value === null ? null : inner(value, where));
 }
 
+/** A field that is left out if it is absent or null. */
+function omitted<T>(inner: Reader<T>): Reader<T | undefined> {
+  return (value, where) => nullable(inner)(value, where) ?? undefined;
+}
+
 /** A field that may be absent in a message. */
 function optional<T>(inner: Reader<T>, absent: () => T): Reader<T> {
   return (value, where) => (value === undefined ? absent() : inner(value, where));
@@ -165,7 +170,8 @@ const SpanRole = oneOf(
 const EventKind = oneOf(
   "decision", "input_observed", "approval_consumed", "approval_granted", "approval_denied",
   "capability_revoked", "capability_presented", "agent_spawned", "sandbox_ran", "session_stopped",
-  "role_changed", "control_action", "policy_activated", "call_journaled", "log_recovered",
+  "role_changed", "control_action", "policy_activated", "call_journaled",
+  "budget_charged", "log_recovered",
 );
 const SealKind = oneOf("head", "checkpoint");
 const closed = { closed: true };
@@ -313,6 +319,25 @@ const AuditEvent = object(
 );
 export type AuditEvent = Read<typeof AuditEvent>;
 
+/** An amount of everything that is counted against budgets. */
+const Usage = object("Usage", {
+  tokens: whole(64),
+  /** Millionths of the currency of the operator's price table. */
+  cost_micros: whole(64),
+  network_bytes: whole(64),
+});
+export type Usage = Read<typeof Usage>;
+
+/** A budget that is used up, or too small for an action. */
+const BudgetShortage = object("BudgetShortage", {
+  capability: text,
+  budget: oneOf("tokens", "cost_micros", "network_bytes"),
+  limit: whole(64),
+  used: whole(64),
+  wanted: whole(64),
+});
+export type BudgetShortage = Read<typeof BudgetShortage>;
+
 /** Payload of a decision event. */
 const DecisionRecord = object("DecisionRecord", {
   decision: PolicyDecision,
@@ -324,8 +349,14 @@ const DecisionRecord = object("DecisionRecord", {
     return found.length > 0 ? found : undefined;
   },
   /** How long the gateway took, in microseconds. */
-  decided_in_us: (value, where): number | undefined =>
-    nullable(whole(64))(value, where) ?? undefined,
+  decided_in_us: omitted(whole(64)),
+  /** What was set aside for it before it was released. */
+  reserved: omitted(Usage),
+  /** Why it was held with the reason `budget-exhausted`. */
+  shortages: (value, where): BudgetShortage[] | undefined => {
+    const found = optional(list(BudgetShortage), () => [])(value, where);
+    return found.length > 0 ? found : undefined;
+  },
 });
 export type DecisionRecord = Read<typeof DecisionRecord>;
 
@@ -344,6 +375,21 @@ const Seal = object(
 );
 export type Seal = Read<typeof Seal>;
 
+/** Without one of the last three, there is no limit of that kind. */
+const CapabilityBudget = object(
+  "CapabilityBudget",
+  {
+    max_calls: whole(64),
+    max_children: whole(32),
+    max_tokens: omitted(whole(64)),
+    /** Millionths of the currency of the operator's price table. */
+    max_cost_micros: omitted(whole(64)),
+    max_network_bytes: omitted(whole(64)),
+  },
+  closed,
+);
+export type CapabilityBudget = Read<typeof CapabilityBudget>;
+
 const CapabilityClaims = object(
   "CapabilityClaims",
   {
@@ -353,7 +399,7 @@ const CapabilityClaims = object(
     session_id: text,
     operations: list(OperationKind),
     resources: ids,
-    budget: object("CapabilityBudget", { max_calls: whole(64), max_children: whole(32) }, closed),
+    budget: CapabilityBudget,
     expires_at_ms: whole(64),
     revocation_id: text,
     parents: list(text),

@@ -11,13 +11,25 @@ const svg = (tag, attributes) => {
 
 let stopping = null;
 
-function meter(label, used, most) {
+function meter(label, used, most, write = number.format) {
   const bar = el("i", {});
   bar.style.transform = `scaleX(${most ? Math.min(1, used / most) : 1})`;
   return el("div", { class: used >= most ? "budget spent" : "budget" },
-    el("span", {}, label), el("b", {}, `${number.format(used)} / ${number.format(most)}`),
-    el("span", { class: "bar-line", role: "meter", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": most, "aria-valuenow": Math.min(used, most) }, bar));
+    el("span", {}, label), el("b", {}, `${write(used)} / ${write(most)}`),
+    el("span", { class: "bar-line", role: "meter", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": most, "aria-valuenow": Math.min(used, most), "aria-valuetext": `${write(used)} of ${write(most)}` }, bar));
 }
+
+// The limits of a capability are optional. What is counted without one is shown
+// all the same.
+function counted({ claims, used }) {
+  return Object.entries(COUNTED).map(([kind, [label, write]]) => {
+    const most = claims.budget[`max_${kind}`];
+    if (most !== undefined) return meter(label, used[kind], most, write);
+    return used[kind] ? el("div", { class: "budget" }, el("span", {}, label), el("b", {}, write(used[kind]))) : null;
+  });
+}
+
+const isShort = ({ claims, used }) => Object.keys(COUNTED).some((kind) => claims.budget[`max_${kind}`] > 0 && used[kind] >= claims.budget[`max_${kind}`]);
 
 function stateOf(grant, isStopped) {
   const now = Date.now() + clockSkew;
@@ -25,6 +37,7 @@ function stateOf(grant, isStopped) {
   if (grant.revoked) return ["BLOCK", "Revoked"];
   if (grant.claims.expires_at_ms <= now) return ["read", "Expired"];
   if (grant.calls >= grant.claims.budget.max_calls) return ["BLOCK", "Used up"];
+  if (isShort(grant)) return ["CONFIRM", "Budget used up, waits for approval"];
   const minutes = Math.ceil((grant.claims.expires_at_ms - now) / 60000);
   return ["ALLOW", `Valid for ${number.format(minutes)} min`];
 }
@@ -62,7 +75,7 @@ async function showAgents() {
       el("dl", { class: "facts" }, el("dt", {}, "May"), el("dd", {}, claims.operations.map(words).join(", ")),
         el("dt", {}, "On"), el("dd", { class: "value" }, claims.resources.join("\n"))),
       el("div", { class: "budgets" }, meter("Actions", grant.calls, claims.budget.max_calls),
-        claims.budget.max_children || grant.children ? meter("Helpers", grant.children, claims.budget.max_children) : null, done(claims.subject_agent)));
+        claims.budget.max_children || grant.children ? meter("Helpers", grant.children, claims.budget.max_children) : null, ...counted(grant), done(claims.subject_agent)));
     row.style.setProperty("--depth", Math.min(depth, 4));
     return row;
   });

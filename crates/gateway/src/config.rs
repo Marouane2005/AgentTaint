@@ -1,4 +1,5 @@
 use crate::Role;
+use crate::budgets::BudgetsConfig;
 use crate::policy_bundle::{Activation, BundleError, PolicyBundleConfig};
 use crate::privacy::PrivacyConfig;
 use crate::rewind::RewindConfig;
@@ -32,6 +33,12 @@ pub enum ConfigError {
     Exposed(PathBuf),
     #[error("agents can only be told apart by their capabilities, and none are configured")]
     AgentsWithoutCapabilities,
+    #[error("budgets are limits of capabilities, and none are configured")]
+    BudgetsWithoutCapabilities,
+    #[error(
+        "the model endpoint {0:?} must be like http://host:port: requests can only be counted where they can be read"
+    )]
+    ModelEndpoint(String),
     #[error("{0} is not valid:\n{1}")]
     Policy(PathBuf, String),
     #[error("the policy bundle is refused: {0}")]
@@ -293,6 +300,10 @@ pub struct Config {
     pub capabilities: Option<CapabilityConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<AgentsConfig>,
+    /// What models cost and who may report their use. Limits need no more than
+    /// `capabilities`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<BudgetsConfig>,
     /// Everything needed to make the decisions again goes to this file, in clear
     /// text unless there is `privacy`. Off if left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,6 +414,7 @@ impl Config {
             workspace: None,
             capabilities: None,
             agents: None,
+            budgets: None,
             recording: None,
             rewind: None,
             sign_in: None,
@@ -496,6 +508,12 @@ impl Config {
             }
             agents.issuer_key = agents.issuer_key.take().map(|file| base.join(file));
         }
+        if let Some(budgets) = &mut config.budgets {
+            if config.capabilities.is_none() {
+                return Err(ConfigError::BudgetsWithoutCapabilities);
+            }
+            budgets.settle(base)?;
+        }
         if let Some(workspace) = &mut config.workspace {
             let real = |path: &Path| {
                 std::fs::canonicalize(path)
@@ -520,6 +538,8 @@ impl Config {
             ];
             let issuer_key = config.agents.iter().filter_map(|a| a.issuer_key.as_ref());
             let client_secret = config.sign_in.iter().filter_map(|s| s.client_secret_file.as_ref());
+            let reporter = config.budgets.iter();
+            let reporter = reporter.filter_map(|b| b.reporter_secret_file.as_ref());
             let fleet_key = config.fleet.iter().map(|f| &f.public_key);
             let bundle = config.policy_bundle.iter();
             let bundle = bundle.flat_map(|b| b.publisher_public_keys.iter().chain([&b.file]));
@@ -529,6 +549,7 @@ impl Config {
             let more = of_capabilities
                 .chain(issuer_key)
                 .chain(client_secret)
+                .chain(reporter)
                 .chain(fleet_key)
                 .chain(witness)
                 .chain(certificates.map(|a| &a.certificates))

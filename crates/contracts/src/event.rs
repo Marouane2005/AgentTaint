@@ -1,4 +1,4 @@
-use crate::{ActionRequest, ApprovalClaims, ContractVersion, PolicyDecision};
+use crate::{ActionRequest, ApprovalClaims, BudgetKind, ContractVersion, PolicyDecision, Usage};
 use serde::{Deserialize, Serialize};
 
 /// Previous-hash link of the first event.
@@ -38,6 +38,8 @@ pub enum EventKind {
     /// A call that a contract covers was about to be forwarded, was forwarded,
     /// got its answer or came into doubt, or an operator settled one.
     CallJournaled,
+    /// Tokens, money or network bytes were counted against capabilities.
+    BudgetCharged,
     /// Bytes past the signed head were discarded after an interrupted append.
     LogRecovered,
 }
@@ -72,6 +74,37 @@ pub struct DecisionRecord {
     /// How long the gateway took, in microseconds, up to writing this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_in_us: Option<u64>,
+    /// Counted against the budget of each of these capabilities, until a
+    /// [`EventKind::BudgetCharged`] event with this decision id says what it
+    /// really came to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved: Option<Usage>,
+    /// The budgets that are used up, or too small for this action.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortages: Vec<BudgetShortage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetShortage {
+    /// Whose budget it is.
+    pub capability: String,
+    pub budget: BudgetKind,
+    pub limit: u64,
+    pub used: u64,
+    /// What the action would have taken at least.
+    pub wanted: u64,
+}
+
+/// Payload of an [`EventKind::BudgetCharged`] event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetCharge {
+    pub capabilities: Vec<String>,
+    /// If the event has a decision id, everything that this action used or
+    /// reserved so far. It takes the place of the amount before. Without one,
+    /// it is added.
+    pub used: Usage,
+    /// Nothing more is counted for this action.
+    pub settled: bool,
 }
 
 /// What a collector knows about its copy of a log, stored next to the copy.

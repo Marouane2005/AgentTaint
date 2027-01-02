@@ -152,6 +152,7 @@ impl Approver {
                     | EventKind::CapabilityRevoked
                     | EventKind::PolicyActivated
                     | EventKind::CallJournaled
+                    | EventKind::BudgetCharged
                     | EventKind::LogRecovered => {}
                 }
             }

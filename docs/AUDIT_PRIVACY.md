@@ -32,7 +32,7 @@ A `recording` has everything the agent read and wrote. With `privacy`, in either
 
 With [`rewind`](REWIND_LAYER.md), the log has an event for every step of a call. These are encrypted in both modes as well. After a crash, the gateway and the operator need the business key, the amounts and the hashes of what was sent and answered, and nobody could settle a call from keyed hashes. So with `hash`, whoever has the keys can read business keys, JSON-RPC ids, amounts and the operators' notes, but still no arguments or results, which the journal never has.
 
-The commands under `agenttaint-gateway rewind` take the keys from the configuration, and stop if one is missing.
+The commands under `agenttaint-gateway rewind`, and `capability usage`, take the keys from the configuration, and stop if one is missing.
 
 ## What stays readable
 
@@ -43,6 +43,7 @@ Everything that is not in this list is hidden, also what a later version adds.
 - The verdict, its reason, the rules that matched, and which part of which argument was tainted.
 - Whether content was trusted, and its size.
 - Capabilities, agents that were started, approvals, denials, stops and changes of the policy.
+- What was reserved and used of the budgets for tokens, money and network bytes.
 - Exit codes, durations and limits of commands, and which system calls a sandbox refused.
 - Of a journaled call: its tool and id, each step, how far its business key can be trusted, and what an operator decided on which kind of evidence. Not the business key, the JSON-RPC id, amounts, notes, or hashes of arguments and answers.
 

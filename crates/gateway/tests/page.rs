@@ -12,6 +12,7 @@ mod support;
 use agent_os_audit_log::{Mode, read_verifying_key};
 use agent_os_contracts::{OperationKind, ResourceScope, SourceKind, Trust};
 use agent_os_gateway::agents::Spawn;
+use agent_os_gateway::interceptors::Interceptors;
 use agent_os_gateway::workspace::{Workspace, ask, bind};
 use agent_os_gateway::{AgentsConfig, Chain, Config, HttpRequest, McpFirewall, SignInConfig};
 use agent_os_policy_engine::Preset;
@@ -25,6 +26,7 @@ use support::provider::{CLIENT, Provider, SECRET};
 use support::*;
 
 const GATEWAY: &str = env!("CARGO_BIN_EXE_agenttaint-gateway");
+const REPORTER: &str = "a secret of the reporter, 32 long";
 const POLICY: &str = "\
 let partner = some destination in [\"partner.example\"];
 
@@ -43,6 +45,13 @@ fn office(provider: &Provider) -> Office {
         ..AgentsConfig::default()
     });
     std::fs::write(setup.path("client.secret"), SECRET).unwrap();
+    std::fs::write(setup.path("reporter.secret"), REPORTER).unwrap();
+    let price = json!({
+        "input_micros_per_million": 3_000_000, "output_micros_per_million": 15_000_000,
+        "max_output_tokens": 4_000,
+    });
+    let budgets = json!({"models": {"small": price}, "reporter_secret_file": "reporter.secret"});
+    setup.config.budgets = Some(serde_json::from_value(budgets).unwrap());
     let sign_in = json!({
         "issuer": provider.issuer, "client_id": CLIENT, "client_secret_file": "client.secret",
         "roles": {"/ops": "approver"},
@@ -65,11 +74,12 @@ fn mail(firewall: &mut McpFirewall, chain: &Chain, to: &str) {
 
 fn work(office: &Office, session: &str, was_careful: bool) {
     let root = office.setup.workspace();
-    let resources = ["email.*", "lead/*", "https://*", root.to_str().unwrap()];
+    let resources = ["email.*", "model.*", "lead/*", "https://*", root.to_str().unwrap()];
     let resources = resources.iter().flat_map(|r| ["--resource", r]);
     let operations = ["http_request", "shell_exec", "agent_spawn", "ipc_send"];
     let operations = operations.iter().flat_map(|o| ["--operation", o]);
-    let more = ["--children", "3", "--calls", "12"];
+    let more = ["--children", "3", "--calls", "12", "--network-bytes", "2000000"];
+    let more = [&more[..], &["--tokens", "50000", "--cost-micros", "400000"]].concat();
     let more: Vec<&str> = resources.chain(operations).chain(more).collect();
     let lead = office.grant_in(session, "lead", None, &more);
 
@@ -91,11 +101,20 @@ fn work(office: &Office, session: &str, was_careful: bool) {
 
     let helper = Spawn {
         name: "researcher".into(),
-        operations: vec![OperationKind::IpcSend, OperationKind::HttpRequest],
-        resources: ["https://api.corp.example/*", "lead/*"].map(|r| ResourceScope(r.into())).into(),
-        calls: 3,
+        operations: vec![
+            OperationKind::IpcSend,
+            OperationKind::HttpRequest,
+            OperationKind::McpTool,
+        ],
+        resources: ["https://api.corp.example/*", "lead/*", "model.small"]
+            .map(|r| ResourceScope(r.into()))
+            .into(),
+        calls: 5,
         children: 0,
         minutes: 30,
+        tokens: Some(20_000),
+        cost_micros: None,
+        network_bytes: Some(500_000),
     };
     let helper = firewall.gateway().spawn(session, lead.clone(), &helper).unwrap();
     for text in ["Found the figures.", "Done.", "One more."] {
@@ -116,6 +135,25 @@ fn work(office: &Office, session: &str, was_careful: bool) {
     std::fs::write(root.join("report.csv"), "region,total\nnorth,120\nsouth,97\n").unwrap();
     for command in ["cat report.csv", "ls missing", "rm report.csv"] {
         ask(&socket, &json!({"shell": {"command": command}})).unwrap();
+    }
+    let interceptors = Interceptors::new(Arc::clone(&firewall));
+    let socket = office.setup.path(&format!("{session}-models.sock"));
+    let listener = bind(&socket).unwrap();
+    std::thread::spawn(move || interceptors.serve(&listener));
+    let reporter = |mut request: Value| {
+        request["contract_version"] = json!("1.10");
+        request["reporter_secret"] = json!(REPORTER);
+        ask(&socket, &request).unwrap()
+    };
+    // The helper uses up its share, and has to wait.
+    for (chain, input, output) in [(&lead, 11_000, 2_500), (&helper, 18_000, 2_000)] {
+        let wanted = json!({"model": "small", "input_tokens": input, "max_output_tokens": output});
+        let answer = reporter(json!({"reserve": wanted, "capability": chain}));
+        let used = json!({
+            "id": answer["reserved"]["id"], "model": "small", "input_tokens": input,
+            "output_tokens": output,
+        });
+        assert!(reporter(json!({"usage": used}))["counted"].is_object(), "{answer}");
     }
     // The log has one writer; the next session needs it.
     *firewall.lock().unwrap() = balanced().firewall();

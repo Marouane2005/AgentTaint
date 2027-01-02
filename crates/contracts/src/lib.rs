@@ -21,12 +21,14 @@ pub const POLICY_SCHEMA: &str = include_str!("../policy/agenttaint.cedarschema")
 pub use action::{ActionRequest, ArgumentKind, OperationKind, RiskTier, ToolCall, TypedArgument};
 pub use approval::ApprovalClaims;
 pub use capability::{
-    AttenuationError, CapabilityBudget, CapabilityClaims, CapabilityToken, ResourceScope,
+    AttenuationError, BudgetKind, CapabilityBudget, CapabilityClaims, CapabilityToken,
+    ResourceScope, Usage,
 };
 pub use decision::{Evidence, PolicyDecision, PolicyInput, Verdict};
 pub use digest::{canonical_json, sha256_hex};
 pub use event::{
-    AuditEvent, CollectionAlarm, CollectionStatus, DecisionRecord, EventKind, GENESIS_HASH,
+    AuditEvent, BudgetCharge, BudgetShortage, CollectionAlarm, CollectionStatus, DecisionRecord,
+    EventKind, GENESIS_HASH,
 };
 pub use provenance::{
     AgentMessage, ArgumentSpan, EvidenceKind, ObservedInput, Provenance, ProvenanceReport,

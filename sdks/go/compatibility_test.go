@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"path/filepath"
@@ -63,6 +64,11 @@ var calls = map[string]func(ctx context.Context, socket string) (any, error){
 		}
 		return message.Text, nil
 	},
+	"budget": func(ctx context.Context, s string) (any, error) {
+		budget, err := NewAgent(s, []byte(`"*"`)).Budget(ctx)
+		unlimited := budget.Left.Tokens == nil && budget.Limits.MaxTokens == nil
+		return fmt.Sprint(budget.Used.Calls, budget.Left.Calls, unlimited), err
+	},
 }
 
 func payTo(ctx context.Context, socket, account string) (any, error) {
@@ -108,7 +114,7 @@ func TestCompatibility(t *testing.T) {
 	equal(t, len(corpus.Exchanges), len(calls))
 	results := map[string]any{
 		"hello": "s", "decide": "DE99GOOD", "observe": "*", "write": nil, "read": "hi",
-		"shell": "hi", "spawn": `"*"`, "send": nil, "receive": "done",
+		"shell": "hi", "spawn": `"*"`, "send": nil, "receive": "done", "budget": "2 98 true",
 	}
 	for _, exchange := range corpus.Exchanges {
 		t.Run(exchange.Name, func(t *testing.T) {

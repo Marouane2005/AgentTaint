@@ -153,10 +153,11 @@ fn invariant_16_the_host_refuses_a_module_of_another_major_version() {
     std::fs::create_dir_all(&folder).unwrap();
     let policy = check("block all when influenced;").0.unwrap();
     let mut module = compile(&policy).unwrap();
-    let current = format!("\"contract_version\":\"{}", ContractVersion::CURRENT);
+    let (name, version) = ("\"contract_version\":\"", ContractVersion::CURRENT);
+    let current = format!("{name}{version}");
     let at = module.windows(current.len()).position(|w| w == current.as_bytes()).unwrap();
     for (major, works) in [(b'1', true), (b'2', false)] {
-        module[at + current.len() - 3] = major;
+        module[at + name.len()] = major;
         let file = folder.join("policy.wasm");
         std::fs::write(&file, &module).unwrap();
         let host = concat!(env!("CARGO_MANIFEST_DIR"), "/host.mjs");

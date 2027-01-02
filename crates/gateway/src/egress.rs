@@ -4,11 +4,14 @@
 //! Plain HTTP requests are decided on in full. Of an HTTPS connection only the
 //! destination is visible: path, headers, body and answer are encrypted.
 
+use crate::budgets::ModelCall;
+use crate::http::TUNNEL_NEEDS;
+use crate::meter::{Counted, Meter};
 use crate::wire::{
     self, Reply, WireError, allow_body, finish, read_request, read_response, write_head,
 };
 use crate::{HttpRequest, McpFirewall, Outcome, explain};
-use agent_os_contracts::{SourceKind, Trust};
+use agent_os_contracts::{SourceKind, Trust, Usage};
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -152,20 +155,32 @@ impl Egress {
             headers,
             body: (!body.is_empty()).then_some(body),
         };
-        let outcome = {
+        let message = message(&checked, &url, &host).map_err(|e| Reply::text(400, e))?;
+        let mut needs = Usage { network_bytes: message.len() as u64, ..Usage::default() };
+        let (outcome, model) = {
             let mut firewall = self.firewall()?;
+            let model = match &firewall.budgets {
+                Some(budgets) => budgets.model_call(&url, &checked),
+                None => Ok(None),
+            };
+            let model = model.map_err(|why| Reply::text(403, format!("not sent: {why}")))?;
+            if let Some(model) = &model {
+                needs = Usage { network_bytes: needs.network_bytes, ..model.needs };
+            }
             let (agent, session) =
                 (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
-            firewall.gateway().authorize_http(&agent, &session, &checked, None)
+            let gateway = firewall.gateway();
+            (gateway.authorize_http_use(&agent, &session, &checked, None, needs), model)
         };
-        match outcome {
-            Ok(Outcome::Released(_)) => {}
+        let meter = match outcome {
+            Ok(Outcome::Released(permit)) => Meter::new(&self.firewall, &permit, needs),
             Ok(other) => return Err(refused(&other)),
             Err(error) => return Err(Reply::text(400, error)),
-        }
+        };
         let port = url.port_or_known_default().unwrap_or(80);
         let upstream = self.connect(url.host_str().unwrap_or_default(), port)?;
-        Err(self.fetch(&upstream, &checked, &url, &host)?)
+        let call = (&message[..], &checked, &url);
+        Err(self.fetch(&upstream, call, model.as_ref(), &meter)?)
     }
 
     /// Resolves and connects. Runs only after the destination was allowed,
@@ -213,26 +228,25 @@ impl Egress {
     fn fetch(
         &self,
         upstream: &TcpStream,
-        request: &HttpRequest,
-        url: &Url,
-        host: &str,
+        (message, request, url): (&[u8], &HttpRequest, &Url),
+        model: Option<&ModelCall>,
+        meter: &Meter,
     ) -> Result<Reply, Reply> {
-        let failed = |e: WireError| Reply::text(502, format!("the server failed: {e}"));
+        let failed = |error: WireError| match error {
+            WireError::Io(e) if is_over(&e) => {
+                Reply::text(403, "answer withheld: the network budget is used up")
+            }
+            other => Reply::text(502, format!("the server failed: {other}")),
+        };
         let io_failed = |e: io::Error| failed(e.into());
         upstream.set_read_timeout(Some(RESPONSE_TIMEOUT)).map_err(io_failed)?;
         upstream.set_write_timeout(Some(RESPONSE_TIMEOUT)).map_err(io_failed)?;
-        let length = request.body.as_ref().map_or(0, String::len).to_string();
-        let mut headers =
-            vec![("host", host), ("accept-encoding", "identity"), ("connection", "close")];
-        if request.body.is_some() || matches!(request.method.as_str(), "POST" | "PUT" | "PATCH") {
-            headers.push(("content-length", &length));
+        if let Some(model) = model {
+            // Until the server says what it came to, it could be all of it.
+            meter.set_model(model.needs);
         }
-        headers.extend(request.headers.iter().map(|(n, v)| (n.as_str(), v.as_str())));
-        let target = &url[Position::BeforePath..Position::AfterQuery];
-        let line = format!("{} {target} HTTP/1.1", request.method);
-        let mut out = upstream;
-        write_head(&mut out, &line, headers).map_err(io_failed)?;
-        out.write_all(request.body.as_deref().unwrap_or_default().as_bytes()).map_err(io_failed)?;
+        let mut upstream = Counted { stream: upstream, meter };
+        upstream.write_all(message).map_err(io_failed)?;
 
         let mut answer =
             read_response(BufReader::new(upstream), &request.method).map_err(failed)?;
@@ -241,6 +255,9 @@ impl Egress {
             return Err(Reply::text(502, "answer withheld: it is compressed and cannot be read"));
         }
         let body = answer.body.read_all(MAX_RESPONSE_BODY).map_err(failed)?;
+        if let Some(used) = model.and_then(|model| model.used(answer.status, &body)) {
+            meter.set_model(used);
+        }
         // Without the zeros, UTF-16 text can be recognised too.
         let mut seen = String::from_utf8_lossy(&body).replace('\0', "");
         let mut reply = Reply { status: answer.status, headers: Vec::new(), body };
@@ -270,17 +287,40 @@ impl Egress {
                 (firewall.agent_id().to_owned(), firewall.session_id().to_owned());
             firewall.gateway().authorize_connect(&agent, &session, &origin, None)
         };
-        if !matches!(outcome, Outcome::Released(_)) {
-            return Err(refused(&outcome));
-        }
+        let meter = match &outcome {
+            Outcome::Released(permit) => Meter::new(&self.firewall, permit, TUNNEL_NEEDS),
+            _ => return Err(refused(&outcome)),
+        };
         let port = origin.port_or_known_default().unwrap_or(443);
         let upstream = self.connect(origin.host_str().unwrap_or_default(), port)?;
         // The answers cannot be read, but the log shows that there were some.
         self.observe(&format!("encrypted tunnel to {origin}"), String::new())?;
         // An error here means one side is gone, which ends the tunnel anyway.
-        let _ = relay(client, &upstream);
+        let _ = relay(client, &upstream, &meter);
         Ok(())
     }
+}
+
+/// The request as it goes to the server.
+fn message(request: &HttpRequest, url: &Url, host: &str) -> io::Result<Vec<u8>> {
+    let body = request.body.as_deref().unwrap_or_default();
+    let length = body.len().to_string();
+    let mut headers =
+        vec![("host", host), ("accept-encoding", "identity"), ("connection", "close")];
+    if request.body.is_some() || matches!(request.method.as_str(), "POST" | "PUT" | "PATCH") {
+        headers.push(("content-length", &length));
+    }
+    headers.extend(request.headers.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+    let target = &url[Position::BeforePath..Position::AfterQuery];
+    let mut out = Vec::new();
+    write_head(&mut out, &format!("{} {target} HTTP/1.1", request.method), headers)?;
+    out.extend_from_slice(body.as_bytes());
+    Ok(out)
+}
+
+/// Whether a transfer ended because the budget did.
+fn is_over(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::QuotaExceeded
 }
 
 /// A `Host` header as the origin it names, for comparing two spellings.
@@ -288,7 +328,7 @@ fn origin_of(host: &str) -> Option<Url> {
     Url::parse(&format!("http://{host}/")).ok()
 }
 
-fn relay(mut client: &TcpStream, mut upstream: &TcpStream) -> io::Result<()> {
+fn relay(mut client: &TcpStream, upstream: &TcpStream, meter: &Meter) -> io::Result<()> {
     client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
     // Unencrypted traffic could have been checked, so it may not hide in here.
     let mut first = [0];
@@ -300,13 +340,24 @@ fn relay(mut client: &TcpStream, mut upstream: &TcpStream) -> io::Result<()> {
         stream.set_read_timeout(Some(TUNNEL_IDLE))?;
         stream.set_write_timeout(Some(TUNNEL_IDLE))?;
     }
-    upstream.write_all(&first)?;
+    let counted = || Counted { stream: upstream, meter };
+    counted().write_all(&first)?;
+    // Without a limit the kernel can move the bytes on its own.
+    let is_counted = meter.is_on();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let _ = io::copy(&mut &*client, &mut &*upstream);
-            let _ = upstream.shutdown(Shutdown::Write);
+            let sent = match is_counted {
+                true => io::copy(&mut &*client, &mut counted()),
+                false => io::copy(&mut &*client, &mut &*upstream),
+            };
+            let end =
+                if sent.is_err_and(|e| is_over(&e)) { Shutdown::Both } else { Shutdown::Write };
+            let _ = upstream.shutdown(end);
         });
-        let _ = io::copy(&mut &*upstream, &mut &*client);
+        let _ = match is_counted {
+            true => io::copy(&mut counted(), &mut &*client),
+            false => io::copy(&mut &*upstream, &mut &*client),
+        };
         // Nothing more can come back, so there is no reason to keep sending.
         let _ = client.shutdown(Shutdown::Both);
         let _ = upstream.shutdown(Shutdown::Both);

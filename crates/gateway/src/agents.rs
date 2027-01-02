@@ -13,7 +13,7 @@ use agent_os_capabilities::{CapabilityError, delegate, ids, is_id};
 use agent_os_contracts::{
     ActionRequest, AgentMessage, ArgumentKind, CapabilityBudget, CapabilityClaims, ContractVersion,
     DecisionRecord, EventKind, OperationKind, PolicyDecision, ResourceScope, RiskTier, SourceKind,
-    TaintLabel, Trust, TypedArgument, Verdict,
+    TaintLabel, Trust, TypedArgument, Usage, Verdict,
 };
 use agent_os_kernel_bus::{Full, Mailboxes};
 use agent_os_scheduler::{Limits, Repeats, Swarm, Turns};
@@ -45,6 +45,13 @@ pub struct Spawn {
     #[serde(default)]
     pub children: u32,
     pub minutes: u64,
+    /// These three are the starter's own limits if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_bytes: Option<u64>,
 }
 
 /// Payload of an [`EventKind::AgentSpawned`] event.
@@ -187,6 +194,7 @@ impl Gateway {
             let mut id = [0u8; 16];
             getrandom::fill(&mut id).map(|()| hex::encode(id)).map_err(|e| e.to_string())
         })?;
+        let own = starter.map(|s| s.budget.clone()).unwrap_or_default();
         let claims = CapabilityClaims {
             contract_version: ContractVersion::CURRENT,
             issuer: "gateway".to_owned(),
@@ -194,15 +202,31 @@ impl Gateway {
             session_id: session.to_owned(),
             operations: new.operations.clone(),
             resources: new.resources.clone(),
-            budget: CapabilityBudget { max_calls: new.calls, max_children: new.children },
+            budget: CapabilityBudget {
+                max_calls: new.calls,
+                max_children: new.children,
+                max_tokens: new.tokens.or(own.max_tokens),
+                max_cost_micros: new.cost_micros.or(own.max_cost_micros),
+                max_network_bytes: new.network_bytes.or(own.max_network_bytes),
+            },
             expires_at_ms: starter.map_or(0, |s| s.expires_at_ms).min(expires),
             revocation_id: id,
             parents: ids(&chain),
         };
-        let wanted = json!({
+        let mut wanted = json!({
             "operations": new.operations, "resources": new.resources,
             "calls": new.calls, "children": new.children, "minutes": new.minutes,
         });
+        let amounts = [
+            ("tokens", new.tokens),
+            ("cost_micros", new.cost_micros),
+            ("network_bytes", new.network_bytes),
+        ];
+        for (name, amount) in amounts {
+            if let (Some(amount), Value::Object(wanted)) = (amount, &mut wanted) {
+                wanted.insert(name.to_owned(), json!(amount));
+            }
+        }
         // A replay does not have the key.
         let invalid = || Err("capability-invalid".to_owned());
         let longer: Result<Chain, String> = self.world.ask(invalid(), || {
@@ -223,7 +247,7 @@ impl Gateway {
             _ => Some("capability-invalid"),
         };
         let asked = request("", session, OperationKind::AgentSpawn, &agent, ("capability", wanted));
-        match self.decide(chain, asked, RiskTier::Low, None, objection) {
+        match self.decide(chain, asked, RiskTier::Low, None, objection, Usage::default()) {
             Outcome::Released(_) => {}
             outcome => return Err(refused(outcome)),
         }
@@ -275,7 +299,7 @@ impl Gateway {
         text: &str,
     ) -> Result<AgentMessage, Refusal> {
         let asked = request("", session, OperationKind::IpcSend, to, ("message", json!(text)));
-        let permit = match self.decide(chain, asked, RiskTier::Low, None, None) {
+        let permit = match self.decide(chain, asked, RiskTier::Low, None, None, Usage::default()) {
             Outcome::Released(permit) => permit,
             outcome => return Err(refused(outcome)),
         };
@@ -350,6 +374,8 @@ enum Ask {
         #[serde(default)]
         wait_ms: u64,
     },
+    /// What the agent may use and has used.
+    Budget {},
 }
 
 /// Serves the agents of one session.
@@ -404,7 +430,7 @@ impl Agents {
             }
         };
         let is = |name: &str| request.get(name).is_some();
-        let ask = match is("spawn") || is("send") || is("receive") {
+        let ask = match ["spawn", "send", "receive", "budget"].into_iter().any(is) {
             true => Some(serde_json::from_value(request.clone()).map_err(malformed)?),
             false => None,
         };
@@ -412,6 +438,9 @@ impl Agents {
             // Waiting takes no turn: whoever is to answer may need it.
             let patience = Duration::from_millis(wait_ms).min(MAX_PATIENCE);
             return Ok(json!({ "message": self.mail.receive(&agent, patience) }));
+        }
+        if let Some(Ask::Budget {}) = ask {
+            return Ok(json!({ "budget": lock(&self.firewall)?.gateway().budget(&chain) }));
         }
         let family = chain.first().map_or("", |token| token.claims.revocation_id.as_str());
         let weight = self.limits.weights.get(&agent).copied().unwrap_or(1);

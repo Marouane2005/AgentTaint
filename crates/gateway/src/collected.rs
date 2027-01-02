@@ -174,6 +174,7 @@ impl Known {
             | EventKind::ControlAction
             | EventKind::PolicyActivated
             | EventKind::CallJournaled
+            | EventKind::BudgetCharged
             | EventKind::LogRecovered => {}
         }
         self.rows.push(row);
