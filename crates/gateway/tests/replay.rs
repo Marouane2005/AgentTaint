@@ -4,10 +4,10 @@
 
 mod support;
 
-use agent_os_audit_log::read_verifying_key;
+use agent_os_audit_log::{Keyring, Mode, read_verifying_key};
 use agent_os_contracts::{OperationKind, ResourceScope, Verdict};
 use agent_os_gateway::agents::Spawn;
-use agent_os_gateway::replay::ReplayError;
+use agent_os_gateway::replay::{Replay, ReplayError};
 use agent_os_gateway::{
     AgentsConfig, Approver, Chain, HttpRequest, McpFirewall, Resolution, Route, StartError,
 };
@@ -46,7 +46,10 @@ fn mail(firewall: &mut McpFirewall, chain: Option<&Chain>, to: &str, amount: f64
 
 /// A session with everything that can influence a decision, and a restart.
 fn eventful() -> Office {
-    let mut setup = Setup::new(Preset::Balanced, vec!["*@corp.example".into()]).recorded();
+    eventful_in(Setup::new(Preset::Balanced, vec!["*@corp.example".into()]).recorded())
+}
+
+fn eventful_in(mut setup: Setup) -> Office {
     let limits = Limits { max_repeats: 3, ..Limits::default() };
     setup.config.agents = Some(AgentsConfig { issuer_key: Some(setup.path("issuer.key")), limits });
     let office = Office::in_setup(setup);
@@ -111,6 +114,27 @@ fn eventful() -> Office {
     assert_eq!(mail(&mut firewall, Some(&lead), "a@corp.example", 1.0), Verdict::Block);
     drop(firewall);
     office
+}
+
+#[test]
+fn invariant_12_a_replay_of_an_encrypted_log_needs_its_keys_and_nothing_more() {
+    let setup = Setup::new(Preset::Balanced, vec!["*@corp.example".into()]).recorded();
+    let office = eventful_in(setup.protected(Mode::Encrypt));
+    let setup = &office.setup;
+    let report = setup.check_replay();
+    assert!(report.decisions > 15, "{report:?}");
+    let decided = |log: Vec<Value>| -> Vec<_> {
+        log.into_iter().map(|e| e["payload"]["decision"]["reason_code"].clone()).collect()
+    };
+    assert_eq!(decided(log(setup)), decided(log(&eventful().setup)));
+
+    let key = read_verifying_key(&setup.path("log.pub")).unwrap();
+    let other = Keyring::create(&setup.path("other.keys")).unwrap();
+    for keys in [None, Some(other)] {
+        let replay = Replay::open(&setup.config.audit_log, key, &setup.path("recording")).unwrap();
+        let failed = replay.with_keys(keys).check().unwrap_err();
+        assert!(matches!(failed, ReplayError::Privacy(_)), "{failed}");
+    }
 }
 
 #[test]

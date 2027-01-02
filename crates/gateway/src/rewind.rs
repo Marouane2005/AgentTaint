@@ -8,9 +8,12 @@
 mod run;
 
 use crate::mcp::{META_CALL, META_SPAN};
+use crate::privacy::{Privacy, stored};
 use crate::world::Call;
 use crate::{Gateway, Permit, StartError};
-use agent_os_audit_log::{LogReader, Record, VerifyError, VerifyingKey};
+use agent_os_audit_log::{
+    Keyring, LogReader, Place, PrivacyError, Record, VerifyError, VerifyingKey, reveal,
+};
 use agent_os_contracts::{AuditError, AuditEvent, AuditSink, EventKind};
 use agent_os_rewind::{
     Contract, Entry, Event, Fence, Ledger, Metadata, Refused, Source, State, new_id, sha256,
@@ -50,6 +53,8 @@ pub enum JournalError {
     Audit(#[from] AuditError),
     #[error("cannot read the log: {0}")]
     Log(#[from] VerifyError),
+    #[error("cannot read the log: {0}")]
+    Privacy(#[from] PrivacyError),
 }
 
 /// What the audit log says about calls, and what it takes to add to it.
@@ -96,6 +101,7 @@ impl Journal {
         config: &RewindConfig,
         log: &Path,
         audit: &mut impl AuditSink,
+        privacy: Option<&Privacy>,
         now: u64,
     ) -> Result<Self, StartError> {
         let named =
@@ -111,9 +117,16 @@ impl Journal {
             let entry = Entry { epoch, event };
             let update = ledger.check(session, &entry).map_err(failed)?;
             let payload = serde_json::to_value(&entry).map_err(std::io::Error::from)?;
-            let kind = EventKind::CallJournaled;
+            let place = Place {
+                sequence: audit.next_sequence(),
+                session_id: session,
+                kind: EventKind::CallJournaled,
+                decision_id: None,
+                timestamp_ms: now,
+            };
+            let payload = stored(privacy, place, &payload)?;
             let event = audit
-                .append(session, kind, &payload, None, now)
+                .append(session, place.kind, &payload, None, now)
                 .map_err(|error| StartError::Rewind(error.to_string()))?;
             ledger.commit(update, event.sequence, now);
             Ok::<_, StartError>(())
@@ -140,10 +153,17 @@ pub(crate) fn is_start(record: &Record) -> bool {
         })
 }
 
-/// What the journal in a log says. A gateway may be writing to it.
-pub fn read(log: &Path, key: VerifyingKey) -> Result<Ledger, JournalError> {
+/// What the journal in a log says, which takes `keys` if the log is protected.
+/// A gateway may be writing to it.
+pub fn read(log: &Path, key: VerifyingKey, keys: Option<&Keyring>) -> Result<Ledger, JournalError> {
     let mut journal = Journal::default();
-    LogReader::new(log, key).read_new(|record| journal.restore(record))?;
+    let mut readable = Ok(());
+    LogReader::new(log, key).read_new(|record| match reveal(keys, record) {
+        Ok(record) => journal.restore(&record),
+        Err(error) if readable.is_ok() => readable = Err(error),
+        Err(_) => {}
+    })?;
+    readable?;
     Ok(journal.sound()?.ledger)
 }
 

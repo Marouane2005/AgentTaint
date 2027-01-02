@@ -16,6 +16,12 @@ After a crash, opening the log completes the other files from the journal. A rec
 
 Which approvals are spent is read back from the log, so a restart does not make one usable again. Denials are kept the same way. `LogReader` follows a log that another process is writing. `agenttaint-verify` checks a log offline with only the public key.
 
+## Protected payloads
+
+A `Keyring` hides what a payload says before it is appended: `protect` puts keyed hashes (HMAC-SHA-256) in place of all values that the caller does not list as readable, and with `Mode::Encrypt` adds the whole payload, encrypted with AES-256-GCM-SIV and bound to its place in the log and to its readable part. The chain covers what is stored, so nothing here needs a key to verify. `reveal` opens a record, and returns one in clear text as it is; without the right key, or if anything was changed, it fails. `show` does the same for a page that shows what it can. The log itself does not know what is sensitive: the gateway says that, in its `src/privacy.rs`.
+
+A key file has one key per line, the newest last. Every key has an id that is derived from it, and every protected record names one. Encryption is deterministic, which GCM-SIV is made for, so that a replay arrives at the same bytes. [docs/AUDIT_PRIVACY.md](../../docs/AUDIT_PRIVACY.md) has the rest.
+
 ## Anchors
 
 Whoever has the log key can sign another history. To notice that, `AuditLog::open_anchored` gives every checkpoint to parties outside. An `Anchor` is anything that can take one line of text for good:

@@ -4,12 +4,13 @@
 
 use crate::Chain;
 use crate::agents::Spawn;
+use agent_os_audit_log::{Keyring, PrivacyError, unseal};
 use agent_os_contracts::{ActionRequest, AuditError, RiskTier, SourceKind, Trust};
 use agent_os_replay_db::{Recorder, Step};
 use agent_os_rewind::Entry;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 
 /// A request to a gateway, as it is recorded.
@@ -87,13 +88,46 @@ impl World {
         }
     }
 
-    /// Nothing may come of a request that was not recorded.
-    pub fn finish(&mut self, next: u64) -> Result<(), AuditError> {
+    /// Nothing may come of a request that was not recorded. With `keys`, it is
+    /// recorded encrypted.
+    pub fn finish(&mut self, next: u64, keys: Option<&Keyring>) -> Result<(), AuditError> {
         let Self::Recorded(recorder, step) = self else { return Ok(()) };
         let Some(mut step) = step.take() else { return Ok(()) };
         step.next = next;
+        if let Some(keys) = keys {
+            let inside = json!({ "call": step.call, "answers": step.answers });
+            step.call =
+                keys.seal(&place_of(&step), &inside).map_err(|e| AuditError(e.to_string()))?;
+            step.answers.clear();
+        }
         recorder.add(&step).map_err(|e| AuditError(format!("cannot record: {e}")))
     }
+}
+
+fn place_of(step: &Step) -> Value {
+    json!({ "step": [step.first, step.next] })
+}
+
+/// Where the configuration of a run belongs that begins with event `first`.
+pub(crate) fn place_of_run(first: u64) -> Value {
+    json!({ "run": first })
+}
+
+/// A step as it was before [`World::finish`] encrypted it, if it did.
+pub(crate) fn open_step(mut step: Step, keys: Option<&Keyring>) -> Result<Step, PrivacyError> {
+    let place = place_of(&step);
+    let (mut inside, key) = unseal(keys, &place, step.call.take())?;
+    if key.is_none() {
+        step.call = inside;
+        return Ok(step);
+    }
+    let answers = inside.get_mut("answers").map(Value::take);
+    let Some(Value::Array(answers)) = answers else {
+        return Err(PrivacyError::Damaged(place.to_string()));
+    };
+    step.answers = answers;
+    step.call = inside.get_mut("call").map(Value::take).unwrap_or_default();
+    Ok(step)
 }
 
 #[cfg(test)]

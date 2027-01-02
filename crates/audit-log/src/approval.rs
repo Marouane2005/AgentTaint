@@ -143,6 +143,12 @@ impl ApprovalLedger {
             .map(|(id, _)| id.as_str())
     }
 
+    /// Whether the action was denied in this session, or waits for an answer.
+    pub fn knows(&self, action_digest: &str, session_id: &str) -> bool {
+        self.is_denied(action_digest, session_id)
+            || self.held_for(action_digest, session_id).next().is_some()
+    }
+
     /// Accepts a token once. The decision is spent as soon as this returns
     /// `Ok`, whatever happens to the action afterwards.
     pub fn redeem(

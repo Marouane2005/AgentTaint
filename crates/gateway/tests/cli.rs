@@ -203,3 +203,64 @@ fn verify_reports_tampering_and_broken_setups_do_not_start() {
         assert_eq!(evaluate().status.code(), Some(2), "started with {to}");
     }
 }
+
+#[test]
+fn a_protected_log_is_read_with_its_keys_and_verified_without() {
+    let dir = initialised();
+    let path = |name: &str| dir.path().join(name);
+    let ok = |arguments: &[&str], input: &str| {
+        let output = run(dir.path(), arguments, input);
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let fails = |arguments: &[&str]| {
+        let output = run(dir.path(), arguments, "");
+        assert!(!output.status.success() && output.stdout.is_empty(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let file = std::fs::read_to_string(path("agenttaint.json")).unwrap();
+    let mut config: Value = serde_json::from_str(&file).unwrap();
+    config["privacy"] = json!({"mode": "encrypt", "keys": "audit.keys"});
+    config["recording"] = json!("recording");
+    std::fs::write(path("agenttaint.json"), config.to_string()).unwrap();
+    let evaluate = ["evaluate", "--config", "agenttaint.json"];
+    let message = call(1, "email.send", json!({"to": "bob@corp.example"}));
+    let output = run(dir.path(), &evaluate, &message);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("audit.keys"), "{output:?}");
+    assert!(!path("audit.log").exists(), "it started without a key");
+
+    ok(&["audit-key", "init", "audit.keys"], "");
+    assert!(fails(&["audit-key", "init", "audit.keys"]).contains("audit.keys"));
+    run(dir.path(), &evaluate, &message);
+    ok(&["audit-key", "rotate", "audit.keys"], "");
+    run(dir.path(), &evaluate, &message);
+    let hashes = ok(&["audit-key", "hash", "audit.keys"], "bob@corp.example\n");
+    let log = std::fs::read_to_string(path("audit.log")).unwrap();
+    assert!(!log.contains("bob@") && hashes.lines().count() == 2);
+    assert!(hashes.lines().all(|hash| log.contains(hash)), "{hashes}");
+
+    ok(&["verify", "audit.log", "--public-key", "log.pub"], "");
+    let reveal = ["reveal", "audit.log", "--public-key", "log.pub", "--keys"];
+    let with = |file| [&reveal[..], &[file]].concat();
+    let clear = ok(&with("audit.keys"), "");
+    assert_eq!(clear.lines().count(), log.lines().count());
+    assert!(clear.lines().all(|event| event.contains("bob@corp.example")), "{clear}");
+    let replay =
+        ["replay", "audit.log", "--recording", "recording", "--public-key", "log.pub", "--keys"];
+    ok(&[&replay[..], &["audit.keys"]].concat(), "");
+    assert!(fails(&replay[..6]).contains("protected with the key"));
+    ok(&["audit-key", "init", "other.keys"], "");
+    assert!(fails(&with("other.keys")).contains("protected with the key"));
+
+    let export = ["export", "--config", "agenttaint.json", "--key", "approver.key"];
+    let more = ["--log-public-key", "log.pub", "--approver", "dana", "bundle"];
+    ok(&[&export[..], &more].concat(), "");
+    let keys = ["approver.pub", "log.pub"].map(|name| read_verifying_key(&path(name)).unwrap());
+    verify(&path("bundle"), &keys[0], &keys[1]).unwrap();
+    let events = std::fs::read_to_string(path("bundle/events.ndjson")).unwrap();
+    assert!(events.contains("email.send") && !events.contains("bob@"), "{events}");
+
+    // An event that somebody changed is not even decrypted.
+    std::fs::write(path("audit.log"), log.replacen("CONFIRM", "ALLOW", 1)).unwrap();
+    assert!(fails(&with("audit.keys")).contains("NOT INTACT"));
+}

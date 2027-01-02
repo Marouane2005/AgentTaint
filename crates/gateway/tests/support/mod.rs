@@ -8,11 +8,12 @@ pub mod office;
 pub mod provider;
 
 use agent_os_audit_log::{
-    ApprovalLedger, AuditLog, SigningKey, generate_key_pair, read_signing_key, read_verifying_key,
+    ApprovalLedger, AuditLog, Keyring, Mode, SigningKey, generate_key_pair, read_signing_key,
+    read_verifying_key,
 };
 use agent_os_contracts::*;
 use agent_os_gateway::replay::{Replay, ReplayError, Report};
-use agent_os_gateway::{Components, Config, Gateway, McpFirewall, WorkspaceConfig};
+use agent_os_gateway::{Components, Config, Gateway, McpFirewall, PrivacyConfig, WorkspaceConfig};
 use agent_os_policy_engine::{CedarPolicyEngine, Preset};
 use agent_os_taint_engine::TaintEngine;
 use serde_json::{Value, json};
@@ -76,9 +77,23 @@ impl Setup {
         self
     }
 
+    /// The same, with a protected log.
+    pub fn protected(mut self, mode: Mode) -> Self {
+        let keys = self.path("audit.keys");
+        if !keys.exists() {
+            Keyring::create(&keys).unwrap();
+        }
+        self.config.privacy = Some(PrivacyConfig { mode, keys });
+        let config = serde_json::to_string(&self.config).unwrap();
+        std::fs::write(self.path("agenttaint.json"), config).unwrap();
+        self
+    }
+
     pub fn replay(&self) -> Result<Replay, ReplayError> {
         let key = read_verifying_key(&self.path("log.pub")).unwrap();
-        Replay::open(&self.config.audit_log, key, self.config.recording.as_ref().unwrap())
+        let keys = self.config.privacy.as_ref().map(|p| Keyring::read(&p.keys).unwrap());
+        let recording = self.config.recording.as_ref().unwrap();
+        Ok(Replay::open(&self.config.audit_log, key, recording)?.with_keys(keys))
     }
 
     /// Every event of the log is reproduced, and always in the same way.

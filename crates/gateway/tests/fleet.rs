@@ -6,7 +6,8 @@
 mod support;
 
 use agent_os_audit_log::{
-    AuditLog, SigningKey, open_statement, read_verifying_key, sign_statement, verify_log,
+    AuditLog, Keyring, Mode, SigningKey, open_statement, read_verifying_key, sign_statement,
+    verify_log,
 };
 use agent_os_contracts::*;
 use agent_os_gateway::fleet::{Fleet, init, push};
@@ -841,7 +842,16 @@ struct Post {
 impl Post {
     /// `people` have a role on the gateway's side.
     fn new(yard: &mut Yard, tenant: &'static str, name: &'static str, people: &Value) -> Self {
-        let office = balanced();
+        Self::at(balanced(), yard, tenant, name, people)
+    }
+
+    fn at(
+        office: Setup,
+        yard: &mut Yard,
+        tenant: &'static str,
+        name: &'static str,
+        people: &Value,
+    ) -> Self {
         let mut config: Value =
             serde_json::from_slice(&fs::read(office.path("agenttaint.json")).unwrap()).unwrap();
         fs::copy(yard.path("fleet.pub"), office.path("fleet.pub")).unwrap();
@@ -1411,4 +1421,94 @@ fn invariant_15_a_policy_bundle_reaches_the_gateways_that_want_it() {
     for bundle in [&theirs["detail"]["bundle"], &ours[0]["payload"]["detail"]["bundle"]] {
         assert_eq!((bundle, &activated["payload"]["sha256"]), (&hash, &hash));
     }
+}
+
+#[test]
+fn a_protected_log_is_searched_and_answered_as_far_as_it_opens() {
+    let mut yard = Yard::new();
+    let people = json!({"sam": "approver"});
+    let modes = [("berlin", Mode::Encrypt), ("lagos", Mode::Hash), ("osaka", Mode::Encrypt)];
+    let posts = modes.map(|(name, mode)| {
+        let post = Post::at(balanced().protected(mode), &mut yard, "acme", name, &people);
+        let mut firewall = post.office.firewall();
+        let held = post.ask(&mut firewall, "Bob@corp.example").1;
+        post.collect(&yard);
+        // The page has no keys for the last one.
+        if name != "osaka" {
+            let file = format!("{name}.keys");
+            fs::copy(post.office.path("audit.keys"), yard.path(&file)).unwrap();
+            yard.tenants["acme"][name]["log_keys"] = json!(file);
+        }
+        (post, firewall, held)
+    });
+    let page = yard.open();
+    let sam = page.invite("sam", "approver", &["acme"]);
+    // Their approvers have not done anything yet.
+    let is_waiting = |g: &Value| g["state"] == "waiting" && g["detail"].is_null();
+    assert!(gateways(&page.fleet("")).iter().all(is_waiting));
+    let found = |text: &str| {
+        let found = page.search(&format!("text={text}"));
+        let mut names: Vec<_> =
+            found.iter().map(|e| e["gateway"].as_str().unwrap().to_owned()).collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    // By any part where it opens, and only by all of it where there are hashes.
+    assert_eq!(found("bob%40corp"), ["berlin"]);
+    assert_eq!(found("Bob%40corp.example"), ["berlin", "lagos"]);
+    assert_eq!(found("email.send").len(), 3);
+    let hash = Keyring::read(&yard.path("lagos.keys")).unwrap().hashes("Bob@corp.example");
+    assert_eq!(found(&hash[0].replace(':', "%3A")), ["lagos"]);
+    for event in page.search("waiting=true") {
+        let is_open = event["gateway"] == "berlin";
+        assert_eq!(event["payload"].get("privacy").is_none(), is_open, "{event}");
+        assert!(!event.to_string().contains("sealed"));
+    }
+
+    for (post, mut firewall, held) in posts {
+        let is_open = post.name == "berlin";
+        let (code, answer) = sam.call("/api/answer", &post.answer(&held, "approve"));
+        assert_eq!(code, if is_open { 200 } else { 409 }, "{answer}");
+        if !is_open {
+            assert_eq!(post.signed(), 0);
+            assert_eq!(sam.call("/api/answer", &post.answer(&held, "deny")).0, 200);
+        }
+        let (route, _) = post.ask(&mut firewall, "Bob@corp.example");
+        assert_eq!(is_forwarded(&route), is_open);
+        // The gateway does not rely on the page for this.
+        if post.name == "lagos" {
+            let (_, other) = post.ask(&mut firewall, "eve@corp.example");
+            let page = agent_os_audit_log::read_signing_key(&yard.path("fleet.key")).unwrap();
+            let request = sign_statement(REQUEST, &post.request("x", &other), &page).unwrap();
+            assert_eq!(post.apply(&request), refused("action-not-visible"));
+        }
+    }
+
+    // A file that is not all keys is no reason to show less.
+    fs::write(yard.path("berlin.keys"), "nothing").unwrap();
+    let error = yard.start().unwrap_err();
+    assert!(error.contains("berlin.keys"), "{error}");
+}
+
+#[test]
+fn invariant_07_a_log_with_an_event_that_does_not_open_is_not_shown() {
+    let mut yard = Yard::new();
+    let setup = balanced().protected(Mode::Encrypt);
+    let post = Post::at(setup, &mut yard, "acme", "berlin", &json!({}));
+    let mut held = post.ask(&mut post.office.firewall(), "bob@corp.example").1;
+    post.collect(&yard);
+    fs::copy(post.office.path("audit.keys"), yard.path("berlin.keys")).unwrap();
+    // Signed like any other, so somebody has the log key.
+    held["action"]["target"] = json!("files.read");
+    let id = held["decision"]["decision_id"].as_str().unwrap().to_owned();
+    yard.gateway("acme", "lagos", &[("s", EventKind::Decision, held, Some(id), yard.now)]);
+    yard.tenants["acme"]["lagos"]["log_keys"] = json!("berlin.keys");
+    let page = yard.open();
+    page.search("text=files.read");
+    let seen = page
+        .until("the log is broken", |seen| gateways(seen).iter().any(|g| g["state"] == "broken"));
+    let broken: Vec<_> = gateways(&seen).into_iter().filter(|g| g["state"] == "broken").collect();
+    assert_eq!(broken.len(), 1, "{seen}");
+    assert_eq!(broken[0]["name"], "lagos", "{seen}");
 }

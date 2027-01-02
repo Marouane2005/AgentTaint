@@ -5,7 +5,9 @@
 
 mod support;
 
-use agent_os_audit_log::{Outside, read_verifying_key, verify_anchored, verify_log};
+use agent_os_audit_log::{
+    HASHED, Keyring, Mode, Outside, read_verifying_key, verify_anchored, verify_log,
+};
 use agent_os_contracts::{canonical_json, sha256_hex};
 use agent_os_gateway::mcp_http::{McpHttp, bind};
 use agent_os_gateway::rewind::{RewindConfig, Scope, read, read_source};
@@ -99,7 +101,8 @@ fn journal(setup: &Setup) -> Vec<String> {
 
 fn state(setup: &Setup, call_id: &str) -> State {
     let key = read_verifying_key(&setup.path("log.pub")).unwrap();
-    read(&setup.config.audit_log, key).unwrap().call(call_id).unwrap().state
+    let keys = setup.config.privacy.as_ref().map(|p| Keyring::read(&p.keys).unwrap());
+    read(&setup.config.audit_log, key, keys.as_ref()).unwrap().call(call_id).unwrap().state
 }
 
 /// The only call in the journal.
@@ -373,7 +376,16 @@ fn an_answer_that_is_none_is_no_evidence() {
 
 #[test]
 fn a_journal_can_be_anchored_and_replayed() {
+    for mode in [None, Some(Mode::Hash), Some(Mode::Encrypt)] {
+        anchor_and_replay(mode);
+    }
+}
+
+fn anchor_and_replay(mode: Option<Mode>) {
     let mut setup = journaled(Preset::Balanced).recorded();
+    if let Some(mode) = mode {
+        setup = setup.protected(mode);
+    }
     let witness = setup.path("witness");
     fs::write(&witness, "").unwrap();
     let anchoring = AnchoringConfig { witness: Some(witness.clone()), timestamp_authority: None };
@@ -717,6 +729,76 @@ fn a_compensation_needs_the_policy_too() {
     assert_eq!(failed(&setup, &[&approve[..], &LOG].concat()).0, 0);
     let (code, why) = refund(&setup, &id, ALL);
     assert_eq!((code, received(&setup, "refund")), (0, 1), "{why}");
+}
+
+#[test]
+fn a_protected_journal_says_nothing_without_the_keys_and_still_settles_calls() {
+    for mode in [Mode::Hash, Mode::Encrypt] {
+        // What is unfinished in a log in clear text is not forgotten.
+        let setup = journaled(Preset::Balanced);
+        let mut firewall = setup.firewall();
+        forwarded(firewall.from_client(&pay(1)));
+        drop(firewall);
+        let setup = setup.protected(mode);
+        drop(McpFirewall::open(&setup.config, "next").unwrap());
+        assert_eq!(state(&setup, &call_id(&setup)), State::InDoubt);
+
+        let setup = journaled(Preset::Balanced).recorded().protected(mode);
+        let id = planned(&setup);
+        let call_id = call_id(&setup);
+        Keyring::rotate(&setup.path("audit.keys")).unwrap();
+        assert_eq!(refund(&setup, &id, r#"{"status":"refunded","amount":200}"#).0, 1);
+        let supplement = ["rewind", "compensation", "supplement", "--config", "agenttaint.json"];
+        let words = ["--evidence", "EXTERNALLY_RECONCILED", "--note", "paid out in cash"];
+        asked(&setup, &[&supplement[..], &[&id, "--amount-minor", "300"], &words].concat());
+        assert_eq!(status(&setup, &id)["status"], "EFFECTIVELY_COMPLETE");
+        // A gateway ends while a call is with the server.
+        let mut firewall = McpFirewall::open(&setup.config, "next").unwrap();
+        let hanging = call(7, "pay", json!({"order": "o-13", "amount": 13}));
+        forwarded(firewall.from_client(&hanging));
+        drop(firewall);
+        drop(Gateway::open(&setup.config).unwrap());
+        let list = listed(&setup, &[]);
+        assert_eq!(list["in_doubt"][0]["business_key"], "local/shop/pay/\"o-13\"");
+
+        let (input, result) = (json!({"order": "o-1", "amount": 500}), json!({"payment": "p-1"}));
+        let hash = |value: &Value| sha256_hex(canonical_json(value));
+        let refund = json!({"name": "refund", "arguments": {"payment": "p-1"}});
+        let hashes = [&input, &result, &refund].map(hash);
+        let secrets = ["local/shop", "o-1", "p-1", "EUR\"", "in cash", "minor\":5", "minor\":3"];
+        for file in fs::read_dir(setup.dir.path()).unwrap().map(|file| file.unwrap().path()) {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            if !name.starts_with("audit.log") && name != "recording" {
+                continue;
+            }
+            let text = fs::read_to_string(&file).unwrap();
+            for secret in secrets.into_iter().chain(hashes.iter().map(String::as_str)) {
+                assert!(!text.contains(secret), "{mode:?}: {secret} is in {name}");
+            }
+        }
+        // What became of a call is there for everybody.
+        let events = events(&setup);
+        let intent = events.iter().find(|e| e["payload"]["event"] == "INTENT_RECORDED").unwrap();
+        let payload = &intent["payload"];
+        assert_eq!((&payload["tool"], &payload["call_id"]), (&json!("pay"), &json!(call_id)));
+        assert!(payload["business_key"].as_str().unwrap().starts_with(HASHED), "{payload}");
+        let verified = output(&setup, &["verify", "audit.log", "--public-key", "log.pub"]);
+        assert!(verified.status.success());
+        assert!(setup.replay().unwrap().check().unwrap().events > 10);
+
+        // Neither the operator nor a gateway goes on without the right keys.
+        let keys = fs::read(setup.path("audit.keys")).unwrap();
+        fs::remove_file(setup.path("audit.keys")).unwrap();
+        Keyring::create(&setup.path("audit.keys")).unwrap();
+        let (code, why) = failed(&setup, &[&["rewind", "in-doubt"], &LOG[..]].concat());
+        assert!(code != 0 && why.contains("protected with the key"), "{why}");
+        let before = fs::read(&setup.config.audit_log).unwrap();
+        assert!(matches!(Gateway::open(&setup.config), Err(StartError::Privacy(_))));
+        fs::write(setup.path("audit.keys"), keys).unwrap();
+        let clear = Config { privacy: None, ..setup.config.clone() };
+        assert!(matches!(Gateway::open(&clear), Err(StartError::Privacy(_))));
+        assert_eq!(fs::read(&setup.config.audit_log).unwrap(), before, "no lease was taken");
+    }
 }
 
 /// An MCP server over HTTP that answers a tool with `reply`, or hangs up.

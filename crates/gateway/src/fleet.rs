@@ -23,7 +23,9 @@ use crate::replay::Replay;
 use crate::roles::{People, Person, Right, Role};
 use crate::wire::{self, Reply, allow_body, finish, read_request};
 use crate::{Approver, SignInConfig, system_clock};
-use agent_os_audit_log::{LogReader, SigningKey, generate_key_pair, is_fresh, read_verifying_key};
+use agent_os_audit_log::{
+    Keyring, LogReader, SigningKey, generate_key_pair, is_fresh, read_verifying_key,
+};
 use agent_os_capabilities::is_id;
 use agent_os_contracts::ContractVersion;
 use serde::{Deserialize, Serialize};
@@ -76,6 +78,10 @@ pub struct FleetConfig {
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
     pub public_key: PathBuf,
+    /// A copy of the keys that the log is protected with. Without it, the page
+    /// shows only what everybody can read in the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_keys: Option<PathBuf>,
     /// The log of who approves for this gateway, if it is collected as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approver: Option<ApproverConfig>,
@@ -149,9 +155,10 @@ fn read_config(path: &Path) -> Result<(FleetConfig, Vec<Arc<Gateway>>), Failure>
                 let approver = approver.as_ref().ok_or("`control` needs `approver`")?;
                 Line::new(control, approver.key())
             });
+            let keys = about.log_keys.as_ref().map(|file| Keyring::read(&base.join(file)));
             gateways.push(Arc::new(Gateway {
                 tenant: tenant.clone(),
-                log: source(name, &about.public_key)?,
+                log: source(name, &about.public_key)?.with_keys(keys.transpose()?),
                 approver,
                 recording: about.recording.as_ref().map(|file| base.join(file)),
                 control: control.transpose().map_err(|e| format!("{name}: {e}"))?,
@@ -548,7 +555,7 @@ impl Fleet {
             Ok(lock) => lock,
         };
         Replay::open_running(&gateway.log.log(), gateway.log.key(), recording)
-            .and_then(|mut replay| replay.moment(at.sequence))
+            .and_then(|replay| replay.with_keys(gateway.log.keys()).moment(at.sequence))
             .map(|moment| json_reply(200, &json!(moment)))
             .map_err(|e| failure(422, e))
     }
@@ -578,6 +585,10 @@ impl Fleet {
         let (session, _) = known
             .filter(|(_, digest)| *digest == action_digest)
             .ok_or_else(|| failure(404, "no held decision with this id is waiting"))?;
+        // The gateway cannot tell what this page was able to show.
+        if answer == Choice::Approve && !gateway.is_visible(&decision_id) {
+            return Err(failure(409, "what this action is cannot be seen here; it can be denied"));
+        }
         let id = decision_id.clone();
         let session = session.to_string();
         let deed = Deed::Answer { answer, decision_id, action_digest, session };

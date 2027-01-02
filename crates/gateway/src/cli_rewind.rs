@@ -4,7 +4,7 @@
 //! whatever writes takes the lease, and so needs the gateway to be stopped.
 
 use crate::{Failure, read_chain, read_text};
-use agent_os_audit_log::read_verifying_key;
+use agent_os_audit_log::{Keyring, read_verifying_key};
 use agent_os_gateway::rewind::{Run, RunError, Server, read, read_source, run};
 use agent_os_gateway::{Config, Gateway};
 use agent_os_rewind::{
@@ -167,7 +167,8 @@ impl Evidence {
 impl Log {
     fn read(&self) -> Result<Ledger, Failure> {
         let config = Config::load_without_policy(&self.config)?;
-        Ok(read(&config.audit_log, read_verifying_key(&self.log_public_key)?)?)
+        let keys = config.privacy.as_ref().map(|p| Keyring::read(&p.keys)).transpose()?;
+        Ok(read(&config.audit_log, read_verifying_key(&self.log_public_key)?, keys.as_ref())?)
     }
 }
 

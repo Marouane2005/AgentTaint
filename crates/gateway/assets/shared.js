@@ -154,7 +154,7 @@ function argumentList(action) {
   for (const [name, { value }] of Object.entries(action.arguments)) {
     // The log keeps free text as a digest only.
     const digest = value && typeof value === "object" && value.sha256;
-    const text = digest ? `${number.format(value.bytes)} bytes of text, SHA-256 ${value.sha256}` : show(value);
+    const text = !digest ? show(value) : typeof value.bytes === "number" ? `${number.format(value.bytes)} bytes of text, SHA-256 ${digest}` : `text, ${digest}`;
     list.append(el("dt", {}, name), el("dd", { class: "value", tabindex: text.length > 600 ? 0 : null }, text));
   }
   return list;
@@ -169,6 +169,13 @@ function reasons(decision) {
   const rest = items.splice(items.length > SHOWN_REASONS + 1 ? SHOWN_REASONS : items.length);
   const more = rest.length ? el("details", {}, el("summary", {}, `${rest.length} more`), el("ol", {}, ...rest)) : null;
   return el("div", { class: "why" }, el("h4", {}, "Why"), el("ol", {}, ...items), more);
+}
+
+// The log does not say everything here, or this page has no key for it.
+function hidden({ payload: { privacy } }) {
+  if (!privacy) return null;
+  const why = privacy.mode === "hash" ? "The log keeps only keyed hashes of the rest." : "The rest is encrypted, and this page cannot open it.";
+  return el("p", { class: "note" }, `${why} Key ${privacy.key}.`);
 }
 
 /* Events */
@@ -235,11 +242,13 @@ function describe(event) {
   if (kind === "call_journaled") {
     const step = words((payload.event ?? "").toLowerCase());
     const isDoubtful = /IN_DOUBT|TRANSPORT_LOST/.test(`${payload.event} ${payload.outcome}`);
-    const { epoch, event: _, ...rest } = payload;
+    const { epoch, event: _, privacy, target, ...rest } = payload;
+    // Without the keys of the log, there is a hash in place of the amount.
+    const amount = typeof target?.minor === "number" ? `${target.minor} minor units of ${target.currency_code}` : target?.minor;
     return {
       type: isDoubtful ? "CONFIRM" : "read", word: isDoubtful ? "In doubt" : "Journal", name: payload.tool ?? payload.call_id ?? payload.compensation_id ?? "gateway",
       gist: step, reason: words((payload.decision ?? payload.outcome ?? "").toLowerCase()),
-      inside: [facts({ ...rest, target: rest.target && `${rest.target.minor} minor units of ${rest.target.currency_code}`, Session: event.session, Lease: epoch, Event: event.sequence })],
+      inside: [facts({ ...rest, target: amount, Session: event.session, Lease: epoch, Event: event.sequence })],
     };
   }
   if (kind === "control_action") {
@@ -285,7 +294,7 @@ function row(event, isNew) {
       el("span", { class: "reason" }, about.reason)));
   // Built when opened: most rows never are.
   node.addEventListener("toggle", () => {
-    if (node.open && node.children.length === 1) node.append(el("div", { class: "inside" }, ...about.inside.filter(Boolean)));
+    if (node.open && node.children.length === 1) node.append(el("div", { class: "inside" }, ...[...about.inside, hidden(event)].filter(Boolean)));
   });
   return node;
 }

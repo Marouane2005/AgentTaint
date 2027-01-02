@@ -24,7 +24,7 @@ This applies to `tools/call` through `agenttaint-gateway proxy` (stdio) and `ser
 
 ### One log
 
-There is no second database. Each step is an event `call_journaled` in the [audit log](../crates/audit-log), in the same hash chain, under the same signed head and checkpoints, and so in every anchor, collected copy, export and replay. An intent carries the id of the decision that let the call through. Contract version 1.9 added this kind of event; earlier logs are read as before.
+There is no second database. Each step is an event `call_journaled` in the [audit log](../crates/audit-log), in the same hash chain, under the same signed head and checkpoints, and so in every anchor, collected copy, export and replay. An intent carries the id of the decision that let the call through. With [`privacy`](AUDIT_PRIVACY.md#journaled-calls), everything but the steps, the ids and the tool is encrypted, and the commands below need the keys. Contract version 1.9 added this kind of event; earlier logs are read as before.
 
 `crates/rewind` has the rules, and no log. The same rules check an event before it is written and again when the log is read. A gateway with the layer does not start on a journal that breaks them.
 
@@ -169,13 +169,14 @@ The report adds the amounts up per currency. The target of a compensation withou
 | No automatic retry | No code sends a recorded call again | The same test, and `a_compensation_without_an_answer_is_in_doubt_and_not_repeated`; both count what the server got |
 | One writer | Lock, epoch and token | `without_its_lease_a_gateway_neither_sends_nor_hands_on`, `only_one_gateway_holds_the_journal` |
 | Tamper evidence | The audit log's chain, head, checkpoints and anchors | `a_journal_can_be_anchored_and_replayed` |
+| With `privacy`, no values for who has only the log | Encrypted in both modes | `a_protected_journal_says_nothing_without_the_keys_and_still_settles_calls` |
 
 What it does not do:
 
 - "In doubt" is all it can say. A server that did the work and one that never got the call look the same.
 - A hash proves what the server answered, not that the answer is true. The same goes for the operator's evidence, note and attested output.
 - Resolutions do not say who made them. Whoever can run the gateway with its keys can record one.
-- The journal has no arguments and no results, but the business key contains the argument values it is made of, in clear text. Do not derive it from secrets.
+- The journal has no arguments and no results, but the business key contains the argument values it is made of, in clear text unless there is [`privacy`](AUDIT_PRIVACY.md#journaled-calls). Do not derive it from secrets.
 - An approval is used up by the decision. If the contract then refuses the call, it needs another one.
 - In MCP 2026-07-28 a server can answer a call with a question to the user. The journal has that as an answer, and the repeated call as a new one. A call that ended in a question cannot be compensated. A compensation that is answered with one is in doubt.
 - If an anchor cannot be reached, an event can be in the journal although its call was refused or its answer withheld. The journal is right.

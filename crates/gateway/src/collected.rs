@@ -8,7 +8,10 @@
 
 use crate::control::Line;
 use crate::system_clock;
-use agent_os_audit_log::{LogReader, Record, VerifyError, VerifyingKey};
+use agent_os_audit_log::{
+    HASHED, Keyring, LogReader, Mode, PrivacyError, Record, VerifyError, VerifyingKey, protection,
+    reveal, show as show_payload,
+};
 use agent_os_contracts::{CollectionStatus, DecisionRecord, EventKind, Verdict, sha256_hex};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
@@ -65,6 +68,8 @@ struct Known {
     sessions: HashSet<Arc<str>>,
     /// The decision that last held an action, by session and action.
     held: HashMap<(Arc<str>, String), String>,
+    /// Held decisions whose action nobody can see here.
+    unseen: HashSet<String>,
     answered: HashSet<String>,
     stopped: HashSet<Arc<str>>,
     /// The signed head at the last look. A copy grows only together with it.
@@ -83,6 +88,7 @@ impl Default for Known {
             rows: Vec::new(),
             sessions: HashSet::new(),
             held: HashMap::new(),
+            unseen: HashSet::new(),
             answered: HashSet::new(),
             stopped: HashSet::new(),
             head: String::new(),
@@ -114,7 +120,7 @@ impl Known {
         self.broken.is_none() && self.unreadable.is_none()
     }
 
-    fn add(&mut self, record: &Record, offset: u64, line: &str) {
+    fn add(&mut self, record: &Record, offset: u64, line: &str, keys: Option<&Keyring>) {
         let event = &record.event;
         let session = match self.sessions.get(event.session_id.as_str()) {
             Some(known) => Arc::clone(known),
@@ -147,6 +153,10 @@ impl Known {
                     let action = (session, found.decision.action_digest);
                     self.held.remove(&action);
                     if found.decision.verdict == Verdict::Confirm {
+                        let is_hashed = protection(record).is_some_and(|(m, _)| m == Mode::Hash);
+                        if is_hashed || reveal(keys, record).is_err() {
+                            self.unseen.insert(found.decision.decision_id.clone());
+                        }
                         self.held.insert(action, found.decision.decision_id);
                     }
                 }
@@ -176,13 +186,23 @@ pub(crate) struct Source {
     pub name: String,
     folder: PathBuf,
     key: VerifyingKey,
+    /// Open what the log hides. Without them, only the rest is shown.
+    keys: Option<Keyring>,
     known: RwLock<Known>,
 }
 
 impl Source {
     pub fn new(store: &Path, name: &str, key: VerifyingKey) -> Self {
         let folder = store.join(name);
-        Self { name: name.to_owned(), folder, key, known: RwLock::default() }
+        Self { name: name.to_owned(), folder, key, keys: None, known: RwLock::default() }
+    }
+
+    pub fn with_keys(self, keys: Option<Keyring>) -> Self {
+        Self { keys, ..self }
+    }
+
+    pub fn keys(&self) -> Option<Keyring> {
+        self.keys.clone()
     }
 
     pub fn log(&self) -> PathBuf {
@@ -241,7 +261,8 @@ impl Source {
         match result {
             Err(error) => known.fail(&error),
             Ok(_) => {
-                new.iter().for_each(|(record, offset, line)| known.add(record, *offset, line));
+                let keys = self.keys.as_ref();
+                new.iter().for_each(|(record, at, line)| known.add(record, *at, line, keys));
                 known.head = head;
                 known.unreadable = None;
                 *reader = next;
@@ -415,6 +436,11 @@ impl Gateway {
         open.map(|(action, id)| (id.clone(), action.clone())).collect()
     }
 
+    /// Whether somebody who looks at this held decision here sees what it is about.
+    pub fn is_visible(&self, decision_id: &str) -> bool {
+        !self.log.known().unseen.contains(decision_id)
+    }
+
     pub fn has_session(&self, session: &str) -> bool {
         !session.is_empty() && self.log.known().sessions.contains(session)
     }
@@ -553,7 +579,8 @@ pub(crate) struct Query {
 fn mentions(value: &Value, text: &str) -> bool {
     match value {
         Value::String(found) => {
-            let is_digest = found.len() == 64 && found.bytes().all(|b| b.is_ascii_hexdigit());
+            let digest = found.strip_prefix(HASHED).unwrap_or(found);
+            let is_digest = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
             (!is_digest || text.len() >= MIN_IN_DIGEST) && found.to_lowercase().contains(text)
         }
         Value::Array(items) => items.iter().any(|item| mentions(item, text)),
@@ -565,6 +592,11 @@ fn mentions(value: &Value, text: &str) -> bool {
 /// Finds events in the logs of `gateways`, the newest first.
 pub(crate) fn search(gateways: &[&Gateway], query: &Query) -> Value {
     let text = query.text.to_lowercase();
+    // A value of which only the hash was kept is found if it is given exactly.
+    let hashes = |gateway: &&Gateway| {
+        gateway.log.keys.as_ref().map_or_else(Vec::new, |keys| keys.hashes(&query.text))
+    };
+    let hashes: Vec<_> = gateways.iter().map(hashes).collect();
     let mut candidates = Vec::new();
     let open: Vec<_> = gateways.iter().map(|gateway| gateway.open_questions()).collect();
     for (at, gateway) in gateways.iter().enumerate().filter(|(_, g)| g.is_shown()) {
@@ -617,8 +649,16 @@ pub(crate) fn search(gateways: &[&Gateway], query: &Query) -> Value {
         };
         let id = record.event.decision_id.as_ref().filter(|_| row.verdict.is_some());
         let is_open = id.zip(open.get(*at)).is_some_and(|(id, open)| open.contains_key(id));
-        let event = show(gateway, source, &record, is_open);
-        if (is_open || !query.waiting) && (text.is_empty() || mentions(&event, &text)) {
+        let (event, error) = show(gateway, source, &record, is_open);
+        // Only somebody who has the log key can have done that.
+        if let Some(PrivacyError::Damaged(_)) = error {
+            drop(known);
+            source.known_mut().break_with(format!("event {} does not open", place.2));
+            continue;
+        }
+        let is_hashed = || hashes.get(*at).is_some_and(|h| h.iter().any(|h| mentions(&event, h)));
+        let is_found = text.is_empty() || mentions(&event, &text) || is_hashed();
+        if (is_open || !query.waiting) && is_found {
             found.push((*at, event));
         }
     }
@@ -634,14 +674,19 @@ pub(crate) fn search(gateways: &[&Gateway], query: &Query) -> Value {
     })
 }
 
-fn show(gateway: &Gateway, source: &Source, record: &Record, is_open: bool) -> Value {
+fn show(
+    gateway: &Gateway,
+    source: &Source,
+    record: &Record,
+    is_open: bool,
+) -> (Value, Option<PrivacyError>) {
     let event = &record.event;
-    let mut payload: Value = serde_json::from_str(record.payload.get()).unwrap_or_default();
+    let (mut payload, error) = show_payload(source.keys.as_ref(), record);
     if let Value::Object(payload) = &mut payload {
         payload.remove("token_sha256");
         payload.remove("account_sha256");
     }
-    json!({
+    let shown = json!({
         "tenant": gateway.tenant,
         "gateway": gateway.name(),
         "log": if source.name == gateway.log.name { "gateway" } else { "approver" },
@@ -652,7 +697,8 @@ fn show(gateway: &Gateway, source: &Source, record: &Record, is_open: bool) -> V
         "decision_id": event.decision_id,
         "waiting": is_open,
         "payload": payload,
-    })
+    });
+    (shown, error)
 }
 
 #[cfg(test)]

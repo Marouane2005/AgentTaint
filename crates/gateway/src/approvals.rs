@@ -1,7 +1,8 @@
 use crate::{Config, Role, system_clock};
 use agent_os_audit_log::{
-    AuditLog, LogReader, OpenError, Record, SigningKey, VerifyError, VerifyingKey, is_fresh,
-    sign_approval, sign_denial, sign_statement, sign_stop,
+    AuditLog, KeyError, Keyring, LogReader, Mode, OpenError, PrivacyError, Record, SigningKey,
+    VerifyError, VerifyingKey, is_fresh, protection, reveal, sign_approval, sign_denial,
+    sign_statement, sign_stop,
 };
 use agent_os_compliance_export::{BundleError, Manifest, create};
 use agent_os_contracts::{
@@ -37,6 +38,13 @@ pub enum ResolveError {
     AlreadyResolved,
     #[error("the log does not verify: {0}")]
     Log(#[from] VerifyError),
+    #[error("the keys of the log: {0}")]
+    Keys(#[from] KeyError),
+    #[error("cannot read the decision: {0}")]
+    Privacy(#[from] PrivacyError),
+    /// Nobody can agree to something that they cannot see.
+    #[error("the log has only hashes of this action, so it can be denied but not approved")]
+    Hidden,
     #[error("cannot open the approver's log: {0}")]
     ControlLog(#[from] OpenError),
     #[error(transparent)]
@@ -62,6 +70,8 @@ pub struct Approver {
     name: String,
     log: PathBuf,
     log_key: VerifyingKey,
+    /// Where the keys are that protect the gateway's log.
+    keys: Option<PathBuf>,
     folder: PathBuf,
 }
 
@@ -73,6 +83,7 @@ impl Approver {
             name: name.to_owned(),
             log: config.audit_log.clone(),
             log_key,
+            keys: config.privacy.as_ref().map(|privacy| privacy.keys.clone()),
             folder: config.approvals_dir.clone(),
         }
     }
@@ -81,7 +92,7 @@ impl Approver {
     /// `control.log` in `folder`.
     pub(crate) fn recording(key: SigningKey, name: &str, folder: &Path) -> Self {
         let (log, log_key) = (folder.join("control.log"), key.verifying_key());
-        Self { key, name: name.to_owned(), log, log_key, folder: folder.to_owned() }
+        Self { key, name: name.to_owned(), log, log_key, keys: None, folder: folder.to_owned() }
     }
 
     /// The same, on behalf of somebody else.
@@ -109,14 +120,25 @@ impl Approver {
         self.key.verifying_key()
     }
 
+    /// The keys that open what the gateway's log hides, if it is protected.
+    pub(crate) fn keys(&self) -> Result<Option<Keyring>, KeyError> {
+        self.keys.as_deref().map(Keyring::read).transpose()
+    }
+
     /// The held decision with this id, if it can still be answered.
     pub fn find(&self, decision_id: &str) -> Result<DecisionRecord, ResolveError> {
-        let mut found: Option<DecisionRecord> = None;
+        Ok(self.look_up(decision_id)?.0)
+    }
+
+    /// [`Self::find`], and whether anybody can see what the action is.
+    fn look_up(&self, decision_id: &str) -> Result<(DecisionRecord, bool), ResolveError> {
+        let keys = self.keys()?;
+        let mut found = None;
         let mut settled = false;
         LogReader::new(&self.log, self.log_key).read_new(|record| {
             if record.event.decision_id.as_deref() == Some(decision_id) {
                 match record.event.kind {
-                    EventKind::Decision => found = serde_json::from_str(record.payload.get()).ok(),
+                    EventKind::Decision => found = Some(record.clone()),
                     EventKind::ApprovalConsumed
                     | EventKind::ApprovalGranted
                     | EventKind::ApprovalDenied => settled = true,
@@ -134,7 +156,11 @@ impl Approver {
                 }
             }
         })?;
-        let record = found
+        let record = found.ok_or(ResolveError::NotHeld)?;
+        let is_visible = protection(&record).is_none_or(|(mode, _)| mode == Mode::Encrypt);
+        let record = reveal(keys.as_ref(), &record)?;
+        let record = serde_json::from_str::<DecisionRecord>(record.payload.get())
+            .ok()
             .filter(|r| r.decision.verdict == Verdict::Confirm)
             .ok_or(ResolveError::NotHeld)?;
         // Another answer may be creating the log right now.
@@ -143,7 +169,7 @@ impl Approver {
                 settled |= record.event.decision_id.as_deref() == Some(decision_id);
             })?;
         }
-        if settled { Err(ResolveError::AlreadyResolved) } else { Ok(record) }
+        if settled { Err(ResolveError::AlreadyResolved) } else { Ok((record, is_visible)) }
     }
 
     /// Answers a held decision and returns the signed token.
@@ -153,7 +179,10 @@ impl Approver {
         resolution: Resolution,
     ) -> Result<String, ResolveError> {
         // Checked before the lock for the common errors, and by `answered` again under it.
-        let record = self.find(decision_id)?;
+        let (record, is_visible) = self.look_up(decision_id)?;
+        if !is_visible && matches!(resolution, Resolution::Approve(_)) {
+            return Err(ResolveError::Hidden);
+        }
         let now = system_clock();
         let mut answered = HashSet::new();
         let mut control = self.open_control_log(now, |record| {

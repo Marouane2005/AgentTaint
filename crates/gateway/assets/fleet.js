@@ -230,7 +230,9 @@ function foundRow(event) {
 function controls(event) {
   const status = el("p", { class: "note", role: "status" });
   const { decision, action } = event.payload;
-  const answers = !event.waiting || !may("answer") ? [] : [["Deny", "deny", "act"], ["Approve once", "approve", "act primary"]].map(([label, answer, style]) =>
+  // Nobody can approve what they cannot see.
+  const offered = [["Deny", "deny", "act"], ["Approve once", "approve", "act primary"]].slice(0, event.payload.privacy ? 1 : 2);
+  const answers = !event.waiting || !may("answer") ? [] : offered.map(([label, answer, style]) =>
     el("button", { class: style, "aria-label": `${label}: ${action.target}`, onclick: () => respond(answer) }, label));
   const stop = !event.session || !may("stop") ? null : el("button", { class: "act", onclick: end, onblur: () => { if (!stop.disabled) hesitate(); } }, "Stop session");
   const buttons = [...answers, stop].filter(Boolean);
