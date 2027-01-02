@@ -927,7 +927,7 @@ table.mini td {
 }
 .ci-targets > div {
   display: grid;
-  grid-template-columns: 7rem minmax(0, 1fr);
+  grid-template-columns: minmax(3.5rem, 20%) minmax(0, 1fr);
   column-gap: 0.75rem;
 }
 .ci-targets dt {
