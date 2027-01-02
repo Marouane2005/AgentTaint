@@ -8,19 +8,49 @@ use agent_os_contracts::{ActionRequest, AuditError, RiskTier, SourceKind, Trust}
 use agent_os_replay_db::{Recorder, Step};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::VecDeque;
 
 /// A request to a gateway, as it is recorded.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Call {
-    Observe { session: String, source: SourceKind, trust: Trust, origin: String, content: String },
-    Authorize { chain: Chain, request: ActionRequest, risk: RiskTier, approval: Option<String> },
-    Spawn { session: String, chain: Chain, new: Spawn },
-    Send { session: String, chain: Chain, to: String, text: String },
-    Identify { session: String, chain: Chain },
-    Ran { session: String, decision_id: String, run: Value },
+    Observe {
+        session: String,
+        source: SourceKind,
+        trust: Trust,
+        origin: String,
+        content: String,
+        /// More that is recorded about the content.
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        details: Map<String, Value>,
+    },
+    Authorize {
+        chain: Chain,
+        request: ActionRequest,
+        risk: RiskTier,
+        approval: Option<String>,
+    },
+    Spawn {
+        session: String,
+        chain: Chain,
+        new: Spawn,
+    },
+    Send {
+        session: String,
+        chain: Chain,
+        to: String,
+        text: String,
+    },
+    Identify {
+        session: String,
+        chain: Chain,
+    },
+    Ran {
+        session: String,
+        decision_id: String,
+        run: Value,
+    },
 }
 
 /// How an append to the log ended.

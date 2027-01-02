@@ -1,6 +1,7 @@
 //! What the helper program does before the sandboxed program starts.
 
 use crate::filesystem::{build_root, restrict_access};
+use crate::mediate::{self, Gateway, Mediation, Supervisor};
 use crate::probe;
 use crate::proxy::{INNER_THREADS, listen_inside, relay_inside};
 use crate::seccomp::restrict_calls;
@@ -8,7 +9,7 @@ use agent_os_contracts::SandboxSpec;
 use nix::sched::{CloneFlags, CpuSet, sched_getaffinity, sched_setaffinity, unshare};
 use nix::sys::prctl::{set_dumpable, set_no_new_privs, set_pdeathsig};
 use nix::sys::resource::{Resource, setrlimit};
-use nix::sys::signal::Signal;
+use nix::sys::signal::{Signal, kill};
 use nix::sys::socket::{
     AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, recv, sendto, socket,
 };
@@ -24,8 +25,9 @@ use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::{AsRawFd, RawFd};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode};
 
 /// First argument with which the helper program is started.
 pub const STAGE_ARGUMENT: &str = "stage";
@@ -62,6 +64,7 @@ pub(crate) struct Job {
     pub report: RawFd,
     pub launcher: u32,
     pub proxy_socket: Option<PathBuf>,
+    pub mediation: Option<Mediation>,
 }
 
 /// Entry point of the helper program. `arguments` are the ones after
@@ -160,6 +163,17 @@ fn pass_on_capabilities() -> Step<()> {
 fn second(job: &Job) -> Step<()> {
     let mut report = open_report(job)?;
     close_inherited(report.as_raw_fd())?;
+    // Its socket is out of reach once the root is built.
+    let gateway = match &job.mediation {
+        Some(mediation) if job.mode == Mode::Run => match mediation.connect() {
+            Ok(gateway) => Some(gateway),
+            Err(reason) => {
+                say(&mut report, "failed", &reason);
+                return Ok(());
+            }
+        },
+        _ => None,
+    };
     if let Err(reason) = confine(job) {
         say(&mut report, "unenforceable", &reason);
         return Ok(());
@@ -169,20 +183,17 @@ fn second(job: &Job) -> Step<()> {
         return Ok(());
     }
     let spec = &job.spec;
-    let Some((program, arguments)) = spec.command.split_first() else {
-        say(&mut report, "failed", "command is empty");
-        return Ok(());
+    let started = match (&job.mediation, gateway) {
+        (Some(mediation), Some(gateway)) => {
+            let report = step("keep the report", report.try_clone())?;
+            start_mediated(spec, mediation, gateway, report)
+        }
+        _ => start(spec),
     };
-    let child = Command::new(program)
-        .args(arguments)
-        .env_clear()
-        .envs(environment(spec))
-        .current_dir(&spec.working_dir)
-        .spawn();
-    let child = match child {
+    let child = match started {
         Ok(child) => Pid::from_raw(child.id() as i32),
-        Err(error) => {
-            say(&mut report, "failed", &format!("cannot start {program}: {error}"));
+        Err(reason) => {
+            say(&mut report, "failed", &reason);
             return Ok(());
         }
     };
@@ -203,6 +214,53 @@ fn second(job: &Job) -> Step<()> {
     }
 }
 
+fn start(spec: &SandboxSpec) -> Step<Child> {
+    let (program, arguments) = spec.command.split_first().ok_or("command is empty")?;
+    let mut command = Command::new(program);
+    command.args(arguments).env_clear().envs(environment(spec)).current_dir(&spec.working_dir);
+    step(&format!("cannot start {program}"), command.spawn())
+}
+
+/// Starts the program without access to the granted files, and a thread that
+/// opens them for it. If that thread fails, everything ends.
+fn start_mediated(
+    spec: &SandboxSpec,
+    mediation: &Mediation,
+    gateway: Gateway,
+    mut report: File,
+) -> Step<Child> {
+    let (listener, child) = secluded(mediation, || start(spec))?;
+    // From here on, only that thread creates files, and with exact modes.
+    umask(nix::sys::stat::Mode::empty());
+    let mut supervisor = Supervisor::new(listener, gateway, spec, mediation);
+    let serve = move || {
+        let served = catch_unwind(AssertUnwindSafe(|| supervisor.serve()));
+        let reason =
+            served.map_or_else(|_| "it panicked".to_owned(), |r| r.err().unwrap_or_default());
+        say(&mut report, "failed", &format!("stopped, as files cannot be decided on: {reason}"));
+        // While the listener is open, their calls wait. An exit closes it first,
+        // and for a moment they would go on with errors instead.
+        let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+        std::process::exit(1);
+    };
+    step("start the thread for files", std::thread::Builder::new().spawn(serve))?;
+    child
+}
+
+/// Runs `work` on a thread of its own, which gives up the granted files first.
+/// They stay within reach of this one.
+fn secluded<T: Send>(
+    mediation: &Mediation,
+    work: impl FnOnce() -> T + Send,
+) -> Step<(agent_os_seccomp_notify::Listener, T)> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .spawn_scoped(scope, || mediation.seclude().map(|listener| (listener, work())));
+        let done = step("start a thread for the program", thread)?.join();
+        done.unwrap_or_else(|_| Err("start the program: a panic".into()))
+    })
+}
+
 /// Descriptors the launcher forgot about could lead out of the sandbox.
 fn close_inherited(keep: RawFd) -> Step<()> {
     let open: Vec<RawFd> = step("list open files", fs::read_dir("/proc/self/fd"))?
@@ -220,6 +278,9 @@ fn close_inherited(keep: RawFd) -> Step<()> {
 /// needs a privilege that a later one takes away.
 fn confine(job: &Job) -> Step<()> {
     let spec = &job.spec;
+    if let Some(mediation) = &job.mediation {
+        mediation.check_layout(spec)?;
+    }
     step("follow stage 1", set_pdeathsig(Signal::SIGKILL))?;
     step("set the host name", nix::unistd::sethostname("sandbox"))?;
     let proxy_port = spec.proxy_address()?.map(|address| address.port());
@@ -231,7 +292,7 @@ fn confine(job: &Job) -> Step<()> {
         None => None,
     };
     build_root(spec, job.proxy_socket.as_deref())?;
-    limit_resources(spec)?;
+    limit_resources(spec, job.mediation.is_some())?;
     // Keeps the sandboxed program, which runs as the same user, out of this
     // process.
     step("hide process 1", set_dumpable(false))?;
@@ -241,12 +302,15 @@ fn confine(job: &Job) -> Step<()> {
     restrict_calls(proxy_port.is_some())?;
     // Started last, so that the relay is confined as well.
     listener.map_or(Ok(()), |l| step("relay to the proxy", relay_inside(l)))?;
+    if let (Mode::Check, Some(mediation)) = (job.mode, &job.mediation) {
+        secluded(mediation, || ())?;
+    }
     // The program itself is not looked for here: that it is missing says
     // nothing about the host.
     step("enter the working directory", fs::read_dir(&spec.working_dir)).map(drop)
 }
 
-fn limit_resources(spec: &SandboxSpec) -> Step<()> {
+fn limit_resources(spec: &SandboxSpec, mediated: bool) -> Step<()> {
     let limits = &spec.limits;
     let wanted = spec.whole_processors().map_err(|e| e.to_string())?;
     let myself = Pid::from_raw(0);
@@ -259,6 +323,7 @@ fn limit_resources(spec: &SandboxSpec) -> Step<()> {
     step("limit the processors", sched_setaffinity(myself, &chosen))?;
 
     let relay = if spec.proxy_address()?.is_some() { u64::from(INNER_THREADS) } else { 0 };
+    let own = OWN_PROCESSES + relay + if mediated { mediate::THREADS } else { 0 };
     // Backs up the wall clock for a program that never sleeps.
     let cpu_seconds = (limits.wall_clock_ms.div_ceil(1000) + 1).saturating_mul(wanted as u64);
     for (resource, value) in [
@@ -268,7 +333,7 @@ fn limit_resources(spec: &SandboxSpec) -> Step<()> {
         (Resource::RLIMIT_FSIZE, MAX_FILE_BYTES),
         (Resource::RLIMIT_MEMLOCK, 64 << 10),
         (Resource::RLIMIT_NOFILE, MAX_OPEN_FILES),
-        (Resource::RLIMIT_NPROC, u64::from(limits.max_processes) + OWN_PROCESSES + relay),
+        (Resource::RLIMIT_NPROC, u64::from(limits.max_processes) + own),
     ] {
         // A lower limit that already applies stays.
         let (_, hard) = step("read a limit", nix::sys::resource::getrlimit(resource))?;
@@ -416,7 +481,7 @@ mod tests {
     #[test]
     #[ignore = "runs in a process of its own"]
     fn inside_limits() {
-        limit_resources(&spec("/usr".into())).unwrap();
+        limit_resources(&spec("/usr".into()), false).unwrap();
         assert!(Vec::<u8>::new().try_reserve_exact(512 << 20).is_err());
         assert_eq!(std::thread::available_parallelism().unwrap().get(), 1);
         for resource in [Resource::RLIMIT_CORE, Resource::RLIMIT_NOFILE] {

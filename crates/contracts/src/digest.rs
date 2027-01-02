@@ -1,8 +1,16 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::io::{self, Read};
 
 pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// Digest of a whole file, or `None` if it has more than `limit` bytes.
+pub fn sha256_of_file(file: impl Read, limit: u64) -> io::Result<Option<String>> {
+    let mut hasher = Sha256::new();
+    let read = io::copy(&mut file.take(limit.saturating_add(1)), &mut hasher)?;
+    Ok((read <= limit).then(|| hex::encode(hasher.finalize())))
 }
 
 /// JSON text with object keys sorted at every level. `serde_json` maps keep

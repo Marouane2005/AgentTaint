@@ -14,6 +14,7 @@ There has been no contract version before 1. What came before it is the Python p
 | Interceptor and gateway | `contract_version` in every request and every answer | The gateway answers `{"error": …}` and decides nothing. The SDK raises `GatewayError`. |
 | Workspace or agent client and gateway | `contract_version` in every answer; optional in a request, where nothing means 1 | The same. `agenttaint-sh` exits with 126. |
 | Gateway and sandbox backend | `contract_version` in the spec | The backend exits with 125 and runs nothing. |
+| Sandbox that asks about files and gateway | The first line of each | Nothing runs. The backend exits with 125. |
 | Fleet page and gateway | Every signed request and answer | The request is refused; the page takes the outcome for unknown. |
 | Capability | Its claims | Refused. Issue it again. |
 | Audit log | Every event, checkpoint and head, and every receipt of an anchor | It does not verify and does not open. The error names the version. |

@@ -12,7 +12,7 @@ use agent_os_audit_log::{
 };
 use agent_os_contracts::*;
 use agent_os_gateway::replay::{Replay, ReplayError, Report};
-use agent_os_gateway::{Components, Config, Gateway, McpFirewall, WorkspaceConfig};
+use agent_os_gateway::{Components, Config, FilesConfig, Gateway, McpFirewall, WorkspaceConfig};
 use agent_os_policy_engine::{CedarPolicyEngine, Preset};
 use agent_os_taint_engine::TaintEngine;
 use serde_json::{Value, json};
@@ -32,16 +32,26 @@ pub struct Setup {
 
 impl Setup {
     pub fn new(preset: Preset, allowlist: Vec<String>) -> Self {
-        Self::create(preset, allowlist, false)
+        Self::create(TempDir::new().unwrap(), preset, allowlist, false)
     }
 
     /// With an empty folder to run commands and open files in.
     pub fn with_workspace(preset: Preset, allowlist: Vec<String>) -> Self {
-        Self::create(preset, allowlist, true)
+        Self::create(TempDir::new().unwrap(), preset, allowlist, true)
     }
 
-    fn create(preset: Preset, allowlist: Vec<String>, workspace: bool) -> Self {
-        let dir = TempDir::new().unwrap();
+    /// The same, where each file that a command uses is decided on. Every command
+    /// may use `/tmp`, so the folder cannot be in there.
+    pub fn with_files(preset: Preset, allowlist: Vec<String>) -> Self {
+        let folder = std::env::temp_dir();
+        let folder = if folder.starts_with("/tmp") { "/var/tmp".into() } else { folder };
+        let dir = tempfile::tempdir_in(folder).unwrap();
+        let mut setup = Self::create(dir, preset, allowlist, true);
+        setup.config.workspace.as_mut().unwrap().files = Some(FilesConfig::default());
+        setup
+    }
+
+    fn create(dir: TempDir, preset: Preset, allowlist: Vec<String>, workspace: bool) -> Self {
         generate_key_pair(dir.path(), "log").unwrap();
         generate_key_pair(dir.path(), "approver").unwrap();
         let mut config = Config::starter();
@@ -63,6 +73,7 @@ impl Setup {
                     wall_clock_ms: 20_000,
                 },
                 sandbox: "agenttaint-sandbox".into(),
+                files: None,
             });
         }
         let path = dir.path().join("agenttaint.json");

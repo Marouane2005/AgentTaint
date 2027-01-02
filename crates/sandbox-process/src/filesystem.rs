@@ -27,7 +27,7 @@ const SYSTEM_FILES: &[&str] = &[
 ];
 const DEVICES: &[&str] = &["null", "zero", "full", "random", "urandom"];
 /// Directories with private, empty, writable contents.
-const SCRATCH: &[&str] = &["/tmp", "/dev/shm"];
+pub(crate) const SCRATCH: &[&str] = &["/tmp", "/dev/shm"];
 
 /// While the root is being built, the host is here and the new root there.
 const HOST: &str = "/host";
@@ -230,10 +230,14 @@ fn unescape(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// What every program may read, whatever its spec says.
+pub(crate) fn system<'a>() -> impl Iterator<Item = &'a Path> {
+    SYSTEM.iter().chain(SYSTEM_FILES).chain(&["/etc", "/proc", "/run"]).map(Path::new)
+}
+
 /// Everything that may be read, in the sandbox's own file system.
 pub(crate) fn readable(spec: &SandboxSpec) -> Vec<&Path> {
-    let system = SYSTEM.iter().chain(SYSTEM_FILES).chain(&["/etc", "/proc", "/run"]);
-    system.map(Path::new).chain(spec.read_only_paths.iter().map(PathBuf::as_path)).collect()
+    system().chain(spec.read_only_paths.iter().map(PathBuf::as_path)).collect()
 }
 
 /// Everything that may be written as well.

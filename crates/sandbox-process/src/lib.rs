@@ -13,11 +13,13 @@
 #![cfg(target_os = "linux")]
 
 mod filesystem;
+mod mediate;
 mod probe;
 mod proxy;
 mod seccomp;
 mod stage;
 
+pub use mediate::Mediation;
 pub use probe::{Support, probe};
 use serde::Serialize;
 pub use stage::{STAGE_ARGUMENT, stage_main};
@@ -86,6 +88,7 @@ struct Sandbox {
 /// The process sandbox, tier T1.
 pub struct ProcessSandbox {
     helper: PathBuf,
+    mediation: Option<Mediation>,
     sandboxes: HashMap<SandboxId, Sandbox>,
     created: u64,
 }
@@ -94,7 +97,15 @@ impl ProcessSandbox {
     /// `helper` is the `agenttaint-sandbox` program, or any program that calls
     /// [`stage_main`] when its first argument is [`STAGE_ARGUMENT`].
     pub fn new(helper: impl Into<PathBuf>) -> Self {
-        Self { helper: helper.into(), sandboxes: HashMap::new(), created: 0 }
+        Self { helper: helper.into(), mediation: None, sandboxes: HashMap::new(), created: 0 }
+    }
+
+    /// Has every access to a granted file decided. Without this, the grants of
+    /// the spec are all there is to it.
+    #[must_use]
+    pub fn with_mediation(mut self, mediation: Mediation) -> Self {
+        self.mediation = Some(mediation);
+        self
     }
 
     fn get(&mut self, id: &SandboxId) -> Result<&mut Sandbox, SandboxError> {
@@ -112,7 +123,7 @@ impl ProcessSandbox {
         }
         sandbox.status = SandboxStatus::Running;
         let spec = sandbox.spec.clone();
-        let result = launch(&self.helper, &spec, Mode::Run);
+        let result = launch(&self.helper, &spec, self.mediation.as_ref(), Mode::Run);
         self.get(id)?.status = SandboxStatus::Exited;
         result
     }
@@ -135,7 +146,7 @@ impl SandboxBackend for ProcessSandbox {
         }
         let spec = sandbox.spec.clone();
         spec.whole_processors()?;
-        launch(&self.helper, &spec, Mode::Check)?;
+        launch(&self.helper, &spec, self.mediation.as_ref(), Mode::Check)?;
         self.get(id)?.status = SandboxStatus::Constrained;
         Ok(())
     }
@@ -160,7 +171,12 @@ impl SandboxBackend for ProcessSandbox {
 }
 
 /// Runs both stages and reports how it went.
-fn launch(helper: &Path, spec: &SandboxSpec, mode: Mode) -> Result<Ending, SandboxError> {
+fn launch(
+    helper: &Path,
+    spec: &SandboxSpec,
+    mediation: Option<&Mediation>,
+    mode: Mode,
+) -> Result<Ending, SandboxError> {
     let backend = |what: &str, e: &dyn std::fmt::Display| {
         SandboxError::Backend(format!("cannot {what}: {e}"))
     };
@@ -179,6 +195,7 @@ fn launch(helper: &Path, spec: &SandboxSpec, mode: Mode) -> Result<Ending, Sandb
         report: report.as_raw_fd(),
         launcher: std::process::id(),
         proxy_socket: relay.as_ref().map(|r| r.socket().to_owned()),
+        mediation: mediation.cloned(),
     };
     let job = serde_json::to_string(&job).map_err(|e| backend("describe the job", &e))?;
     let mut command = Command::new(helper);

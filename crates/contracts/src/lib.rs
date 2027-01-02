@@ -24,7 +24,7 @@ pub use capability::{
     AttenuationError, CapabilityBudget, CapabilityClaims, CapabilityToken, ResourceScope,
 };
 pub use decision::{Evidence, PolicyDecision, PolicyInput, Verdict};
-pub use digest::{canonical_json, sha256_hex};
+pub use digest::{canonical_json, sha256_hex, sha256_of_file};
 pub use event::{
     AuditEvent, CollectionAlarm, CollectionStatus, DecisionRecord, EventKind, GENESIS_HASH,
 };
@@ -33,8 +33,8 @@ pub use provenance::{
     SourceKind, SpanId, SpanRole, SubSpan, TaintLabel, Trust,
 };
 pub use sandbox::{
-    NetworkPolicy, ResourceLimits, SandboxBackend, SandboxError, SandboxExit, SandboxId,
-    SandboxSpec, SandboxStatus,
+    FileAccess, NetworkPolicy, ResourceLimits, SandboxBackend, SandboxError, SandboxExit,
+    SandboxId, SandboxSpec, SandboxStatus,
 };
 pub use traits::{AuditError, AuditSink, PolicyEngine, SemanticScorer, TaintAnalyzer, TaintError};
 pub use version::{ContractVersion, VersionError};

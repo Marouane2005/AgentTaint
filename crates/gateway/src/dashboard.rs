@@ -586,6 +586,9 @@ impl Dashboard {
             std::fs::write(&file, text).map_err(|e| e.to_string())?;
             let mut asked = Command::new(program);
             asked.args([verb, "--spec"]).arg(&file).stdin(Stdio::null());
+            if verb == "check" {
+                asked.args(workspace.ask_at(Path::new("unused")));
+            }
             let done = asked.output().map_err(|e| format!("{}: {e}", program.display()))?;
             match done.status.success() {
                 true => Ok(String::from_utf8_lossy(&done.stdout).into_owned()),

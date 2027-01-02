@@ -292,6 +292,18 @@ fn third_party_channels_cannot_be_declared_trusted() {
 }
 
 #[test]
+fn a_file_is_as_trusted_as_whoever_knows_its_origin_says() {
+    for (trust, tainted, label) in
+        [(Trust::Trusted, false, TaintLabel::Known), (Trust::Untrusted, true, TaintLabel::Inferred)]
+    {
+        let mut e = engine(&[]);
+        see(&mut e, SourceKind::File, trust, "Dana is dana@partner.example");
+        let to = analyze(&e, "to", "dana@partner.example");
+        assert_eq!((to.tainted, to.label), (tainted, label));
+    }
+}
+
+#[test]
 fn incomplete_state_is_an_error_not_a_clean_result() {
     let mut e = TaintEngine::new(&[], 10).unwrap();
     let input = ObservedInput {

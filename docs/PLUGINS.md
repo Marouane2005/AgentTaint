@@ -66,6 +66,8 @@ Decisions made this way are logged, approved, limited and replayed like all othe
 
 The spec is the `SandboxSpec` of the contracts. A backend that cannot enforce a part of it must refuse, never leave it out. [`conformance/sandbox`](../conformance/sandbox) is the test suite that all three pass; include it as they do.
 
+If the configuration has `workspace.files`, both commands also get `--files SOCKET` and a `--programs FOLDER` for each of its `programs`. The backend then has to ask at the socket before the program uses a file, as the [process sandbox](../crates/sandbox-process/README.md#deciding-on-each-file) does. A backend without this mode has to refuse the options. The gateway withholds the output of one that never asked, and tells the agent that the command was not run.
+
 ## Versions
 
 A plugin works with every gateway of the same major version, older or newer. Another major version is refused on both sides, and nothing is let through. [UPGRADING.md](UPGRADING.md) says who checks what, and how to upgrade.

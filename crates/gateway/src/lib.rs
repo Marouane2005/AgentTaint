@@ -15,6 +15,7 @@ mod config;
 mod control;
 pub mod dashboard;
 pub mod egress;
+mod files;
 pub mod fleet;
 mod http;
 pub mod interceptors;
@@ -41,7 +42,7 @@ pub use anchors::anchor;
 use approvals::stop_file;
 pub use approvals::{Approver, ExportError, Resolution, ResolveError};
 pub use config::{
-    AgentsConfig, AnchoringConfig, CapabilityConfig, Config, ConfigError, FleetAccess,
+    AgentsConfig, AnchoringConfig, CapabilityConfig, Config, ConfigError, FilesConfig, FleetAccess,
     SignInConfig, TimestampConfig, ToolConfig, WorkspaceConfig,
 };
 pub use control::{ControlConfig, apply};
@@ -351,19 +352,33 @@ impl Gateway {
         origin: &str,
         content: String,
     ) -> Result<SpanId, ObserveError> {
+        self.observe_with(session_id, source, trust, origin, content, Map::new())
+    }
+
+    /// [`Self::observe`] with more to record about the content.
+    fn observe_with(
+        &mut self,
+        session_id: &str,
+        source: SourceKind,
+        trust: Trust,
+        origin: &str,
+        content: String,
+        details: Map<String, Value>,
+    ) -> Result<SpanId, ObserveError> {
         self.begin(|| Call::Observe {
             session: session_id.to_owned(),
             source,
             trust,
             origin: origin.to_owned(),
             content: content.clone(),
+            details: details.clone(),
         });
-        let id = self.register(session_id, source, trust, origin, content, Map::new());
+        let id = self.register(session_id, source, trust, origin, content, details);
         self.finish()?;
         id
     }
 
-    /// [`Self::observe`] with more to record about the content.
+    /// The same as part of another request.
     fn register(
         &mut self,
         session_id: &str,
@@ -548,7 +563,9 @@ impl Gateway {
             decision = fail("decision-timeout");
         }
         if let Some(swarms) = &mut self.swarms {
-            swarms.hold_repeats(&mut decision, spent.is_some(), now);
+            if !files::is_by_command(&request) {
+                swarms.hold_repeats(&mut decision, spent.is_some(), now);
+            }
         }
         if denied {
             decision = fail("denied-by-approver");
@@ -586,7 +603,9 @@ impl Gateway {
             rights.count(&record);
         }
         if let Some(swarms) = &mut self.swarms {
-            swarms.count(&record.decision, decided_at);
+            if !files::is_by_command(&request) {
+                swarms.count(&record.decision, decided_at);
+            }
         }
         let decision = record.decision;
         match decision.verdict {
@@ -700,7 +719,11 @@ impl Gateway {
 
 fn taint_engine(config: &Config) -> Result<TaintEngine, InvalidAllowlistEntry> {
     let mut allowlist = config.allowlist.clone();
-    allowlist.extend(config.workspace.iter().map(|w| format!("{}/", w.root.display())));
+    let scope = |path: &PathBuf| format!("{}/", path.display());
+    allowlist.extend(config.workspace.iter().map(|w| scope(&w.root)));
+    // Otherwise a command could not read what the operator gave it.
+    let decided = config.workspace.iter().filter(|w| w.files.is_some());
+    allowlist.extend(decided.flat_map(|w| w.read_only_paths.iter().map(scope)));
     TaintEngine::new(&allowlist, config.max_session_bytes)
 }
 

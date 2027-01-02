@@ -147,6 +147,23 @@ fn versions_accept_new_minors_and_reject_everything_else() {
 }
 
 #[test]
+fn a_question_about_a_file_reads_as_documented_and_nothing_else_does() {
+    let link = FileAccess::Link { from: "/a".into(), to: "/b".into(), sha256: None };
+    let line = r#"{"link":{"from":"/a","to":"/b","sha256":null}}"#;
+    assert_eq!(serde_json::to_string(&link).unwrap(), line);
+    assert_eq!(serde_json::from_str::<FileAccess>(line).unwrap(), link);
+    for unknown in [r#"{"chmod":{"path":"/a"}}"#, r#"{"remove":{"path":"/a","force":true}}"#] {
+        assert!(serde_json::from_str::<FileAccess>(unknown).is_err(), "{unknown}");
+    }
+}
+
+#[test]
+fn a_file_over_the_limit_has_no_digest() {
+    assert_eq!(sha256_of_file(&b"abc"[..], 3).unwrap(), Some(sha256_hex("abc")));
+    assert_eq!(sha256_of_file(&b"abcd"[..], 3).unwrap(), None);
+}
+
+#[test]
 fn sandbox_spec_denies_network_by_default_and_rejects_typos() {
     let mut spec = json!({
         "contract_version": "1.0", "agent_id": "a", "session_id": "s", "command": ["x"],

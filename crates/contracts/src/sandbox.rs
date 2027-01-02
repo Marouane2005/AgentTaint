@@ -115,6 +115,54 @@ impl SandboxSpec {
     }
 }
 
+/// What a sandboxed program is about to do to a file. A sandbox that mediates
+/// files asks this before it lets the program do it, and the answer is `true`
+/// or `false`. Paths are absolute, without links, and spelled as on the host.
+///
+/// Both sides first send a line with their [`ContractVersion`]. Then each
+/// question and each answer is a line of JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FileAccess {
+    /// `sha256` is missing for a folder or a link, whose content is names, and
+    /// for a file that is too large to follow.
+    Read {
+        path: String,
+        sha256: Option<String>,
+    },
+    /// `sha256` is of what the file holds before, and `emptied` says that none
+    /// of it stays.
+    Write {
+        path: String,
+        sha256: Option<String>,
+        emptied: bool,
+    },
+    /// A new file or folder, or a link that leads to `target`.
+    Create {
+        path: String,
+        target: Option<String>,
+    },
+    Remove {
+        path: String,
+    },
+    /// Whatever has the new name is replaced.
+    Rename {
+        from: String,
+        to: String,
+    },
+    /// A second name for the same file.
+    Link {
+        from: String,
+        to: String,
+        sha256: Option<String>,
+    },
+}
+
+impl FileAccess {
+    /// Files with more bytes are not followed: they count as untrusted.
+    pub const MAX_BYTES: u64 = 64 << 20;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxStatus {

@@ -135,9 +135,29 @@ AGENTTAINT_WORKSPACE=/run/user/1000/agent.sock agenttaint-sh -c "cargo test 2>&1
 - **Commands** run in the sandbox, with nothing but the workspace, the system's programs and what `read_only_paths` and `network` add. Programs have to be in the allowlist or the task. Chained commands, redirections, substitutions and variable assignments are each checked. A command with a here-document is always held.
 - **Files** are opened only inside `root`, and never through a symbolic link.
 - **The log** has every run: what the command was granted, how it ended and how long it took.
-- What a command prints or a file holds counts as untrusted from then on. Answers are text of at most 1 MiB.
+- What a command prints or a file holds counts as untrusted from then on, unless [the files of commands are decided on](#files-of-a-command). Answers are text of at most 1 MiB.
 
 Allowlisting a program allows whatever it can do inside the sandbox. `agenttaint-sh` can stand in for `sh -c`; with `proxy --workspace SOCKET`, commands and tool calls share one session. The agent must not have access to the folder in any other way, so run it as another user or in a sandbox of its own.
+
+#### Files of a command
+
+By default, an allowed command may use all of `root`. With `files`, the gateway also decides on each file that the command opens, creates, renames or removes, before it happens. This needs neither root nor BPF, but Linux 6.2 or later:
+
+```json
+"workspace": {
+  "root": "/srv/project",
+  "limits": {"memory_bytes": 1073741824, "max_processes": 64, "cpu_millis_per_second": 1000, "wall_clock_ms": 60000},
+  "files": {"programs": []}
+}
+```
+
+- **Decisions** have the targets `workspace.read`, `workspace.write`, `workspace.create` and `workspace.remove`, for use in policies, `tools` and `policy.denylist_tools`. A rename removes one path and creates another. They are logged under the command's agent and session, and need a capability for `file_open` or `file_write` if there are capabilities.
+- **What is refused** the program sees as "Permission denied", and the agent is told why. That includes what a person would have to approve: the command goes on without it, and can be run again after the approval.
+- **Known sources keep their label.** A file that a command writes is as untrusted as the least trusted thing the command was given or has read. One that comes only from what the user typed can vouch for a recipient later, and text the agent wrote itself neither taints the session nor vouches for anything. Files the gateway knows nothing about are untrusted, and so are those that something else has changed since.
+- **An untrusted file taints the session** as soon as a command reads it, even if the command prints nothing.
+- **Programs** start only from the system's folders and from `programs`, folders within `read_only_paths` that are read without asking. Run a script of the workspace as `sh script`.
+
+The folder cannot be in `/tmp`, which every sandbox has for itself. The log has a synced entry for each access, so a command that opens thousands of files gets slower. If the sandbox or the gateway fails, the command is killed. The [sandbox README](crates/sandbox-process/README.md#deciding-on-each-file) says how it works and what it does not cover.
 
 ### In a sandbox
 
@@ -522,7 +542,7 @@ Use the version of the gateway that made the recording, while no gateway is writ
 | `allowlist` | Trusted in every session: `*@corp.example`, `https://api.example/v1/`, `/workspace/` or an exact value. |
 | `policy.denylist_tools`, `policy.blocked_destinations` | Always blocked, even with an approval. Tools, HTTP methods and GraphQL fields; domains and recipients. |
 | `tools` | Per tool: `risk` (`low`, `medium`, `high`), `result_trust`, and the kind of `arguments` whose name does not give it away. |
-| `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment`, `network`, `sandbox`, the program that runs the commands, and `denials`, to log what they were refused (with `agenttaint-sandbox-ebpf`). |
+| `workspace` | The folder for commands and files: `root`, `limits`, and optionally `read_only_paths`, `environment`, `network`, `sandbox`, the program that runs the commands, `denials`, to log what they were refused (with `agenttaint-sandbox-ebpf`), and `files`, to [decide on each file they use](#files-of-a-command). |
 | `capabilities` | Makes every action need a capability: `issuer_public_key` and `revocations_dir`. |
 | `agents` | Lets several agents share a session: `issuer_key`, so that they can start others, and `limits`. Needs `capabilities`. |
 | `recording` | A file for everything a replay needs. Off if left out. |
@@ -550,6 +570,7 @@ Some parts of an argument decide where an action lands: the registrable domain, 
 | [`sandbox-process`](crates/sandbox-process) | Runs a program with only what its spec grants: `agenttaint-sandbox`. |
 | [`sandbox-ebpf`](crates/sandbox-ebpf) | The same with kernel programs as a second layer: `agenttaint-sandbox-ebpf`. |
 | [`sandbox-microvm`](crates/sandbox-microvm) | The same in a virtual machine per program: `agenttaint-sandbox-microvm`. |
+| [`seccomp-notify`](crates/seccomp-notify) | Lets one thread answer the system calls of another. The only crate with `unsafe` code. |
 | [`capabilities`](crates/capabilities) | Issues, delegates, revokes and checks capability tokens and their budgets. |
 | [`scheduler`](crates/scheduler) | Bounds the number of agents, notices loops and shares out turns. |
 | [`kernel-bus`](crates/kernel-bus) | The Unix socket and the mailboxes between agents. |

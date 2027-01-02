@@ -365,8 +365,8 @@ impl Replay {
         gateway.world = World::Played { answers: step.answers.into(), strayed: false };
         // What the caller got is in the events, or is an error without any.
         match call {
-            Call::Observe { session, source, trust, origin, content } => {
-                let _ = gateway.observe(&session, source, trust, &origin, content);
+            Call::Observe { session, source, trust, origin, content, details } => {
+                let _ = gateway.observe_with(&session, source, trust, &origin, content, details);
             }
             Call::Authorize { chain, request, risk, approval } => {
                 let _ = gateway.authorize_under(chain, request, risk, approval.as_deref());
