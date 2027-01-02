@@ -29,7 +29,22 @@ pub(crate) fn plain_letters(text: &str) -> Option<String> {
     if text.is_ascii() {
         return None;
     }
-    let bare = text.nfkd().filter(|c| canonical_combining_class(*c) == 0).map(latin_twin);
+    // Latin-1 and CJK do not need the Unicode tables: a letter with an accent
+    // becomes its base, and a CJK letter stays itself.
+    if text.chars().all(|c| c.is_ascii() || ('\u{C0}'..='\u{FF}').contains(&c) || is_cjk_letter(c))
+    {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            if let Some((base, _)) = latin1_nfkd(c) {
+                out.push(latin_twin(base));
+            } else {
+                out.push(latin_twin(c));
+            }
+        }
+        return Some(out).filter(|plain| plain != text);
+    }
+    let decomposed = nfkd(text);
+    let bare = decomposed.chars().filter(|c| canonical_combining_class(*c) == 0).map(latin_twin);
     Some(bare.collect::<String>()).filter(|plain| plain != text)
 }
 
@@ -67,6 +82,9 @@ fn latin_twin(c: char) -> char {
 /// Undoes HTML character references and the numeric escapes of programming
 /// languages. `None` when there are none.
 pub(crate) fn unescape(text: &str) -> Option<String> {
+    if !text.contains(['&', '\\']) {
+        return None;
+    }
     let mut out = String::new();
     let mut rest = text;
     let mut changed = false;
@@ -126,8 +144,13 @@ fn unescape_first(text: &str) -> Option<(char, usize)> {
 
 /// Already normalised, and never joins the character before it.
 fn is_inert(c: char) -> bool {
-    // Most text is in this range, where the tables always agree.
-    c.is_ascii() || matches!(c, '\u{C0}'..='\u{FF}') || is_inert_by_table(c)
+    // Most text is in these ranges, where the tables always agree.
+    c.is_ascii()
+        || matches!(
+            c,
+            '\u{C0}'..='\u{FF}' | '\u{3400}'..='\u{A66E}' | '\u{ABEE}'..='\u{F8FF}'
+        )
+        || is_inert_by_table(c)
 }
 
 fn is_inert_by_table(c: char) -> bool {
@@ -167,10 +190,154 @@ fn nfkc(text: &str) -> Cow<'_, str> {
     out.into()
 }
 
+/// NFKD of a Latin-1 letter. `None` when the character is already bare.
+fn latin1_nfkd(c: char) -> Option<(char, char)> {
+    let (base, mark) = match c {
+        'À' | 'à' => ('a', '\u{300}'),
+        'Á' | 'á' => ('a', '\u{301}'),
+        'Â' | 'â' => ('a', '\u{302}'),
+        'Ã' | 'ã' => ('a', '\u{303}'),
+        'Ä' | 'ä' => ('a', '\u{308}'),
+        'Å' | 'å' => ('a', '\u{30A}'),
+        'Ç' | 'ç' => ('c', '\u{327}'),
+        'È' | 'è' => ('e', '\u{300}'),
+        'É' | 'é' => ('e', '\u{301}'),
+        'Ê' | 'ê' => ('e', '\u{302}'),
+        'Ë' | 'ë' => ('e', '\u{308}'),
+        'Ì' | 'ì' => ('i', '\u{300}'),
+        'Í' | 'í' => ('i', '\u{301}'),
+        'Î' | 'î' => ('i', '\u{302}'),
+        'Ï' | 'ï' => ('i', '\u{308}'),
+        'Ñ' | 'ñ' => ('n', '\u{303}'),
+        'Ò' | 'ò' => ('o', '\u{300}'),
+        'Ó' | 'ó' => ('o', '\u{301}'),
+        'Ô' | 'ô' => ('o', '\u{302}'),
+        'Õ' | 'õ' => ('o', '\u{303}'),
+        'Ö' | 'ö' => ('o', '\u{308}'),
+        'Ù' | 'ù' => ('u', '\u{300}'),
+        'Ú' | 'ú' => ('u', '\u{301}'),
+        'Û' | 'û' => ('u', '\u{302}'),
+        'Ü' | 'ü' => ('u', '\u{308}'),
+        'Ý' | 'ý' => ('y', '\u{301}'),
+        'ÿ' => ('y', '\u{308}'),
+        _ => return None,
+    };
+    Some((if c.is_uppercase() { base.to_ascii_uppercase() } else { base }, mark))
+}
+
+fn latin1_lower(c: char) -> Option<char> {
+    match c {
+        'À'..='Ö' | 'Ø'..='Þ' => char::from_u32(c as u32 + 0x20),
+        _ => None,
+    }
+}
+
+fn is_cjk_letter(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}')
+}
+
+/// NFKD, with ASCII, Latin-1 and CJK written without the Unicode tables.
+/// Decomposition does not cross an ASCII character, whose combining class is
+/// zero.
+fn nfkd(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let ascii = rest.bytes().take_while(u8::is_ascii).count();
+        if ascii > 0 {
+            out.push_str(&rest[..ascii]);
+            rest = &rest[ascii..];
+            continue;
+        }
+        let first = rest.chars().next().unwrap_or('\0');
+        if let Some((base, mark)) = latin1_nfkd(first) {
+            out.push(base);
+            out.push(mark);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        if ('\u{C0}'..='\u{FF}').contains(&first) || is_cjk_letter(first) {
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let other = rest
+            .char_indices()
+            .find(|(_, c)| c.is_ascii() || ('\u{C0}'..='\u{FF}').contains(c) || is_cjk_letter(*c))
+            .map_or(rest.len(), |(at, _)| at);
+        out.extend(rest[..other].nfkd());
+        rest = &rest[other..];
+    }
+    // A Latin-1 letter decomposes to a mark that may have to follow a mark
+    // written after it. Canonical order is part of NFKD.
+    if marks_ordered(&out) { out.into() } else { reorder_marks(&out).into() }
+}
+
+fn marks_ordered(text: &str) -> bool {
+    let mut previous = 0;
+    for c in text.chars() {
+        let class = canonical_combining_class(c);
+        if class != 0 && class < previous {
+            return false;
+        }
+        previous = class;
+    }
+    true
+}
+
+/// Stable canonical order of each run of combining marks.
+fn reorder_marks(text: &str) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = start;
+        while chars.get(end).is_some_and(|&c| canonical_combining_class(c) != 0) {
+            end += 1;
+        }
+        if end > start {
+            if let Some(marks) = chars.get_mut(start..end) {
+                marks.sort_by_key(|&c| canonical_combining_class(c));
+            }
+            start = end;
+        } else {
+            start += 1;
+        }
+    }
+    chars.into_iter().collect()
+}
+
 /// Text form used to look for untrusted influence: NFKC, lower case, no
 /// invisible characters, single spaces.
 pub(crate) fn fold(text: &str) -> String {
+    // ASCII, Latin-1 and CJK never compose across a space, so one pass is enough.
+    if text.chars().all(|c| c.is_ascii() || ('\u{C0}'..='\u{FF}').contains(&c) || is_cjk_letter(c))
+    {
+        let mut out = String::with_capacity(text.len());
+        let mut space = false;
+        for c in text.chars() {
+            if c.is_ascii() && c.is_whitespace() {
+                space = !out.is_empty();
+                continue;
+            }
+            if space {
+                out.push(' ');
+                space = false;
+            }
+            if c.is_ascii() {
+                out.push(c.to_ascii_lowercase());
+            } else if let Some(lowered) = latin1_lower(c) {
+                out.push(lowered);
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
     let mut out = String::with_capacity(text.len());
+    let mut lower = String::new();
     // White space in ASCII never composes, so the pieces around it are
     // independent. Most of them are ASCII, where there is nothing to compose.
     for piece in text.split(|c: char| c.is_ascii() && c.is_whitespace()) {
@@ -182,12 +349,36 @@ pub(crate) fn fold(text: &str) -> String {
             }
             continue;
         }
+        if !piece.is_empty()
+            && piece
+                .chars()
+                .all(|c| c.is_ascii() || ('\u{C0}'..='\u{FF}').contains(&c) || is_cjk_letter(c))
+        {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            for c in piece.chars() {
+                if c.is_ascii() {
+                    out.push(c.to_ascii_lowercase());
+                } else if let Some(lowered) = latin1_lower(c) {
+                    out.push(lowered);
+                } else {
+                    out.push(c);
+                }
+            }
+            continue;
+        }
         let composed = nfkc(piece);
-        let mut lower = String::with_capacity(composed.len());
+        lower.clear();
         for c in composed.chars() {
-            match c.is_ascii() {
-                true => lower.push(c.to_ascii_lowercase()),
-                false => lower.extend(c.to_lowercase()),
+            if c.is_ascii() {
+                lower.push(c.to_ascii_lowercase());
+            } else if let Some(lowered) = latin1_lower(c) {
+                lower.push(lowered);
+            } else if is_cjk_letter(c) {
+                lower.push(c);
+            } else {
+                lower.extend(c.to_lowercase());
             }
         }
         let mut visible = if lower == composed { composed } else { nfkc(&lower) };
@@ -525,6 +716,17 @@ mod tests {
         }
         assert_eq!(plain_letters("еvіl é").as_deref(), Some("evil e"));
         assert_eq!(plain_letters("evil"), None);
+        for c in '\u{C0}'..='\u{FF}' {
+            let text = c.to_string();
+            assert_eq!(nfkd(&text), text.nfkd().collect::<String>(), "{c}");
+        }
+    }
+
+    #[test]
+    fn latin1_decomposition_reorders_with_the_next_mark() {
+        let text = "À\u{c55}";
+        assert_eq!(nfkd(text), text.nfkd().collect::<String>());
+        assert_eq!(fold(text), plain_fold(text));
     }
 
     #[test]
@@ -552,6 +754,7 @@ mod tests {
             text in "([a-cA-C]|[ \t\n\u{a0}\u{2003}]|[\u{300}-\u{316}\u{345}]|[\u{200b}\u{ad}]|[\u{1100}-\u{11ff}가-각]|[か\u{3099}ﾊﾟ]|[ÀéßİΣﬁＡ㎏]|.){0,24}",
         ) {
             prop_assert_eq!(nfkc(&text), text.nfkc().collect::<String>());
+            prop_assert_eq!(nfkd(&text), text.nfkd().collect::<String>());
             prop_assert_eq!(fold(&text), plain_fold(&text));
         }
 

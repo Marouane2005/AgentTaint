@@ -355,7 +355,23 @@ fn a_search_goes_through_all_logs_in_order() {
     assert_eq!(page.search("gateway=lagos&text=berlin").len(), 0);
     assert_eq!(page.search("session=s1").len(), 70);
     assert_eq!(page.search("session=s").len(), 0);
-    assert_eq!(page.search("last=11").len(), 3 * 10);
+    // `last` is measured from the clock at the search, and these events are one
+    // second apart. An event within that second of the edge can fall either way.
+    let before = system_clock();
+    let recent = page.search("last=11");
+    let after = system_clock();
+    for event in &all {
+        let time = event["time"].as_u64().unwrap();
+        let name = to(event).as_str().unwrap().to_owned();
+        let seen = recent.iter().any(|found| to(found) == name);
+        if time >= after.saturating_sub(11_000) {
+            assert!(seen, "{name} is inside the last 11 seconds");
+        }
+        if time < before.saturating_sub(11_000) {
+            assert!(!seen, "{name} is older than the last 11 seconds");
+        }
+    }
+    assert!(!recent.is_empty());
     // Two characters are in every digest. Names of fields are not text.
     let digest = all[0]["payload"]["decision"]["action_digest"].as_str().unwrap();
     assert_eq!(page.search(&format!("text={}", &digest[..2])).len(), 0);

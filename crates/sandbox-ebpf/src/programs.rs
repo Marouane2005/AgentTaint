@@ -64,6 +64,8 @@ const DENIALS_PER_CALL: usize = 4096;
 pub(crate) struct Programs {
     denials: RingBuf<MapData>,
     lost: Array<MapData, u64>,
+    last_path: Array<MapData, [u8; PREFIX]>,
+    last_meta: Array<MapData, u64>,
     /// Only if there is a policy.
     pub rules: Option<Rules>,
     // Detaches the programs when dropped.
@@ -114,6 +116,16 @@ impl Programs {
     /// Denials so far that could not be kept.
     pub fn lost(&self) -> u64 {
         self.lost.get(&0, 0).unwrap_or(0)
+    }
+
+    /// The last file a confined thread opened, how many such opens there were,
+    /// and whether the last one was refused.
+    pub fn last_open(&self) -> Option<(String, u32, bool)> {
+        let meta = self.last_meta.get(&0, 0).ok()?;
+        let path = self.last_path.get(&0, 0).ok()?;
+        let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
+        let path = String::from_utf8_lossy(path.get(..end).unwrap_or_default()).into_owned();
+        Some((path, meta as u32, meta & (1 << 32) != 0))
     }
 }
 
@@ -191,6 +203,8 @@ fn load<'a>(
         rules: rules.transpose()?,
         denials: RingBuf::try_from(programs.take_map("DENIALS").ok_or("no map DENIALS")?)?,
         lost: Array::try_from(programs.take_map("LOST").ok_or("no map LOST")?)?,
+        last_path: Array::try_from(programs.take_map("LAST_PATH").ok_or("no map LAST_PATH")?)?,
+        last_meta: Array::try_from(programs.take_map("LAST_META").ok_or("no map LAST_META")?)?,
         _loaded: programs,
     })
 }
